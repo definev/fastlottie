@@ -1571,6 +1571,64 @@ void main() {
         rle.dispose();
       }
     });
+
+    test(
+      'cubic-bezier easing preserves anticipation (y < 0) and overshoot (y > 1)',
+      () async {
+        final doc = _doc([
+          _shapeLayer(
+            1,
+            [
+              rectangle(0, 0, 50, 50),
+              fill([1, 0, 0]),
+            ],
+            ks: {
+              'a': constant([0, 0]),
+              'p': constant([128, 128]),
+              's': {
+                'a': 1,
+                'k': [
+                  {
+                    't': 0,
+                    's': [50, 50, 100],
+                    'o': {
+                      'x': [0.5, 0.5],
+                      'y': [-1.5, -1.5],
+                    },
+                    'i': {
+                      'x': [0.5, 0.5],
+                      'y': [2.5, 2.5],
+                    },
+                  },
+                  {
+                    't': 60,
+                    's': [100, 100, 100],
+                  },
+                ],
+              },
+              'r': constant(0),
+              'o': constant(100),
+            },
+          ),
+        ]);
+
+        // At frame 12 (fraction=0.2), y<0 eases scale below 50% (half-width < 12.5px):
+        // x=138 (offset +10px from center) would be filled at 50% (12.5px) if clamped.
+        final early = await _renderAllBackends(doc, frame: 12);
+        expect(_bgraAlpha(early.dartPx, 128, 128), 255);
+        expect(_rgbaPixel(early.canvasRgba, 128, 128).$4, 255);
+        expect(_bgraAlpha(early.dartPx, 138, 128), 0);
+        expect(_rgbaPixel(early.canvasRgba, 138, 128).$4, 0);
+
+        // At frame 48 (fraction=0.8), y>1 overshoots scale past 100% (half-width > 25px):
+        // x=155 (offset +27px from center) is outside 100% (25px) if clamped.
+        final late = await _renderAllBackends(doc, frame: 48);
+        expect(_bgraAlpha(late.dartPx, 155, 128), 255);
+        expect(_rgbaPixel(late.canvasRgba, 155, 128).$4, 255);
+        expect(_bgraAlpha(late.dartPx, 168, 128), 0);
+        expect(_rgbaPixel(late.canvasRgba, 168, 128).$4, 0);
+      },
+    );
   });
 }
 

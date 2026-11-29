@@ -615,8 +615,19 @@ abstract final class SwarBlender {
             p += 4;
             continue;
           }
-          final t4 = Float32x4(s0, s1, s2, s3).sqrt();
-          final t0 = t4.x, t1 = t4.y, t2 = t4.z, t3 = t4.w;
+          final double t0, t1, t2, t3;
+          if (!_isWeb) {
+            final t4 = Float32x4(s0, s1, s2, s3).sqrt();
+            t0 = t4.x;
+            t1 = t4.y;
+            t2 = t4.z;
+            t3 = t4.w;
+          } else {
+            t0 = math.sqrt(s0);
+            t1 = math.sqrt(s1);
+            t2 = math.sqrt(s2);
+            t3 = math.sqrt(s3);
+          }
           final c0 = lut1024[!(t0 < 1.0) ? 1023 : (t0 * 1023.0 + 0.5).toInt()];
           final c1 = lut1024[!(t1 < 1.0) ? 1023 : (t1 * 1023.0 + 0.5).toInt()];
           final c2 = lut1024[!(t2 < 1.0) ? 1023 : (t2 * 1023.0 + 0.5).toInt()];
@@ -663,8 +674,19 @@ abstract final class SwarBlender {
           if (s0 >= 1.0 && s1 >= 1.0 && s2 >= 1.0 && s3 >= 1.0) {
             c0 = c1 = c2 = c3 = cEndRaw;
           } else {
-            final t4 = Float32x4(s0, s1, s2, s3).sqrt();
-            final t0 = t4.x, t1 = t4.y, t2 = t4.z, t3 = t4.w;
+            final double t0, t1, t2, t3;
+            if (!_isWeb) {
+              final t4 = Float32x4(s0, s1, s2, s3).sqrt();
+              t0 = t4.x;
+              t1 = t4.y;
+              t2 = t4.z;
+              t3 = t4.w;
+            } else {
+              t0 = math.sqrt(s0);
+              t1 = math.sqrt(s1);
+              t2 = math.sqrt(s2);
+              t3 = math.sqrt(s3);
+            }
             c0 = lut1024[!(t0 < 1.0) ? 1023 : (t0 * 1023.0 + 0.5).toInt()];
             c1 = lut1024[!(t1 < 1.0) ? 1023 : (t1 * 1023.0 + 0.5).toInt()];
             c2 = lut1024[!(t2 < 1.0) ? 1023 : (t2 * 1023.0 + 0.5).toInt()];

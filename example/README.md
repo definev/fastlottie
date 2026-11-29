@@ -1,8 +1,28 @@
 # FastLottie Examples
 
-Practical, copy-paste-ready Flutter examples for loading, controlling, sharing, and optimizing 2D Lottie (`.json`) and Telegram sticker (`.tgs`) animations with `fastlottie`.
+A runnable 3-tab showcase workbench and practical copy-paste recipes for loading, controlling, sharing, and optimizing 2D Lottie (`.json`) and Telegram sticker (`.tgs`) animations with `fastlottie`.
 
-## Setup
+## Running the Showcase App
+
+This directory includes a standalone Flutter showcase (`example/lib/main.dart`) bundling 230 real animations (200 Google Animated Noto Emoji `.tgs` stickers, 24 `useAnimations` UI icons, `AndroidWave`, and 5 stress fixtures) across 3 interactive tabs:
+
+1. **Sticker & UI Grid:** 230 bundled animations plus a 24-tile deduplication pack mode, `resolutionScale`, `maximumFrameRate`, `FastLottieRasterMode.poster`, and shared `FastLottieRasterCache` controls.
+2. **Render Tiers & Timeline Scrubber:** Compare **Tier B (Shared Raster Mini-Strip)**, **Tier C (Direct Vector + `FastLottiePictureCache`)**, and **Tier A (`FastLottiePlayer.prepareRaster` + `FastLottieView`)** side-by-side, scrub frames manually, and test `UnsupportedLottieException` path diagnostics with retry recovery.
+3. **Playback Scope Feed:** Scrollable feed driven by `FastLottiePlaybackScope` (`active`, `prewarm`, `hidden`) over pre-compiled shared compositions.
+
+```sh
+cd example
+flutter pub get
+flutter test          # Runs example/test/widget_test.dart
+
+# Generate platform runners if running directly on a device or desktop:
+flutter create .
+flutter run
+```
+
+See [assets/ATTRIBUTION.md](assets/ATTRIBUTION.md) (and the in-app **Credits** sheet) for full upstream author credits and open-source licenses.
+
+## Setup (In Your Own App)
 
 Add `fastlottie` to your `pubspec.yaml` and declare any local animations you want to bundle:
 

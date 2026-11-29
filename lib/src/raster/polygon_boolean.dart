@@ -368,32 +368,36 @@ bool _solvePlanarBoolean(
           if (d2a <= proxEps) {
             final t = ((a2x - a1x) * dx1 + (a2y - a1y) * dy1) * invL1Sq;
             if (t > tEps1 && t < 1.0 - tEps1) {
-              if (++splitOps > PolygonBooleanScratch.maxSubSegments)
+              if (++splitOps > PolygonBooleanScratch.maxSubSegments) {
                 return false;
+              }
               s._splitT[i].add(t);
             }
           }
           if (d2b <= proxEps) {
             final t = ((b2x - a1x) * dx1 + (b2y - a1y) * dy1) * invL1Sq;
             if (t > tEps1 && t < 1.0 - tEps1) {
-              if (++splitOps > PolygonBooleanScratch.maxSubSegments)
+              if (++splitOps > PolygonBooleanScratch.maxSubSegments) {
                 return false;
+              }
               s._splitT[i].add(t);
             }
           }
           if (d1a <= proxEps) {
             final u = ((a1x - a2x) * dx2 + (a1y - a2y) * dy2) * invL2Sq;
             if (u > tEps2 && u < 1.0 - tEps2) {
-              if (++splitOps > PolygonBooleanScratch.maxSubSegments)
+              if (++splitOps > PolygonBooleanScratch.maxSubSegments) {
                 return false;
+              }
               s._splitT[j].add(u);
             }
           }
           if (d1b <= proxEps) {
             final u = ((b1x - a2x) * dx2 + (b1y - a2y) * dy2) * invL2Sq;
             if (u > tEps2 && u < 1.0 - tEps2) {
-              if (++splitOps > PolygonBooleanScratch.maxSubSegments)
+              if (++splitOps > PolygonBooleanScratch.maxSubSegments) {
                 return false;
+              }
               s._splitT[j].add(u);
             }
           }
@@ -652,8 +656,9 @@ bool _solvePlanarBoolean(
     for (var ai = 0; ai < xAct.length; ai++) {
       final g = xAct[ai];
       final gux = vxList[eu[g]], gvx = vxList[ev[g]];
-      if (gvx <= mx)
+      if (gvx <= mx) {
         continue; // Half-open [gux, gvx) drops segments ending at <= mx.
+      }
       xAct[write++] = g;
       if (g == e) continue;
       final guy = vyList[eu[g]], gvy = vyList[ev[g]];
@@ -707,8 +712,9 @@ bool _solvePlanarBoolean(
       final gu = eu[g], gv = ev[g];
       final guy = vyList[gu], gvy = vyList[gv];
       final gMaxY = guy > gvy ? guy : gvy;
-      if (gMaxY <= my)
+      if (gMaxY <= my) {
         continue; // Half-open [gMinY, gMaxY) drops segments ending at <= my.
+      }
       yAct[write++] = g;
       if (g == e) continue;
       final gux = vxList[gu], gvx = vxList[gv];

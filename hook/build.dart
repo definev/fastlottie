@@ -1,8 +1,7 @@
 import 'package:code_assets/code_assets.dart';
-import 'package:data_assets/data_assets.dart';
-import 'package:fastlottie/src/platform/c_library.dart';
-import 'package:fastlottie/src/platform/wasm_builder.dart';
 import 'package:hooks/hooks.dart';
+
+import 'c_library.dart';
 
 void main(List<String> args) async {
   await build(args, (input, output) async {
@@ -15,8 +14,6 @@ void main(List<String> args) async {
             'FL_EXPORT': '__declspec(dllexport)',
         },
       );
-    } else if (input.config.buildDataAssets) {
-      await buildWasmAsset(input, output);
     }
   });
 }

@@ -30,16 +30,6 @@ mini-strip slots use the same pipeline.
   is available. Leaving the viewport or seeking can remove or replace a queued
   request before it reaches the worker. Entries with an image can still queue
   ahead for playback.
-- A warm page with two to four resident frames at up to 65,536 pixels per frame
-  can be rebuilt in RAM as a dictionary of identical 16×16 tiles plus an index
-  per frame. A page can include only the frames sampled by a lower playback
-  rate; other frame requests still use the normal cache. A single-frame worker
-  can reuse unchanged tiles in its persistent
-  buffer, even when seeking within a page. Mini-strip slots materialize the
-  frame independently. Dense pages and pages outside the memory budget keep
-  their original full-frame entries. The worker attempts this after replying
-  to a cache hit, so the initial raster request and the FLC1 disk format are
-  unaffected.
 
 The live renderer still evaluates the scene in Dart; it does not require a
 separate asset format. Batch FFI and offline pack files are potential extensions.
@@ -51,11 +41,11 @@ comparison of end-to-end frame timings against ThorVG need device measurements.
 For correctness coverage, run:
 
 ```sh
-flutter test test/software_native_parity_test.dart test/tile_playback_test.dart \
+flutter test test/software_native_parity_test.dart test/bitstream_cache_test.dart \
   test/software_rasterizer_test.dart test/mini_strip_test.dart \
   test/raster_scene_cache_test.dart
 ```
 
 The software parity test compares the native pipeline with the Dart fallback
-across dimensions and non-monotonic frame access. The tile tests check
-materialization, seek, and RAM admission and eviction.
+across dimensions and non-monotonic frame access. The bitstream cache tests
+check RAM admission/eviction and `.flcache` disk self-healing.

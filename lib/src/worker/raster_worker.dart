@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import '../../decoding.dart';
 import '../cache/bitstream_cache.dart';
 import '../cache/lz4.dart';
-import '../cache/tile_playback.dart';
 import '../platform/geometry_kernel_stub.dart'
     if (dart.library.ffi) '../platform/geometry_kernel_io.dart'
     show nativeGeometryKernelCalls;
@@ -75,7 +74,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
   final failedScenes = <String, String>{};
   final store = BitstreamStore();
   final lz4 = Lz4Scratch();
-  final playback = TilePlaybackCursor();
   final scenes = <String, RasterScene>{};
   final sceneEntries =
       <String, Map<String, ({int requiredFrames, int lastTouch})>>{};
@@ -99,7 +97,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
       while (cap < byteCount) {
         cap *= 2;
       }
-      playback.invalidate();
       wasmFrameBytes = Uint8List(cap);
     }
     return wasmFrameBytes;
@@ -156,7 +153,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         cap *= 2;
       }
       smallPixelStreak = 0;
-      playback.invalidate();
       pixels.reallocate(cap, 0);
     }
   }
@@ -178,7 +174,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
     if (pxCount <= defaultPixelCap) {
       if (++smallPixelStreak >= 16) {
         smallPixelStreak = 0;
-        playback.invalidate();
         if (oversizedPixels) pixels.reallocate(defaultPixelCap, 0);
         if (_isWasm) {
           if (wasmFrameBytes.length > softPixelCap * 4) {
@@ -297,7 +292,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         ));
         return;
       }
-      playback.invalidate(); // This request overwrites the single-frame buffer.
       final padY = stripCount > 1 ? 1 : 0;
       final stripHeight = stripCount * height + (stripCount - 1) * padY;
       final pxCount = width * stripHeight;
@@ -338,7 +332,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
       var hasStripFp = store.computeFingerprints;
       var stripFpHi = 0x9E3779B9;
       var stripFpLo = 0x85EBCA6B;
-      int? warmPage;
 
       RasterScene? scene;
       touchSceneEntry(contentKey, entryKey, totalFrames, poster: poster);
@@ -389,7 +382,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
             );
           }
           compressedHitCount++;
-          warmPage ??= srcIdx;
           if (hasStripFp) {
             final slotHi = store.lastFrameFpHi;
             final slotLo = store.lastFrameFpLo;
@@ -527,15 +519,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
       ));
       recordPixelUse(pxCount);
       releaseSceneIfCached(contentKey, entryKey, totalFrames, poster: poster);
-      if (!poster && warmPage != null) {
-        store.preparePlaybackPage(
-          entryKey: entryKey,
-          width: width,
-          height: height,
-          totalFrames: totalFrames,
-          frameIndex: warmPage,
-        );
-      }
     } catch (error) {
       endpoint.send((
         repFrameError,
@@ -627,7 +610,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
             poster: poster,
             frameIndex: frameIndex,
             dstBgra: dstBytes,
-            cursor: playback,
           );
 
           if (cacheHit) {
@@ -656,15 +638,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
               fpLo: store.lastFrameFpLo,
             ));
             recordPixelUse(pxCount);
-            if (!poster) {
-              store.preparePlaybackPage(
-                entryKey: entryKey,
-                width: width,
-                height: height,
-                totalFrames: totalFrames,
-                frameIndex: frameIndex,
-              );
-            }
             return;
           }
 
@@ -676,7 +649,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           scenes[contentKey] = scene;
 
           if (_isWasm) ensurePixels(pxCount);
-          playback.invalidate();
           final startedMicros = telemetryClock.elapsedMicroseconds;
           final beforeNative = readNativeKernelTelemetry();
           final beforeGeometryCalls = nativeGeometryKernelCalls;
@@ -808,7 +780,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           workerRamBytes: store.ramBytes,
         ));
       case (opClearMem,):
-        playback.invalidate();
         store.clearRam();
         store.closeOpenFiles();
         store.shrinkScratch();

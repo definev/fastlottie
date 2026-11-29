@@ -274,6 +274,10 @@ class _Layer {
   _Layer? matte;
   bool isMatteSource = false;
   late final Paint contentPaint = Paint();
+  late final Paint? blendPaint = switch (_resolveBlendMode(blendMode)) {
+    final mode? => Paint()..blendMode = mode,
+    null => null,
+  };
   late final Paint mattePaint = Paint()
     ..blendMode = (matteType == 2 || matteType == 4)
         ? BlendMode.dstOut
@@ -467,13 +471,14 @@ class _Layer {
     double frame,
     int parentAlpha, {
     bool alphaOnly = false,
+    bool applyBlendMode = true,
   }) {
     if (!visible(frame)) return;
     final alpha = layerAlpha(frame, parentAlpha);
     final maskAlpha = singleMaskAlpha(frame);
     if (alpha == 0 || maskAlpha == 0) return;
     final cf = child != null ? childFrame(frame) : 0.0;
-    final uiBlendMode = _resolveBlendMode(blendMode);
+    final uiBlendMode = applyBlendMode ? _resolveBlendMode(blendMode) : null;
     final fill = fillEffect?.argb(frame);
     if (fill != null && (!alphaOnly || fill >>> 24 != 255)) {
       final bounds = worldBounds(frame)?.inflate(1);
@@ -525,8 +530,8 @@ class _Layer {
       return;
     }
     if (uiBlendMode != null) {
-      final bounds = worldBounds(frame) ?? Rect.largest;
-      canvas.saveLayer(bounds, contentPaint..blendMode = uiBlendMode);
+      final bounds = worldBounds(frame)?.inflate(1) ?? Rect.largest;
+      canvas.saveLayer(bounds, blendPaint!);
     } else {
       canvas.save();
     }

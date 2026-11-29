@@ -116,6 +116,24 @@ class _Compiler {
     return value.toDouble();
   }
 
+  @pragma('vm:prefer-inline')
+  int? _asInt(dynamic value) => value is int ? value : _asIntSlow(value);
+
+  @pragma('vm:prefer-inline')
+  int? _asIntOrDefault(dynamic value, int defaultValue) =>
+      value == null ? defaultValue : (value is int ? value : _asIntSlow(value));
+
+  @pragma('vm:never-inline')
+  static int? _asIntSlow(dynamic value) {
+    if (value is double &&
+        value.isFinite &&
+        value == value.truncateToDouble()) {
+      final integer = value.toInt();
+      return integer.toDouble() == value ? integer : null;
+    }
+    return null;
+  }
+
   void check(Map<String, dynamic> m, _JsonPath path, Set<String> allowed) {
     for (final k in m.keys) {
       if (!allowed.contains(k)) fail(path.field(k), 'Unsupported field');
@@ -248,9 +266,9 @@ class _Compiler {
         'tm',
         'sy',
       });
-      final bm = m['bm'] ?? 0;
-      if (bm is! int || bm < 0 || bm > 16) {
-        fail(path.field('bm'), 'Blend mode $bm');
+      final bm = _asIntOrDefault(m['bm'], 0);
+      if (bm == null || bm < 0 || bm > 16) {
+        fail(path.field('bm'), 'Blend mode ${m['bm']}');
       }
       for (final key in ['ddd', 'ao']) {
         zero(m, key, path);
@@ -261,8 +279,8 @@ class _Compiler {
           m['hasMask'] != 1) {
         fail(path.field('hasMask'), 'Expected boolean hasMask');
       }
-      final matteType = m['tt'] ?? 0;
-      if (matteType is! int || matteType < 0 || matteType > 4) {
+      final matteType = _asIntOrDefault(m['tt'], 0);
+      if (matteType == null || matteType < 0 || matteType > 4) {
         fail(path.field('tt'), 'Matte type');
       }
       if (m['tp'] != null && m['tp'] != 0) {
@@ -416,16 +434,18 @@ class _Compiler {
       );
       if (setMatte != null) setMattes[layer] = setMatte;
       layers.add(layer);
-      final id = m['ind'] ?? i;
-      if (id is! int || byId.containsKey(id)) {
+      final id = _asIntOrDefault(m['ind'], i);
+      if (id == null || byId.containsKey(id)) {
         fail(path.field('ind'), 'Invalid/duplicate layer id');
       }
       byId[id] = layer;
-      if (m['parent'] != null) {
-        if (m['parent'] is! int) {
+      final rawParent = m['parent'];
+      if (rawParent != null) {
+        final parent = _asInt(rawParent);
+        if (parent == null) {
           fail(path.field('parent'), 'Invalid parent id');
         }
-        parents[layer] = m['parent'];
+        parents[layer] = parent;
       }
     }
     // Link only after all layers exist, so forward references are valid.
@@ -559,8 +579,21 @@ class _Compiler {
   }
 
   void draw(Canvas canvas, double frame, [int alpha = 255]) {
-    canvas.save();
-    canvas.clipRect(boundsRect);
+    if (hasNonNormalBlend) {
+      // Blend modes must composite against a clean transparent composition
+      // backdrop rather than whatever widget background lies behind the canvas.
+      canvas.saveLayer(
+        boundsRect,
+        alpha == 255
+            ? _matteIsolationPaint
+            : (Paint()..color = Color.fromARGB(alpha, 0, 0, 0)),
+      );
+      canvas.clipRect(boundsRect);
+      alpha = 255;
+    } else {
+      canvas.save();
+      canvas.clipRect(boundsRect);
+    }
     final bounds = boundsRect;
     for (var i = layers.length - 1; i >= 0; i--) {
       final layer = layers[i];
@@ -604,8 +637,8 @@ class _Compiler {
         matteRect,
       )!.inflate(1.0).intersect(bounds);
       final isolateLumaMatte = layer.matteType >= 3 && matte.usesNonNormalBlend;
-      canvas.saveLayer(layerBounds, layer.contentPaint);
-      layer.draw(canvas, frame, alpha);
+      canvas.saveLayer(layerBounds, layer.blendPaint ?? layer.contentPaint);
+      layer.draw(canvas, frame, alpha, applyBlendMode: false);
       canvas.saveLayer(layerBounds, layer.mattePaint);
       if (layer.matteType >= 3) {
         // Composite the matte onto opaque black so ColorFilter.matrix sees
@@ -623,6 +656,7 @@ class _Compiler {
         frame,
         matteParentAlpha,
         alphaOnly: layer.matteType < 3,
+        applyBlendMode: layer.matteType >= 3,
       );
       if (isolateLumaMatte) canvas.restore();
       canvas.restore();
@@ -967,9 +1001,9 @@ class _Compiler {
       _chargeCommands(1, p);
       final m = map(value[i], p);
       final type = m['ty'];
-      final bm = m['bm'] ?? 0;
-      if (bm is! int || bm < 0 || bm > 16) {
-        fail(p.field('bm'), 'Blend mode $bm');
+      final bm = _asIntOrDefault(m['bm'], 0);
+      if (bm == null || bm < 0 || bm > 16) {
+        fail(p.field('bm'), 'Blend mode ${m['bm']}');
       }
       final hidden = m['hd'] == true;
       switch (type) {
@@ -1190,11 +1224,12 @@ class _Compiler {
           final dash = stroke ? _dash(m['d'], p.field('d')) : null;
           final rule = m['r'] ?? 1;
           if (rule != 1 && rule != 2) fail(p.field('r'), 'Fill rule');
-          final cap = m['lc'] ?? 1, join = m['lj'] ?? 1;
-          if (cap is! int ||
+          final cap = _asIntOrDefault(m['lc'], 1);
+          final join = _asIntOrDefault(m['lj'], 1);
+          if (cap == null ||
               cap < 1 ||
               cap > 3 ||
-              join is! int ||
+              join == null ||
               join < 1 ||
               join > 3) {
             fail(p, 'Stroke cap/join');
@@ -1242,9 +1277,9 @@ class _Compiler {
           }
         case 'mm':
           check(m, p, const {'ty', 'nm', 'mn', 'ix', 'hd', 'mm', 'bm', 'cix'});
-          final mode = m['mm'] ?? 1;
-          if (mode is! int || mode < 1 || mode > 5) {
-            fail(p.field('mm'), 'Shape op mm mode $mode');
+          final mode = _asIntOrDefault(m['mm'], 1);
+          if (mode == null || mode < 1 || mode > 5) {
+            fail(p.field('mm'), 'Shape op mm mode ${m['mm']}');
           }
           if (!hidden && sources.isNotEmpty) {
             _chargeCommands(sources.length + 1, p);
@@ -1303,8 +1338,8 @@ class _Compiler {
   _GradientSpec _gradient(Map<String, dynamic> m, _JsonPath path) {
     final g = map(m['g'], path.field('g'));
     check(g, path.field('g'), const {'p', 'k'});
-    final count = g['p'];
-    if (count is! int || count <= 0) {
+    final count = _asInt(g['p']);
+    if (count == null || count <= 0) {
       fail(path.field('g').field('p'), 'Invalid gradient stop count');
     }
     final stops = _track(

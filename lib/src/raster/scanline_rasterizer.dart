@@ -1193,8 +1193,123 @@ class FtScanlineRasterizer {
     }
 
     if (fullSa == 255) {
-      final dst4 = _isWeb ? null : _cachedDst4;
-      final dst64 = _isWeb ? null : _cachedDst64;
+      if (!_isWeb) {
+        final dst4 = _cachedDst4;
+        final dst64 = _cachedDst64;
+        final v4 = Int32x4(srcPremul, srcPremul, srcPremul, srcPremul);
+        for (var cy = startY; cy <= endY; cy++) {
+          final j = cy - y0;
+          final rowWordOff = j * words;
+          final rowCellOff = (j * w) << 1;
+          final rowBase = (cy - dstOriginY) * dstStride - dstOriginX;
+          var cover = 0;
+          var col = x0;
+          for (var wi = 0; wi < words; wi++) {
+            var word = used[rowWordOff + wi];
+            if (word == 0) continue;
+            used[rowWordOff + wi] = 0;
+            final xBase = x0 + (wi << 6);
+            final cellBase = rowCellOff + (wi << 7);
+            while (word != 0) {
+              final lsb = word & -word;
+              final bitIdx = ctz[(lsb * _debruijn64) >>> 58];
+              word ^= lsb;
+              final cx = xBase + bitIdx;
+              if (cx > col && cover != 0) {
+                final cov = _calcCoverage(cover << 9, evenOdd);
+                if (cov == 256) {
+                  final start = rowBase + col;
+                  final end = rowBase + cx;
+                  if (dst4 != null && end - start >= 8) {
+                    _fillOpaqueSimd4(dst, dst4, start, end, srcPremul, v4);
+                  } else {
+                    var p = start;
+                    final end4 = end - 3;
+                    while (p < end4) {
+                      dst[p] = srcPremul;
+                      dst[p + 1] = srcPremul;
+                      dst[p + 2] = srcPremul;
+                      dst[p + 3] = srcPremul;
+                      p += 4;
+                    }
+                    while (p < end) {
+                      dst[p++] = srcPremul;
+                    }
+                  }
+                } else if (cov > 0) {
+                  final effSrc = _scalePremul(srcPremul, cov);
+                  if (effSrc != 0) {
+                    _blendDenseTranslucentRun(
+                      dst,
+                      dst64,
+                      rowBase + col,
+                      rowBase + cx,
+                      effSrc,
+                      255 - (effSrc >>> 24),
+                    );
+                  }
+                }
+              }
+              final cIdx = cellBase + (bitIdx << 1);
+              cover += cells[cIdx];
+              final cov = _calcCoverage(
+                (cover << 9) - cells[cIdx + 1],
+                evenOdd,
+              );
+              if (cov == 256) {
+                dst[rowBase + cx] = srcPremul;
+              } else if (cov > 0) {
+                final effSrc = _scalePremul(srcPremul, cov);
+                if (effSrc != 0) {
+                  final idx = rowBase + cx;
+                  final d = dst[idx];
+                  dst[idx] = d == 0
+                      ? effSrc
+                      : _srcOverWithIa(effSrc, d, 255 - (effSrc >>> 24));
+                }
+              }
+              col = cx + 1;
+            }
+          }
+          if (cover != 0 && col < x1) {
+            final cov = _calcCoverage(cover << 9, evenOdd);
+            if (cov == 256) {
+              final start = rowBase + col;
+              final end = rowBase + x1;
+              if (dst4 != null && end - start >= 8) {
+                _fillOpaqueSimd4(dst, dst4, start, end, srcPremul, v4);
+              } else {
+                var p = start;
+                final end4 = end - 3;
+                while (p < end4) {
+                  dst[p] = srcPremul;
+                  dst[p + 1] = srcPremul;
+                  dst[p + 2] = srcPremul;
+                  dst[p + 3] = srcPremul;
+                  p += 4;
+                }
+                while (p < end) {
+                  dst[p++] = srcPremul;
+                }
+              }
+            } else if (cov > 0) {
+              final effSrc = _scalePremul(srcPremul, cov);
+              if (effSrc != 0) {
+                _blendDenseTranslucentRun(
+                  dst,
+                  dst64,
+                  rowBase + col,
+                  rowBase + x1,
+                  effSrc,
+                  255 - (effSrc >>> 24),
+                );
+              }
+            }
+          }
+        }
+        _denseNeedsClear = false;
+        return;
+      }
       for (var cy = startY; cy <= endY; cy++) {
         final j = cy - y0;
         final rowWordOff = j * words;
@@ -1216,30 +1331,25 @@ class FtScanlineRasterizer {
             if (cx > col && cover != 0) {
               final cov = _calcCoverage(cover << 9, evenOdd);
               if (cov == 256) {
-                final start = rowBase + col;
+                var p = rowBase + col;
                 final end = rowBase + cx;
-                if (!_isWeb && dst4 != null && end - start >= 8) {
-                  _fillOpaqueSimd4(dst, dst4, start, end, srcPremul);
-                } else {
-                  var p = start;
-                  final end4 = end - 3;
-                  while (p < end4) {
-                    dst[p] = srcPremul;
-                    dst[p + 1] = srcPremul;
-                    dst[p + 2] = srcPremul;
-                    dst[p + 3] = srcPremul;
-                    p += 4;
-                  }
-                  while (p < end) {
-                    dst[p++] = srcPremul;
-                  }
+                final end4 = end - 3;
+                while (p < end4) {
+                  dst[p] = srcPremul;
+                  dst[p + 1] = srcPremul;
+                  dst[p + 2] = srcPremul;
+                  dst[p + 3] = srcPremul;
+                  p += 4;
+                }
+                while (p < end) {
+                  dst[p++] = srcPremul;
                 }
               } else if (cov > 0) {
                 final effSrc = _scalePremul(srcPremul, cov);
                 if (effSrc != 0) {
                   _blendDenseTranslucentRun(
                     dst,
-                    dst64,
+                    null,
                     rowBase + col,
                     rowBase + cx,
                     effSrc,
@@ -1269,30 +1379,25 @@ class FtScanlineRasterizer {
         if (cover != 0 && col < x1) {
           final cov = _calcCoverage(cover << 9, evenOdd);
           if (cov == 256) {
-            final start = rowBase + col;
+            var p = rowBase + col;
             final end = rowBase + x1;
-            if (!_isWeb && dst4 != null && end - start >= 8) {
-              _fillOpaqueSimd4(dst, dst4, start, end, srcPremul);
-            } else {
-              var p = start;
-              final end4 = end - 3;
-              while (p < end4) {
-                dst[p] = srcPremul;
-                dst[p + 1] = srcPremul;
-                dst[p + 2] = srcPremul;
-                dst[p + 3] = srcPremul;
-                p += 4;
-              }
-              while (p < end) {
-                dst[p++] = srcPremul;
-              }
+            final end4 = end - 3;
+            while (p < end4) {
+              dst[p] = srcPremul;
+              dst[p + 1] = srcPremul;
+              dst[p + 2] = srcPremul;
+              dst[p + 3] = srcPremul;
+              p += 4;
+            }
+            while (p < end) {
+              dst[p++] = srcPremul;
             }
           } else if (cov > 0) {
             final effSrc = _scalePremul(srcPremul, cov);
             if (effSrc != 0) {
               _blendDenseTranslucentRun(
                 dst,
-                dst64,
+                null,
                 rowBase + col,
                 rowBase + x1,
                 effSrc,
@@ -1410,8 +1515,8 @@ class FtScanlineRasterizer {
     int start,
     int end,
     int srcPremul,
+    Int32x4 fill4,
   ) {
-    final fill4 = Int32x4(srcPremul, srcPremul, srcPremul, srcPremul);
     var p = start;
     final alignEnd = (p + 3) & ~3;
     while (p < alignEnd) {

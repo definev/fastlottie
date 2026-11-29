@@ -6,7 +6,6 @@ import 'simd_wasm.dart';
 
 export 'simd_wasm.dart' show isSimdSupported;
 
-const generatedWasmAsset = 'packages/fastlottie/fastlottie_simd.wasm';
 const bundledWasmAsset =
     'packages/fastlottie/lib/src/wasm/fastlottie_simd.wasm';
 
@@ -25,12 +24,7 @@ Future<void> ensureSimdReady({bool enableOnDartWasm = false}) async {
 
 Future<void> _initWasm() async {
   try {
-    final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
-    final asset = await rootBundle.load(
-      manifest.listAssets().contains(generatedWasmAsset)
-          ? generatedWasmAsset
-          : bundledWasmAsset,
-    );
+    final asset = await rootBundle.load(bundledWasmAsset);
     await initializeWasmKernels(Uint8List.sublistView(asset));
   } catch (error, stackTrace) {
     developer.log(

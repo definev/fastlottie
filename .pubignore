@@ -18,9 +18,10 @@ migrate_working_dir/
 /build/
 /coverage/
 
-# Keep the package example guide and Wasm build tool
-/example/*
-!/example/README.md
+# Keep the runnable Flutter example app and Wasm build tool
+/example/.dart_tool/
+/example/build/
+/example/pubspec.lock
 /test/
 /tool/*
 !/tool/build_wasm.dart
