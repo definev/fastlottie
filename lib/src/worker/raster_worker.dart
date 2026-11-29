@@ -72,7 +72,7 @@ int resolveWorkerSourceIndex(int sampleIdx, int totalFrames, double frameStep) {
 void softwareWorkerEntry(WorkerEndpoint endpoint) {
   final ws = RasterWorkspace();
   final failedScenes = <String, String>{};
-  final store = BitstreamStore();
+  final store = BitstreamStore(rasterVersion: rasterSemanticsVersion);
   final lz4 = Lz4Scratch();
   final scenes = <String, RasterScene>{};
   final sceneEntries =

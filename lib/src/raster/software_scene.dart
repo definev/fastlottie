@@ -150,14 +150,30 @@ void _renderCompilerInto(
       } else {
         final bounds = layer.worldBounds(frame);
         if (bounds != null) {
-          var bx0 = _transformedMinX(bounds, ma, mc, mtx).floor() - 1;
-          var by0 = _transformedMinY(bounds, mb, md, mty).floor() - 1;
-          var bx1 = _transformedMaxX(bounds, ma, mc, mtx).ceil() + 1;
-          var by1 = _transformedMaxY(bounds, mb, md, mty).ceil() + 1;
-          if (bx0 < clipX0) bx0 = clipX0;
-          if (by0 < clipY0) by0 = clipY0;
-          if (bx1 > clipX1) bx1 = clipX1;
-          if (by1 > clipY1) by1 = clipY1;
+          final bx0 = _clampFloor(
+            _transformedMinX(bounds, ma, mc, mtx),
+            clipX0,
+            clipX1,
+            -1,
+          );
+          final by0 = _clampFloor(
+            _transformedMinY(bounds, mb, md, mty),
+            clipY0,
+            clipY1,
+            -1,
+          );
+          final bx1 = _clampCeil(
+            _transformedMaxX(bounds, ma, mc, mtx),
+            clipX0,
+            clipX1,
+            1,
+          );
+          final by1 = _clampCeil(
+            _transformedMaxY(bounds, mb, md, mty),
+            clipY0,
+            clipY1,
+            1,
+          );
           final bw = bx1 - bx0;
           final bh = by1 - by0;
           if (bw > 0 && bh > 0) {
@@ -270,34 +286,58 @@ void _renderCompilerInto(
     // Tight world-to-device pixel box for target layer (+ 1px padding for AA).
     final targetBounds = layer.worldBounds(frame);
     if (targetBounds == null) continue;
-    var tx0 = _transformedMinX(targetBounds, ma, mc, mtx).floor() - 1;
-    var ty0 = _transformedMinY(targetBounds, mb, md, mty).floor() - 1;
-    var tx1 = _transformedMaxX(targetBounds, ma, mc, mtx).ceil() + 1;
-    var ty1 = _transformedMaxY(targetBounds, mb, md, mty).ceil() + 1;
-    if (tx0 < clipX0) tx0 = clipX0;
-    if (ty0 < clipY0) ty0 = clipY0;
-    if (tx1 > clipX1) tx1 = clipX1;
-    if (ty1 > clipY1) ty1 = clipY1;
+    final tx0 = _clampFloor(
+      _transformedMinX(targetBounds, ma, mc, mtx),
+      clipX0,
+      clipX1,
+      -1,
+    );
+    final ty0 = _clampFloor(
+      _transformedMinY(targetBounds, mb, md, mty),
+      clipY0,
+      clipY1,
+      -1,
+    );
+    final tx1 = _clampCeil(
+      _transformedMaxX(targetBounds, ma, mc, mtx),
+      clipX0,
+      clipX1,
+      1,
+    );
+    final ty1 = _clampCeil(
+      _transformedMaxY(targetBounds, mb, md, mty),
+      clipY0,
+      clipY1,
+      1,
+    );
     if (tx0 >= tx1 || ty0 >= ty1) continue;
 
     final matteBounds = matte.worldBounds(frame);
     var mx0 = clipX0, my0 = clipY0, mx1 = clipX0, my1 = clipY0;
     if (matteBounds != null) {
-      mx0 = math.max(
+      mx0 = _clampFloor(
+        _transformedMinX(matteBounds, ma, mc, mtx),
         tx0,
-        _transformedMinX(matteBounds, ma, mc, mtx).floor() - 1,
-      );
-      my0 = math.max(
-        ty0,
-        _transformedMinY(matteBounds, mb, md, mty).floor() - 1,
-      );
-      mx1 = math.min(
         tx1,
-        _transformedMaxX(matteBounds, ma, mc, mtx).ceil() + 1,
+        -1,
       );
-      my1 = math.min(
+      my0 = _clampFloor(
+        _transformedMinY(matteBounds, mb, md, mty),
+        ty0,
         ty1,
-        _transformedMaxY(matteBounds, mb, md, mty).ceil() + 1,
+        -1,
+      );
+      mx1 = _clampCeil(
+        _transformedMaxX(matteBounds, ma, mc, mtx),
+        tx0,
+        tx1,
+        1,
+      );
+      my1 = _clampCeil(
+        _transformedMaxY(matteBounds, mb, md, mty),
+        ty0,
+        ty1,
+        1,
       );
     }
     final overlap = mx0 < mx1 && my0 < my1;
@@ -772,6 +812,22 @@ double _transformedMaxY(Rect r, double mb, double md, double mty) =>
     (md * (md >= 0 ? r.bottom : r.top)) +
     mty;
 
+@pragma('vm:prefer-inline')
+int _clampFloor(double v, int lo, int hi, [int pad = 0]) {
+  if (v.isNaN || v <= lo - pad) return lo;
+  if (v >= hi - pad) return hi;
+  final f = v.floor() + pad;
+  return f < lo ? lo : (f > hi ? hi : f);
+}
+
+@pragma('vm:prefer-inline')
+int _clampCeil(double v, int lo, int hi, [int pad = 0]) {
+  if (v.isNaN || v <= lo - pad) return lo;
+  if (v >= hi - pad) return hi;
+  final c = v.ceil() + pad;
+  return c < lo ? lo : (c > hi ? hi : c);
+}
+
 void _composeAffine(
   _Transform t,
   double frame,
@@ -855,10 +911,31 @@ void _renderLayerInto(
   if (shadow != null) {
     final bounds = layer.worldBounds(frame);
     if (bounds == null) return;
-    final left = _transformedMinX(bounds, ma, mc, mtx).floor() - 1;
-    final top = _transformedMinY(bounds, mb, md, mty).floor() - 1;
-    final right = _transformedMaxX(bounds, ma, mc, mtx).ceil() + 1;
-    final bottom = _transformedMaxY(bounds, mb, md, mty).ceil() + 1;
+    const shadowBoundPad = 65537;
+    final left = _clampFloor(
+      _transformedMinX(bounds, ma, mc, mtx),
+      clipX0 - shadowBoundPad,
+      clipX1 + shadowBoundPad,
+      -1,
+    );
+    final top = _clampFloor(
+      _transformedMinY(bounds, mb, md, mty),
+      clipY0 - shadowBoundPad,
+      clipY1 + shadowBoundPad,
+      -1,
+    );
+    final right = _clampCeil(
+      _transformedMaxX(bounds, ma, mc, mtx),
+      clipX0 - shadowBoundPad,
+      clipX1 + shadowBoundPad,
+      1,
+    );
+    final bottom = _clampCeil(
+      _transformedMaxY(bounds, mb, md, mty),
+      clipY0 - shadowBoundPad,
+      clipY1 + shadowBoundPad,
+      1,
+    );
     final x0 = math.max(left, clipX0), y0 = math.max(top, clipY0);
     final x1 = math.min(right, clipX1), y1 = math.min(bottom, clipY1);
     if (x0 >= x1 || y0 >= y1) return;
@@ -1036,21 +1113,29 @@ void _renderLayerInto(
     if (opacity == 0) return;
     final bounds = layer.worldBounds(frame);
     if (bounds == null) return;
-    final x0 = math.max(
+    final x0 = _clampFloor(
+      _transformedMinX(bounds, ma, mc, mtx),
       clipX0,
-      _transformedMinX(bounds, ma, mc, mtx).floor() - 1,
-    );
-    final y0 = math.max(
-      clipY0,
-      _transformedMinY(bounds, mb, md, mty).floor() - 1,
-    );
-    final x1 = math.min(
       clipX1,
-      _transformedMaxX(bounds, ma, mc, mtx).ceil() + 1,
+      -1,
     );
-    final y1 = math.min(
+    final y0 = _clampFloor(
+      _transformedMinY(bounds, mb, md, mty),
+      clipY0,
       clipY1,
-      _transformedMaxY(bounds, mb, md, mty).ceil() + 1,
+      -1,
+    );
+    final x1 = _clampCeil(
+      _transformedMaxX(bounds, ma, mc, mtx),
+      clipX0,
+      clipX1,
+      1,
+    );
+    final y1 = _clampCeil(
+      _transformedMaxY(bounds, mb, md, mty),
+      clipY0,
+      clipY1,
+      1,
     );
     final w = x1 - x0, h = y1 - y0;
     if (w <= 0 || h <= 0) return;
@@ -1279,60 +1364,170 @@ void _renderLayerInto(
   if (child != null) {
     final childFrame = layer.childFrame(frame);
     final cw = child.width, ch = child.height;
+    // Precomps containing non-normal blend modes must always isolate against a
+    // clean transparent backdrop (matching Canvas `_Compiler.draw` and Lottie/AE
+    // precomp semantics), regardless of whether the precomp is axis-aligned or
+    // rotated.
+    final isolateChildBlend = child.hasNonNormalBlend;
     // Axis-aligned clip rect when no rotation/skew (cb == 0 && cc == 0), else precomp scratch.
     if (cb.abs() < 1e-9 && cc.abs() < 1e-9) {
-      final x0 = (ctx + (ca >= 0 ? 0.0 : ca * cw)).floor();
-      final x1 = (ctx + (ca >= 0 ? ca * cw : 0.0)).ceil();
-      final y0 = (cty + (cd >= 0 ? 0.0 : cd * ch)).floor();
-      final y1 = (cty + (cd >= 0 ? cd * ch : 0.0)).ceil();
-      final nx0 = math.max(effClipX0, x0);
-      final ny0 = math.max(effClipY0, y0);
-      final nx1 = math.min(effClipX1, x1);
-      final ny1 = math.min(effClipY1, y1);
+      final nx0 = _clampFloor(
+        ctx + (ca >= 0 ? 0.0 : ca * cw),
+        effClipX0,
+        effClipX1,
+      );
+      final nx1 = _clampCeil(
+        ctx + (ca >= 0 ? ca * cw : 0.0),
+        effClipX0,
+        effClipX1,
+      );
+      final ny0 = _clampFloor(
+        cty + (cd >= 0 ? 0.0 : cd * ch),
+        effClipY0,
+        effClipY1,
+      );
+      final ny1 = _clampCeil(
+        cty + (cd >= 0 ? cd * ch : 0.0),
+        effClipY0,
+        effClipY1,
+      );
       if (nx0 < nx1 && ny0 < ny1) {
-        _renderCompilerInto(
-          child,
-          childFrame,
-          alpha,
-          renderDst,
-          renderOx,
-          renderOy,
-          renderStride,
-          nx0,
-          ny0,
-          nx1,
-          ny1,
-          ca,
-          cb,
-          cc,
-          cd,
-          ctx,
-          cty,
-          renderClipMask,
-          ws,
-          depth + 1,
-          stable,
-          useNative,
-        );
+        if (!isolateChildBlend) {
+          _renderCompilerInto(
+            child,
+            childFrame,
+            alpha,
+            renderDst,
+            renderOx,
+            renderOy,
+            renderStride,
+            nx0,
+            ny0,
+            nx1,
+            ny1,
+            ca,
+            cb,
+            cc,
+            cd,
+            ctx,
+            cty,
+            renderClipMask,
+            ws,
+            depth + 1,
+            stable,
+            useNative,
+          );
+        } else {
+          final bw = nx1 - nx0, bh = ny1 - ny0;
+          final preDepth = isolateComplexMask ? depth + 1 : depth;
+          final preBufPlane = ws._acquireScratch(preDepth * 3 + 2, bw * bh);
+          if (useNative) {
+            simdClearPixels(preBufPlane, bw * bh);
+          } else {
+            SwarBlender.clearPixels(preBufPlane.typedList, bw * bh);
+          }
+          _renderCompilerInto(
+            child,
+            childFrame,
+            255,
+            preBufPlane,
+            nx0,
+            ny0,
+            bw,
+            nx0,
+            ny0,
+            nx1,
+            ny1,
+            ca,
+            cb,
+            cc,
+            cd,
+            ctx,
+            cty,
+            null,
+            ws,
+            preDepth + 1,
+            stable,
+            useNative,
+          );
+          final preBuf = preBufPlane.typedList;
+          final target = renderDst.typedList;
+          if (renderClipMask != null) {
+            final count = renderClipMask.spanCount * 2;
+            final sdata = renderClipMask.data;
+            for (var k = 0; k < count; k += 2) {
+              final w0 = sdata[k], w1 = sdata[k + 1];
+              final y = w0 >>> 16;
+              if (y < ny0 || y >= ny1) continue;
+              final x = w0 & 0xFFFF;
+              final len = w1 >>> 8;
+              final sx0 = x < nx0 ? nx0 : x;
+              final sx1 = (x + len) > nx1 ? nx1 : (x + len);
+              if (sx0 >= sx1) continue;
+              final cov = (w1 & 0xFF) + 1;
+              final sRow = (y - ny0) * bw - nx0;
+              final dRow = (y - renderOy) * renderStride - renderOx;
+              for (var cx = sx0; cx < sx1; cx++) {
+                final p = preBuf[sRow + cx];
+                if (p == 0) continue;
+                var scaled = cov == 256 ? p : SwarBlender.scalePremul(p, cov);
+                if (alpha != 255) {
+                  scaled = SwarBlender.scalePremul255(scaled, alpha);
+                }
+                if (scaled == 0) continue;
+                final i = dRow + cx;
+                target[i] = renderBlend == 0
+                    ? SwarBlender.blendSrcOver(scaled, target[i])
+                    : SwarBlender.blendPixel(scaled, target[i], renderBlend);
+              }
+            }
+          } else {
+            for (var y = 0; y < bh; y++) {
+              final sRow = y * bw;
+              final dRow =
+                  (ny0 + y - renderOy) * renderStride + (nx0 - renderOx);
+              for (var x = 0; x < bw; x++) {
+                final p = preBuf[sRow + x];
+                if (p == 0) continue;
+                final scaled = alpha == 255
+                    ? p
+                    : SwarBlender.scalePremul255(p, alpha);
+                if (scaled == 0) continue;
+                final i = dRow + x;
+                target[i] = renderBlend == 0
+                    ? SwarBlender.blendSrcOver(scaled, target[i])
+                    : SwarBlender.blendPixel(scaled, target[i], renderBlend);
+              }
+            }
+          }
+        }
       }
     } else {
       // Rotated/skewed precomp clip quad via bounded scratch buffer masked by clip quad RLE.
       final childBounds = child.boundsRect;
-      final rx0 = math.max(
+      final rx0 = _clampFloor(
+        _transformedMinX(childBounds, ca, cc, ctx),
         effClipX0,
-        _transformedMinX(childBounds, ca, cc, ctx).floor() - 1,
-      );
-      final ry0 = math.max(
-        effClipY0,
-        _transformedMinY(childBounds, cb, cd, cty).floor() - 1,
-      );
-      final rx1 = math.min(
         effClipX1,
-        _transformedMaxX(childBounds, ca, cc, ctx).ceil() + 1,
+        -1,
       );
-      final ry1 = math.min(
+      final ry0 = _clampFloor(
+        _transformedMinY(childBounds, cb, cd, cty),
+        effClipY0,
         effClipY1,
-        _transformedMaxY(childBounds, cb, cd, cty).ceil() + 1,
+        -1,
+      );
+      final rx1 = _clampCeil(
+        _transformedMaxX(childBounds, ca, cc, ctx),
+        effClipX0,
+        effClipX1,
+        1,
+      );
+      final ry1 = _clampCeil(
+        _transformedMaxY(childBounds, cb, cd, cty),
+        effClipY0,
+        effClipY1,
+        1,
       );
       if (rx0 < rx1 && ry0 < ry1) {
         final bw = rx1 - rx0, bh = ry1 - ry0;
@@ -1343,10 +1538,12 @@ void _renderLayerInto(
         } else {
           SwarBlender.clearPixels(preBufPlane.typedList, bw * bh);
         }
+        final childAlpha = isolateChildBlend ? 255 : alpha;
+        final childCompositeAlpha = isolateChildBlend ? alpha : 255;
         _renderCompilerInto(
           child,
           childFrame,
-          alpha,
+          childAlpha,
           preBufPlane,
           rx0,
           ry0,
@@ -1397,7 +1594,14 @@ void _renderLayerInto(
           for (var c = 0; c < len; c++) {
             final p = preBuf[sRow + c];
             if (p != 0) {
-              final scaled = cov == 256 ? p : SwarBlender.scalePremul(p, cov);
+              var scaled = cov == 256 ? p : SwarBlender.scalePremul(p, cov);
+              if (childCompositeAlpha != 255) {
+                scaled = SwarBlender.scalePremul255(
+                  scaled,
+                  childCompositeAlpha,
+                );
+              }
+              if (scaled == 0) continue;
               final i = dRow + c;
               target[i] = renderBlend == 0
                   ? SwarBlender.blendSrcOver(scaled, target[i])
@@ -1625,7 +1829,9 @@ void _rasterLayerMask(
         _ => 2,
       };
       rasterMask(mask, operand);
-      final opacity = (mask.opacity.scalar(frame) * 2.56).round().clamp(0, 256);
+      final opacity = (_clampPercent(mask.opacity.scalar(frame)) * 2.56)
+          .round()
+          .clamp(0, 256);
       if (opacity != 256) operand.scaleCoverage(opacity);
       if (mask.inverted || (!started && op == 3)) {
         if (full.spanCount == 0) {
@@ -1694,10 +1900,9 @@ void _renderGroupInto(
   final transform = group.transform;
   final nextAlpha = transform.isFullyOpaque
       ? alpha
-      : (alpha * transform.opacity.scalar(frame).round() / 100).round().clamp(
-          0,
-          255,
-        );
+      : (alpha * _clampOpacityPercent(transform.opacity.scalar(frame)) / 100)
+            .round()
+            .clamp(0, 255);
   if (nextAlpha == 0) return;
 
   var ga = ma, gb = mb, gc = mc, gd = md, gtx = mtx, gty = mty;
@@ -1795,10 +2000,9 @@ void _renderStyleInto(
   bool useNative = true,
   int blendMode = 0,
 ]) {
-  final a = (alpha * style.opacity.scalar(frame).round() / 100).round().clamp(
-    0,
-    255,
-  );
+  final a = (alpha * _clampOpacityPercent(style.opacity.scalar(frame)) / 100)
+      .round()
+      .clamp(0, 255);
   if (a == 0) return;
   final key = ws.retainCoverage && stableTransform && style.hasStaticCoverage
       ? (ma, mb, mc, md, mtx, mty, clipX0, clipY0, clipX1, clipY1)
@@ -1809,10 +2013,10 @@ void _renderStyleInto(
       final bounds = style.drawBounds(frame);
       if (bounds == null) return;
       final clip = (
-        math.max(clipX0, _transformedMinX(bounds, ma, mc, mtx).floor() - 2),
-        math.max(clipY0, _transformedMinY(bounds, mb, md, mty).floor() - 2),
-        math.min(clipX1, _transformedMaxX(bounds, ma, mc, mtx).ceil() + 2),
-        math.min(clipY1, _transformedMaxY(bounds, mb, md, mty).ceil() + 2),
+        _clampFloor(_transformedMinX(bounds, ma, mc, mtx), clipX0, clipX1, -2),
+        _clampFloor(_transformedMinY(bounds, mb, md, mty), clipY0, clipY1, -2),
+        _clampCeil(_transformedMaxX(bounds, ma, mc, mtx), clipX0, clipX1, 2),
+        _clampCeil(_transformedMaxY(bounds, mb, md, mty), clipY0, clipY1, 2),
       );
       if (clip.$1 >= clip.$3 || clip.$2 >= clip.$4) return;
       spans = ws._spans;
@@ -2315,14 +2519,30 @@ void _rasterBooleanSource(
   // Early bounding-box clip culling before Bézier flattening, dash, or stroke expansion.
   final localBounds = style.drawBounds(frame);
   if (localBounds == null) return null;
-  final bx0 = _transformedMinX(localBounds, ma, mc, mtx).floor() - 2;
-  final by0 = _transformedMinY(localBounds, mb, md, mty).floor() - 2;
-  final bx1 = _transformedMaxX(localBounds, ma, mc, mtx).ceil() + 2;
-  final by1 = _transformedMaxY(localBounds, mb, md, mty).ceil() + 2;
-  final effClipX0 = math.max(clipX0, bx0);
-  final effClipY0 = math.max(clipY0, by0);
-  final effClipX1 = math.min(clipX1, bx1);
-  final effClipY1 = math.min(clipY1, by1);
+  final effClipX0 = _clampFloor(
+    _transformedMinX(localBounds, ma, mc, mtx),
+    clipX0,
+    clipX1,
+    -2,
+  );
+  final effClipY0 = _clampFloor(
+    _transformedMinY(localBounds, mb, md, mty),
+    clipY0,
+    clipY1,
+    -2,
+  );
+  final effClipX1 = _clampCeil(
+    _transformedMaxX(localBounds, ma, mc, mtx),
+    clipX0,
+    clipX1,
+    2,
+  );
+  final effClipY1 = _clampCeil(
+    _transformedMaxY(localBounds, mb, md, mty),
+    clipY0,
+    clipY1,
+    2,
+  );
   if (effClipX0 >= effClipX1 || effClipY0 >= effClipY1) return null;
 
   // Static leaves can be placed directly in device space, even when their
@@ -2435,9 +2655,9 @@ int _stylePremul(_Style style, double frame, int alpha) {
   final c = style.color.at(frame);
   return SwarBlender.premulBgra(
     alpha,
-    (c[0] * 255).round().clamp(0, 255),
-    (c[1] * 255).round().clamp(0, 255),
-    (c[2] * 255).round().clamp(0, 255),
+    _clampUnitByte(c[0]),
+    _clampUnitByte(c[1]),
+    _clampUnitByte(c[2]),
   );
 }
 
@@ -2495,15 +2715,15 @@ void _fillGradientLut(_GradientSpec grad, double frame, Uint32List lut) {
     final t = span <= 1e-12 ? 0.0 : ((p - pL) / span).clamp(0.0, 1.0);
     final l3 = prev * 3;
     final r3 = right * 3;
-    final rf = (rgb[l3] + (rgb[r3] - rgb[l3]) * t) * 255.0;
-    final gf = (rgb[l3 + 1] + (rgb[r3 + 1] - rgb[l3 + 1]) * t) * 255.0;
-    final bf = (rgb[l3 + 2] + (rgb[r3 + 2] - rgb[l3 + 2]) * t) * 255.0;
-    final af = grad._alphaAt(values, p) * 255.0;
+    final rf = rgb[l3] + (rgb[r3] - rgb[l3]) * t;
+    final gf = rgb[l3 + 1] + (rgb[r3 + 1] - rgb[l3 + 1]) * t;
+    final bf = rgb[l3 + 2] + (rgb[r3 + 2] - rgb[l3 + 2]) * t;
+    final af = grad._alphaAt(values, p);
     lut[k] = SwarBlender.premulBgra(
-      af.round().clamp(0, 255),
-      rf.round().clamp(0, 255),
-      gf.round().clamp(0, 255),
-      bf.round().clamp(0, 255),
+      _clampUnitByte(af),
+      _clampUnitByte(rf),
+      _clampUnitByte(gf),
+      _clampUnitByte(bf),
     );
   }
 }

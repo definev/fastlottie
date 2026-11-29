@@ -93,8 +93,8 @@ final class _OpenFlCacheFile {
 /// LRU and append-only `*.flcache` disk files (`FLC1`) with CRC31 verification.
 ///
 /// Each `.flcache` file has:
-/// - 32-byte `FLC1` header (`magic`, `version`, `width`, `height`, `frameCount`,
-///   `flags`, `writtenCount`, `uncompressedFrameBytes`)
+/// - 36-byte `FLC1` header (`magic`, `version`, `width`, `height`, `frameCount`,
+///   `flags`, `writtenCount`, `uncompressedFrameBytes`, `rasterVersion`)
 /// - `frameCount * 16`-byte frame index (`uint64 offset`, `uint32 storedLen`,
 ///   `uint32 (isRaw << 31) | crc31`)
 /// - Append-only LZ4 (or raw when incompressible) premultiplied BGRA8888 frames.
@@ -104,6 +104,7 @@ class BitstreamStore {
     this._maximumRamBytes = 4 * 1024 * 1024,
     this.maximumDiskBytes = 128 * 1024 * 1024,
     this.maximumOpenFiles = 16,
+    this.rasterVersion = 1,
     this.useNativeDecoder = true,
     this.useNativeEncoder = true,
     this.computeFingerprints = true,
@@ -117,9 +118,11 @@ class BitstreamStore {
   }
 
   static const int magic = 0x464C4331; // 'FLC1'
-  // Version 2 invalidates pixels cached before the blend and mask fixes.
-  static const int version = 2;
-  static const int headerSize = 32;
+  // Storage container format version (independent of [rasterVersion]):
+  // - v2: 32-byte header without rasterVersion.
+  // - v3: 36-byte header adding explicit 4-byte rasterVersion at offset 32.
+  static const int version = 3;
+  static const int headerSize = 36;
   static const int slotSize = 16;
   // Each open file keeps a dense index in RAM as well as on disk.
   static const int _maximumIndexBytes = 256 * 1024;
@@ -564,6 +567,11 @@ class BitstreamStore {
 
   final int maximumOpenFiles;
   int maximumDiskBytes;
+
+  /// Raster semantics version persisted in the `.flcache` header, independent
+  /// of the storage container format [version]. Files written with a different
+  /// [rasterVersion] are cleanly invalidated and rebuilt on open.
+  final int rasterVersion;
 
   /// Experimental FLC1 decode into caller-owned bytes. Unsupported targets
   /// and frames above the native leaf-call limit keep the Dart path.
@@ -1276,103 +1284,141 @@ class BitstreamStore {
 
     try {
       final len = handle.length;
-      if (len >= payloadStart &&
-          handle.readExactAt(0, _headerScratch, headerSize)) {
+      if (len >= 8 && handle.readExactAt(0, _headerScratch, 8)) {
         final bd = ByteData.sublistView(_headerScratch);
         final fileMagic = bd.getUint32(0, Endian.little);
         final fileVersion = bd.getUint32(4, Endian.little);
-        final fw = bd.getInt32(8, Endian.little);
-        final fh = bd.getInt32(12, Endian.little);
-        final fCount = bd.getInt32(16, Endian.little);
-        final flags = bd.getUint32(20, Endian.little);
-        final fUncomp = bd.getUint32(28, Endian.little);
 
-        if (fileMagic == magic &&
+        if (fileMagic == magic && fileVersion != version) {
+          // Storage format upgrade (e.g. FLC1 v2 -> v3): cleanly invalidate
+          // without counting as disk corruption.
+          if (!createIfMissing) {
+            handle.close();
+            PlatformDiskFs.deleteFile(path);
+            return null;
+          }
+        } else if (fileMagic == magic &&
             fileVersion == version &&
-            fw == width &&
-            fh == height &&
-            fCount == frameCount &&
-            fUncomp == expectedBytes) {
-          final indexBytesLen = frameCount * slotSize;
-          final idxBuf = _ensureIoScratch(indexBytesLen);
-          if (handle.readExactAt(headerSize, idxBuf, indexBytesLen)) {
-            final ibd = ByteData.sublistView(idxBuf, 0, indexBytesLen);
-            final offsets = Uint64List(frameCount);
-            final lengths = Uint32List(frameCount);
-            final metas = Uint32List(frameCount);
-            var validCount = 0;
-            var wipedSlots = false;
-            var maxEnd = payloadStart;
-            for (var i = 0; i < frameCount; i++) {
-              final s = i * slotSize;
-              final off = ibd.getUint64(s, Endian.little);
-              final l = ibd.getUint32(s + 8, Endian.little);
-              final m = ibd.getUint32(s + 12, Endian.little);
-              if (off == 0) continue;
-              if (off >= payloadStart &&
-                  l > 0 &&
-                  l <= expectedBytes &&
-                  off <= len - l) {
-                offsets[i] = off;
-                lengths[i] = l;
-                metas[i] = m;
-                validCount++;
-                maxEnd = math.max(maxEnd, off + l);
-              } else {
-                // Wipe out-of-bounds truncated slot.
-                recoveredCorruptions++;
-                wipedSlots = true;
-                _slotScratch.fillRange(0, slotSize, 0);
-                handle.writeAt(headerSize + s, _slotScratch, 0, slotSize);
+            len >= headerSize &&
+            handle.readExactAt(0, _headerScratch, headerSize)) {
+          final fw = bd.getInt32(8, Endian.little);
+          final fh = bd.getInt32(12, Endian.little);
+          final fCount = bd.getInt32(16, Endian.little);
+          final flags = bd.getUint32(20, Endian.little);
+          final fUncomp = bd.getUint32(28, Endian.little);
+          final fRasterVersion = bd.getUint32(32, Endian.little);
+
+          if (fRasterVersion != rasterVersion) {
+            // Raster semantics upgrade: cleanly invalidate stale pixels
+            // without counting as disk corruption.
+            if (!createIfMissing) {
+              handle.close();
+              PlatformDiskFs.deleteFile(path);
+              return null;
+            }
+          } else if (len >= payloadStart &&
+              fw == width &&
+              fh == height &&
+              fCount == frameCount &&
+              fUncomp == expectedBytes) {
+            final indexBytesLen = frameCount * slotSize;
+            final idxBuf = _ensureIoScratch(indexBytesLen);
+            if (handle.readExactAt(headerSize, idxBuf, indexBytesLen)) {
+              final ibd = ByteData.sublistView(idxBuf, 0, indexBytesLen);
+              final offsets = Uint64List(frameCount);
+              final lengths = Uint32List(frameCount);
+              final metas = Uint32List(frameCount);
+              var validCount = 0;
+              var wipedSlots = false;
+              var maxEnd = payloadStart;
+              for (var i = 0; i < frameCount; i++) {
+                final s = i * slotSize;
+                final off = ibd.getUint64(s, Endian.little);
+                final l = ibd.getUint32(s + 8, Endian.little);
+                final m = ibd.getUint32(s + 12, Endian.little);
+                if (off == 0) continue;
+                if (off >= payloadStart &&
+                    l > 0 &&
+                    l <= expectedBytes &&
+                    off <= len - l) {
+                  offsets[i] = off;
+                  lengths[i] = l;
+                  metas[i] = m;
+                  validCount++;
+                  maxEnd = math.max(maxEnd, off + l);
+                } else {
+                  // Wipe out-of-bounds truncated slot.
+                  recoveredCorruptions++;
+                  wipedSlots = true;
+                  _slotScratch.fillRange(0, slotSize, 0);
+                  handle.writeAt(headerSize + s, _slotScratch, 0, slotSize);
+                }
               }
+              if (maxEnd < len) {
+                // Trim dangling incomplete frame tail left by an interrupted write.
+                recoveredCorruptions++;
+                handle.truncate(maxEnd);
+              }
+              final completed =
+                  (flags & flagCompleted) != 0 && validCount == frameCount;
+              if (wipedSlots) {
+                final nextFlags =
+                    (flags & ~flagCompleted) | (completed ? flagCompleted : 0);
+                final hbd = ByteData.sublistView(_headerScratch);
+                hbd.setUint32(0, nextFlags, Endian.little);
+                hbd.setUint32(4, validCount, Endian.little);
+                handle.writeAt(20, _headerScratch, 0, 8);
+              }
+              final opened = _OpenFlCacheFile(
+                entryKey: entryKey,
+                path: path,
+                handle: handle,
+                width: width,
+                height: height,
+                frameCount: frameCount,
+                uncompressedFrameBytes: expectedBytes,
+                poster: poster,
+                completed: completed,
+                writtenCount: validCount,
+                fileBytes: maxEnd,
+                offsets: offsets,
+                lengths: lengths,
+                metas: metas,
+              );
+              _openFiles[entryKey] = opened;
+              return opened;
             }
-            if (maxEnd < len) {
-              // Trim dangling incomplete frame tail left by an interrupted write.
-              recoveredCorruptions++;
-              handle.truncate(maxEnd);
+            recoveredCorruptions++;
+            if (!createIfMissing) {
+              handle.close();
+              PlatformDiskFs.deleteFile(path);
+              return null;
             }
-            final completed =
-                (flags & flagCompleted) != 0 && validCount == frameCount;
-            if (wipedSlots) {
-              final nextFlags =
-                  (flags & ~flagCompleted) | (completed ? flagCompleted : 0);
-              final hbd = ByteData.sublistView(_headerScratch);
-              hbd.setUint32(0, nextFlags, Endian.little);
-              hbd.setUint32(4, validCount, Endian.little);
-              handle.writeAt(20, _headerScratch, 0, 8);
+          } else {
+            // Header mismatch or truncated payload.
+            recoveredCorruptions++;
+            if (!createIfMissing) {
+              handle.close();
+              PlatformDiskFs.deleteFile(path);
+              return null;
             }
-            final opened = _OpenFlCacheFile(
-              entryKey: entryKey,
-              path: path,
-              handle: handle,
-              width: width,
-              height: height,
-              frameCount: frameCount,
-              uncompressedFrameBytes: expectedBytes,
-              poster: poster,
-              completed: completed,
-              writtenCount: validCount,
-              fileBytes: maxEnd,
-              offsets: offsets,
-              lengths: lengths,
-              metas: metas,
-            );
-            _openFiles[entryKey] = opened;
-            return opened;
+          }
+        } else {
+          // Corrupt magic or truncated header.
+          recoveredCorruptions++;
+          if (!createIfMissing) {
+            handle.close();
+            PlatformDiskFs.deleteFile(path);
+            return null;
           }
         }
-        // Header mismatch or corrupt existing file.
+      } else if (len > 0 || !createIfMissing) {
         recoveredCorruptions++;
         if (!createIfMissing) {
           handle.close();
           PlatformDiskFs.deleteFile(path);
           return null;
         }
-      } else if (!createIfMissing) {
-        recoveredCorruptions++;
-        handle.close();
-        PlatformDiskFs.deleteFile(path);
-        return null;
       }
 
       // Initialize clean `.flcache` header + empty index table.
@@ -1387,6 +1433,7 @@ class BitstreamStore {
       hbd.setUint32(20, poster ? flagPoster : 0, Endian.little);
       hbd.setUint32(24, 0, Endian.little);
       hbd.setUint32(28, expectedBytes, Endian.little);
+      hbd.setUint32(32, rasterVersion, Endian.little);
       handle.writeAt(0, _headerScratch, 0, headerSize);
 
       final indexBytesLen = frameCount * slotSize;
@@ -1422,6 +1469,40 @@ class BitstreamStore {
     }
   }
 
+  bool _syncIndexFromDisk(_OpenFlCacheFile file, int diskLen) {
+    if (diskLen < file.payloadStart) return false;
+    final indexBytesLen = file.frameCount * slotSize;
+    final idxBuf = _ensureIoScratch(indexBytesLen);
+    if (!file.handle.readExactAt(headerSize, idxBuf, indexBytesLen)) {
+      return false;
+    }
+    final ibd = ByteData.sublistView(idxBuf, 0, indexBytesLen);
+    var validCount = 0;
+    for (var i = 0; i < file.frameCount; i++) {
+      final s = i * slotSize;
+      final off = ibd.getUint64(s, Endian.little);
+      final l = ibd.getUint32(s + 8, Endian.little);
+      final m = ibd.getUint32(s + 12, Endian.little);
+      if (off >= file.payloadStart &&
+          l > 0 &&
+          l <= file.uncompressedFrameBytes &&
+          off <= diskLen - l) {
+        file.offsets[i] = off;
+        file.lengths[i] = l;
+        file.metas[i] = m;
+        validCount++;
+      } else {
+        file.offsets[i] = 0;
+        file.lengths[i] = 0;
+        file.metas[i] = 0;
+      }
+    }
+    file.writtenCount = validCount;
+    file.completed = validCount >= file.frameCount;
+    file.fileBytes = diskLen;
+    return true;
+  }
+
   int _appendFrameToDisk(
     _OpenFlCacheFile file,
     int frameIndex,
@@ -1435,7 +1516,25 @@ class BitstreamStore {
       return file.fileBytes;
     }
     try {
-      final writeOffset = math.max(file.payloadStart, file.fileBytes);
+      // Query actual file length rather than trusting per-handle `fileBytes`
+      // so two stores sharing a cache directory cannot overwrite each other's
+      // appended payloads. If another handle modified the file, refresh the
+      // index table before appending.
+      var diskLen = file.handle.length;
+      if (diskLen != file.fileBytes) {
+        if (diskLen < file.payloadStart || !_syncIndexFromDisk(file, diskLen)) {
+          _openFiles.remove(file.entryKey);
+          try {
+            file.handle.close();
+          } catch (_) {}
+          return 0;
+        }
+        if (file.offsets[frameIndex] != 0) {
+          return file.fileBytes;
+        }
+        diskLen = file.handle.length;
+      }
+      final writeOffset = math.max(file.payloadStart, diskLen);
       file.handle.writeAt(writeOffset, payload, 0, payloadLen);
 
       final meta = (isRaw ? (1 << 31) : 0) | (check & 0x7FFFFFFF);

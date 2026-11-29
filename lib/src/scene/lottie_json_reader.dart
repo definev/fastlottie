@@ -29,6 +29,7 @@ final class _LottieUtf8JsonParser {
   _LottieUtf8JsonParser(this._b) : _len = _b.length;
 
   static const int _maxDepth = 256;
+  static const double _maxFloat32 = 3.4028234663852886e+38;
 
   final Uint8List _b;
   final int _len;
@@ -221,13 +222,13 @@ final class _LottieUtf8JsonParser {
       _pos++;
       _skipWs();
       final x = _tryParseDoubleFast();
-      if (x == null) return null;
+      if (x == null || x.abs() > _maxFloat32) return null;
       _skipWs();
       if (_pos >= len || b[_pos] != 0x2C) return null; // ','
       _pos++;
       _skipWs();
       final y = _tryParseDoubleFast();
-      if (y == null) return null;
+      if (y == null || y.abs() > _maxFloat32) return null;
       _skipWs();
       if (_pos >= len || b[_pos] != 0x5D) return null; // ']'
       _pos++;
@@ -285,11 +286,20 @@ final class _LottieUtf8JsonParser {
       if (sep == 0x5D) {
         _pos++;
         if (preferFloat32 && count >= 4) {
-          final out = Float32List(count);
+          var allFloat32 = true;
           for (var i = 0; i < count; i++) {
-            out[i] = buf64[i];
+            if (buf64[i].abs() > _maxFloat32) {
+              allFloat32 = false;
+              break;
+            }
           }
-          return out;
+          if (allFloat32) {
+            final out = Float32List(count);
+            for (var i = 0; i < count; i++) {
+              out[i] = buf64[i];
+            }
+            return out;
+          }
         }
         final out = Float64List(count);
         out.setRange(0, count, buf64);

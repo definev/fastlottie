@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:fastlottie/fastlottie.dart';
@@ -665,6 +666,312 @@ void main() {
       expect(sw[center + 1], 255);
       expect(sw[center + 2], 255);
       expect(sw[center], 0);
+    },
+  );
+
+  test(
+    'Precomp with non-normal child blend mode isolates identically on Canvas and Tier B across angles, opacity, mask, and matte',
+    () async {
+      const rect = ui.Rect.fromLTWH(0, 0, 256, 256);
+
+      Future<void> expectCanvasAndSoftwareAgree(
+        Map<String, dynamic> doc, {
+        required List<(int x, int y)> points,
+        int tolerance = 4,
+        String? label,
+      }) async {
+        final comp = FastLottieComposition.fromJson(doc);
+        final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+        addTearDown(player.dispose);
+        final canvasRgba = await render(
+          (c) => player.draw(c, rect, 0, useFrameRate: false),
+        );
+        for (final useNative in [false, true]) {
+          final session = FastLottieSoftwareSession(
+            comp,
+            pixelWidth: 256,
+            pixelHeight: 256,
+            preferNative: useNative,
+          );
+          final Uint8List swBgra;
+          try {
+            session.renderFrame(0);
+            swBgra = Uint8List.fromList(Uint8List.sublistView(session.pixels));
+          } finally {
+            session.dispose();
+          }
+          for (final (x, y) in points) {
+            final idx = (y * 256 + x) * 4;
+            final cr = canvasRgba[idx];
+            final cg = canvasRgba[idx + 1];
+            final cb = canvasRgba[idx + 2];
+            final ca = canvasRgba[idx + 3];
+            final sb = swBgra[idx];
+            final sg = swBgra[idx + 1];
+            final sr = swBgra[idx + 2];
+            final sa = swBgra[idx + 3];
+            // Unpremultiply SW BGRA to straight RGBA for direct parity checks.
+            final (ur, ug, ub) = sa == 0
+                ? (0, 0, 0)
+                : (
+                    (sr * 255 / sa).round().clamp(0, 255),
+                    (sg * 255 / sa).round().clamp(0, 255),
+                    (sb * 255 / sa).round().clamp(0, 255),
+                  );
+            expect(
+              (ur - cr).abs(),
+              lessThanOrEqualTo(tolerance),
+              reason: '$label native=$useNative ($x,$y) R: sw=$ur canvas=$cr',
+            );
+            expect(
+              (ug - cg).abs(),
+              lessThanOrEqualTo(tolerance),
+              reason: '$label native=$useNative ($x,$y) G: sw=$ug canvas=$cg',
+            );
+            expect(
+              (ub - cb).abs(),
+              lessThanOrEqualTo(tolerance),
+              reason: '$label native=$useNative ($x,$y) B: sw=$ub canvas=$cb',
+            );
+            expect(
+              (sa - ca).abs(),
+              lessThanOrEqualTo(tolerance),
+              reason: '$label native=$useNative ($x,$y) A: sw=$sa canvas=$ca',
+            );
+          }
+        }
+      }
+
+      Map<String, dynamic> precompDoc({
+        required double angle,
+        double precompOpacity = 100,
+        List<Map<String, dynamic>>? childLayers,
+        int matteType = 0,
+        bool includeMatteSource = false,
+        List<Map<String, dynamic>>? masks,
+      }) => {
+        'v': '5.5.0',
+        'fr': 60,
+        'ip': 0,
+        'op': 60,
+        'w': 256,
+        'h': 256,
+        'assets': [
+          {
+            'id': 'child',
+            'layers':
+                childLayers ??
+                [
+                  shapeLayer(
+                    index: 1,
+                    bm: 10, // Difference
+                    color: [1, 0, 0],
+                    x: 128,
+                    y: 128,
+                    w: 160,
+                    h: 160,
+                  ),
+                ],
+          },
+        ],
+        'layers': [
+          if (includeMatteSource)
+            shapeLayer(
+              index: 10,
+              bm: 0,
+              color: [1, 1, 1],
+              x: 128,
+              y: 128,
+              w: 80,
+              h: 80,
+            )..['td'] = 1,
+          {
+            'ind': 1,
+            'ty': 0,
+            'refId': 'child',
+            'w': 256,
+            'h': 256,
+            'ip': 0,
+            'op': 60,
+            'st': 0,
+            'bm': 0,
+            if (matteType != 0) 'tt': matteType,
+            if (masks != null) 'hasMask': true,
+            'masksProperties': ?masks,
+            'ks': {
+              'o': constant(precompOpacity),
+              'r': constant(angle),
+              'p': constant([128, 128, 0]),
+              'a': constant([128, 128, 0]),
+              's': constant([100, 100, 100]),
+            },
+          },
+          shapeLayer(
+            index: 2,
+            bm: 0,
+            color: [0, 1, 0],
+            x: 128,
+            y: 128,
+            w: 256,
+            h: 256,
+          ),
+        ],
+      };
+
+      // 1. Both 0 deg and 1 deg isolate the red Difference child from the green
+      // parent backdrop -> pure red (255, 0, 0) at center on both renderers.
+      for (final angle in [0.0, 1.0]) {
+        final doc = precompDoc(angle: angle);
+        await expectCanvasAndSoftwareAgree(
+          doc,
+          points: const [(128, 128), (20, 20)],
+          label: 'isolated precomp angle=$angle',
+        );
+        final sw = debugRenderSoftwareFrame(
+          FastLottieComposition.fromJson(doc),
+          0,
+          pixelWidth: 256,
+          pixelHeight: 256,
+        );
+        final center = (128 * 256 + 128) * 4;
+        expect(sw[center + 2], 255, reason: 'angle=$angle red channel');
+        expect(sw[center + 1], 0, reason: 'angle=$angle green channel');
+        expect(sw[center], 0, reason: 'angle=$angle blue channel');
+      }
+
+      // 2. Precomp opacity (50%) applies to the isolated precomp as a unit
+      // (blue bottom + red Difference top = magenta inside precomp, then 50%
+      // SrcOver green parent), matching Canvas at both 0 deg and 1 deg.
+      for (final angle in [0.0, 1.0]) {
+        final doc = precompDoc(
+          angle: angle,
+          precompOpacity: 50,
+          childLayers: [
+            shapeLayer(
+              index: 1,
+              bm: 10, // Difference over blue child -> magenta
+              color: [1, 0, 0],
+              x: 128,
+              y: 128,
+              w: 160,
+              h: 160,
+            ),
+            shapeLayer(
+              index: 2,
+              bm: 0,
+              color: [0, 0, 1],
+              x: 128,
+              y: 128,
+              w: 160,
+              h: 160,
+            ),
+          ],
+        );
+        await expectCanvasAndSoftwareAgree(
+          doc,
+          points: const [(128, 128), (20, 20)],
+          label: 'isolated precomp opacity=50 angle=$angle',
+        );
+      }
+
+      // 3. Precomp with alpha/luma mattes (dstIn & dstOut) at 0 deg and 1 deg.
+      for (final matteType in [1, 2, 3]) {
+        for (final angle in [0.0, 1.0]) {
+          final doc = precompDoc(
+            angle: angle,
+            matteType: matteType,
+            includeMatteSource: true,
+          );
+          await expectCanvasAndSoftwareAgree(
+            doc,
+            points: const [(128, 128), (70, 128), (20, 20)],
+            label: 'isolated precomp matte=$matteType angle=$angle',
+          );
+        }
+      }
+
+      // 4. Precomp with additive mask at 0 deg and 1 deg.
+      final rectMask = [
+        {
+          'inv': false,
+          'mode': 'a',
+          'o': constant(100),
+          'pt': {
+            'a': 0,
+            'k': {
+              'c': true,
+              'v': [
+                [88, 88],
+                [168, 88],
+                [168, 168],
+                [88, 168],
+              ],
+              'i': [
+                [0, 0],
+                [0, 0],
+                [0, 0],
+                [0, 0],
+              ],
+              'o': [
+                [0, 0],
+                [0, 0],
+                [0, 0],
+                [0, 0],
+              ],
+            },
+          },
+        },
+      ];
+      for (final angle in [0.0, 1.0]) {
+        await expectCanvasAndSoftwareAgree(
+          precompDoc(angle: angle, masks: rectMask),
+          points: const [(128, 128), (70, 128), (20, 20)],
+          label: 'isolated precomp mask angle=$angle',
+        );
+      }
+
+      // 5. Real NotoEmoji stickers with precomp blend modes match Canvas vs SW.
+      for (final path in [
+        '$tgsCorpusPath/NotoEmoji/emoji_u1f3c1.tgs',
+        '$tgsCorpusPath/NotoEmoji/emoji_u1f393.tgs',
+      ]) {
+        final comp = FastLottieComposition.fromBytes(
+          File(path).readAsBytesSync(),
+        );
+        final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+        addTearDown(player.dispose);
+        final canvasRgba = await render(
+          (c) => player.draw(c, rect, 0, useFrameRate: false),
+        );
+        final swBgra = debugRenderSoftwareFrame(
+          comp,
+          0,
+          pixelWidth: 256,
+          pixelHeight: 256,
+        );
+        var channelDiffSum = 0;
+        for (var i = 0; i < canvasRgba.length; i += 4) {
+          final sa = swBgra[i + 3];
+          final (ur, ug, ub) = sa == 0
+              ? (0, 0, 0)
+              : (
+                  (swBgra[i + 2] * 255 / sa).round().clamp(0, 255),
+                  (swBgra[i + 1] * 255 / sa).round().clamp(0, 255),
+                  (swBgra[i] * 255 / sa).round().clamp(0, 255),
+                );
+          channelDiffSum +=
+              (ur - canvasRgba[i]).abs() +
+              (ug - canvasRgba[i + 1]).abs() +
+              (ub - canvasRgba[i + 2]).abs() +
+              (sa - canvasRgba[i + 3]).abs();
+        }
+        final mae = channelDiffSum / canvasRgba.length;
+        expect(
+          mae,
+          lessThan(1.5),
+          reason: '$path Canvas vs Tier B MAE=$mae',
+        );
+      }
     },
   );
 }

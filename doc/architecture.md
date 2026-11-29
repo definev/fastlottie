@@ -45,7 +45,7 @@ flowchart TB
 
     subgraph Workers["5. Sharded Worker Pool & Native/Wasm Kernels"]
         POOL["worker_pool.dart: RasterWorkerPool\nNative: 2..4 Isolates (weighted least-loaded) | Web: 1..2 Web Workers\nProactive scene push when cold, max 24 scenes/shard"]
-        STORE["bitstream_cache.dart + lz4.dart\nL1 RAM: LZ4 _ramLru\nL2 Disk: .flcache (FLC1 v2, self-healing CRC31)"]
+        STORE["bitstream_cache.dart + lz4.dart\nL1 RAM: LZ4 _ramLru\nL2 Disk: .flcache (FLC1 v3, self-healing CRC31)"]
         RAST["software_scene.dart + native/*.c / fastlottie_simd.wasm\nAdaptive Bézier flattening (Fused Fill) -> PolyPath (SoA)\n24.8 fixed-point scanline (up to 262,144 native cells)\nSWAR / NEON / SSE2 / Wasm SIMD128 Premultiplied BGRA8888"]
         TIER2 <-->|"Mini-Strip BGRA8888\nTransferableTypedData + 64-bit dedup"| POOL
         POOL --> STORE
@@ -122,7 +122,7 @@ sequenceDiagram
 
     loop For each slot j in strip [0 .. count - 1]
         Worker->>Store: tryReadFrame(entryKey, srcIdx)
-        alt Hit RAM LZ4 / Disk .flcache (FLC1 v2)
+        alt Hit RAM LZ4 / Disk .flcache (FLC1 v3)
             Store-->>Worker: Decompress into BGRA8888 slice (sublistView)
         else Miss
             Worker->>RLE: renderSceneSoftware(scene, scnFrame, slot)
@@ -229,15 +229,15 @@ Implemented in [`raster_cache.dart`](../lib/src/flutter/raster_cache.dart) and [
 
 - **Sharding & Scene Management (`lib/src/worker/worker_pool.dart`, `raster_worker.dart`):**
   - Native pools spawn `2..4` persistent isolates (based on `Platform.numberOfProcessors`, overridable `1..8`) routed by `FNV-1a(entryKey) % workerCount`. Web pools spawn `1..2` Web Workers (`hardwareConcurrency >= 4 ? 2 : 1`).
-  - Because every request for a given `entryKey` always routes to the exact same shard, **each `.flcache` file has a single exclusive reader/writer worker**, completely eliminating file locking.
+  - Within a single `RasterWorkerPool`, every request for a given `entryKey` routes to the exact same shard so one worker owns each `.flcache` file inside that pool; `_appendFrameToDisk` still queries actual OS file length and refreshes the index on external growth so separate caches pointed at the same directory cannot overwrite each other's appended payloads (Phase 2 will add full cross-pool file ownership).
   - **Proactive Scene Registration:** If `entryKey` is absent from `_diskLru` (or disk cache is disabled) and not yet registered on the target shard, the host bundles `opRegisterScene` with the first request to eliminate a `repSceneMissing` round-trip. Each shard retains up to `maxWorkerScenes = 24` scenes and calls `releaseSceneIfCached()` to drop the scene and workspace caches as soon as `BitstreamStore.hasAllFrames()` becomes `true`.
 - **Canonical Cache Key (`formatBitstreamEntryKey`):** Keys use `${contentKey}_${width}x${height}_f$sourceFrameCount` (source frame count, `1` if static), so `poster`, `24 FPS`, `30 FPS`, `60 FPS`, `framesPerStrip: 1`, and `framesPerStrip: null` at the same physical size share 100% of compressed RAM and `.flcache` disk storage.
 - **L1 RAM — Compressed LRU (`bitstream_cache.dart`):**
   - Total compressed RAM budget defaults to `maximumCompressedMemoryBytes = 32 MiB`, divided evenly across worker shards.
   - `_ramLru` retains LZ4-compressed frames (or raw bytes when incompressible).
-- **L2 Disk — `.flcache` (`FLC1` v2) & Self-Healing (`bitstream_cache.dart`, `lz4.dart`, `native/fastlottie_cache.c`):**
+- **L2 Disk — `.flcache` (`FLC1` v3) & Self-Healing (`bitstream_cache.dart`, `lz4.dart`, `native/fastlottie_cache.c`):**
   - **File Layout (`<entryKey>.flcache`):**
-    - *32-byte Header (Little-Endian):* `magic = 0x464C4331 ('FLC1')`, **`version = 2`**, `width`, `height`, `frameCount`, `flags` (`bit 0 = Completed`, `bit 1 = Poster`), `writtenCount`, `uncompressedFrameBytes`.
+    - *36-byte Header (Little-Endian):* `magic = 0x464C4331 ('FLC1')`, **`version = 3`** (storage container format), `width`, `height`, `frameCount`, `flags` (`bit 0 = Completed`, `bit 1 = Poster`), `writtenCount`, `uncompressedFrameBytes`, **`rasterVersion`** (independent raster/evaluator semantics version from `rasterSemanticsVersion`).
     - *Index Table (`frameCount * 16` bytes):* each slot stores `uint64 offset`, `uint32 storedLen`, `uint32 (isRaw << 31) | crc31`.
     - *Append-Only Payload:* frames are appended as rendered (supporting out-of-order writes).
   - **LZ4 & ARM CRC32:** For frames $\le 256\text{ KiB}$ on native platforms, `cache_codec_io.dart` invokes leaf FFI (`fastlottie_encode_cache_frame` / `fastlottie_decode_cache_frame`, using hardware ARMv8 CRC32 `__crc32d`/`__crc32b` when `AT_HWCAP` detects support on Android). Larger frames and other platforms use allocation-free pure-Dart `Lz4Codec` (`Lz4Scratch`, with an `offset == 4` fast path for flat/transparent regions).
@@ -300,7 +300,7 @@ Implemented in [`raster_cache.dart`](../lib/src/flutter/raster_cache.dart) and [
 | `lib/src/worker/worker_messages.dart` | Internal opcodes and Dart records exchanged between pool and workers. |
 | `lib/src/worker/raster_browser.dart` / `web_worker_url.dart` / `stub.dart` | Web Worker lifecycle, cross-origin CDN `importScripts` Blob shim, Wasm asset loading, and inline fallback when workers fail or are disabled. |
 | `lib/src/worker/raster_web_protocol.dart` | Wire-format codec encoding Dart records into positional arrays with `Transferable ArrayBuffer`. |
-| `lib/src/cache/bitstream_cache.dart` | `BitstreamStore`: compressed RAM LRU, `.flcache` (`FLC1` v2) disk store, self-healing CRC31. |
+| `lib/src/cache/bitstream_cache.dart` | `BitstreamStore`: compressed RAM LRU, `.flcache` (`FLC1` v3) disk store, self-healing CRC31. |
 | `lib/src/cache/lz4.dart` | `Lz4Codec`, `Lz4Scratch`: allocation-free pure-Dart LZ4 codec (`offset == 4` fast path). |
 | `lib/src/cache/cache_codec_io.dart` / `stub.dart` | Leaf FFI bindings to native C LZ4 encoder/decoder and ARM64 CRC32 (`<= 256 KiB`). |
 | `lib/src/cache/snapshot_envelope.dart` | `packCompiledSnapshot` / `unpackCompiledSnapshot`: LZ4 envelope for `_SceneSnapshot`. |
