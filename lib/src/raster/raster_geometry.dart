@@ -33,14 +33,14 @@ class PolyPath {
   PolyPath({
     int initialVertices = defaultVertices,
     int initialContours = defaultContours,
-  }) : vx = Float64List(initialVertices),
-       vy = Float64List(initialVertices),
+  }) : vx = Float32List(initialVertices),
+       vy = Float32List(initialVertices),
        contourStart = Int32List(initialContours),
        contourEnd = Int32List(initialContours),
        contourClosed = Uint8List(initialContours);
 
-  Float64List vx;
-  Float64List vy;
+  Float32List vx;
+  Float32List vy;
   Int32List contourStart;
   Int32List contourEnd;
   Uint8List contourClosed;
@@ -63,8 +63,8 @@ class PolyPath {
     clear();
     final vLimit = aggressive ? defaultVertices : softMaxVertices;
     if (vx.length > vLimit) {
-      vx = Float64List(defaultVertices);
-      vy = Float64List(defaultVertices);
+      vx = Float32List(defaultVertices);
+      vy = Float32List(defaultVertices);
     }
     final cLimit = aggressive ? defaultContours : softMaxContours;
     if (contourStart.length > cLimit) {
@@ -98,8 +98,8 @@ class PolyPath {
 
   void _growVertices() {
     final nextCap = vx.length * 2;
-    final nx = Float64List(nextCap)..setRange(0, vertexCount, vx);
-    final ny = Float64List(nextCap)..setRange(0, vertexCount, vy);
+    final nx = Float32List(nextCap)..setRange(0, vertexCount, vx);
+    final ny = Float32List(nextCap)..setRange(0, vertexCount, vy);
     vx = nx;
     vy = ny;
   }

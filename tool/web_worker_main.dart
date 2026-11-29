@@ -1,21 +1,73 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:js_interop';
+import 'dart:typed_data';
 
 import 'package:fastlottie/src/platform/isolate_stub.dart';
 import 'package:fastlottie/src/platform/simd_wasm.dart';
 import 'package:fastlottie/src/worker/raster_web_protocol.dart';
 import 'package:fastlottie/src/worker/raster_worker.dart';
+import 'package:fastlottie/src/worker/worker_messages.dart';
 import 'package:web/web.dart' as web;
 
 @JS('self')
 external web.DedicatedWorkerGlobalScope get _scope;
 
+@JS('DecompressionStream')
+extension type _DecompressionStream._(JSObject _) implements JSObject {
+  external factory _DecompressionStream(String format);
+}
+
+extension type _ReadableStream._(JSObject _) implements JSObject {
+  external _ReadableStream pipeThrough(_DecompressionStream transform);
+  external _StreamReader getReader();
+}
+
+extension type _StreamReader._(JSObject _) implements JSObject {
+  external JSPromise<_ReadChunk> read();
+  external JSPromise<JSAny?> cancel();
+}
+
+extension type _ReadChunk._(JSObject _) implements JSObject {
+  external bool get done;
+  external JSUint8Array? get value;
+}
+
+extension type _BlobStream._(web.Blob _) implements web.Blob {
+  external _ReadableStream stream();
+}
+
+Future<Uint8List> _gunzipBrowser(Uint8List gzipBytes, int maxBytes) async {
+  final blob = web.Blob([gzipBytes.toJS].toJS) as _BlobStream;
+  final reader = blob
+      .stream()
+      .pipeThrough(_DecompressionStream('gzip'))
+      .getReader();
+  final builder = BytesBuilder(copy: false);
+  var total = 0;
+  while (true) {
+    final chunk = await reader.read().toDart;
+    if (chunk.done) break;
+    final data = chunk.value?.toDart;
+    if (data == null || data.isEmpty) continue;
+    total += data.length;
+    if (total > maxBytes) {
+      await reader.cancel().toDart;
+      throw const FormatException('Lottie gzip payload exceeds decode budget');
+    }
+    builder.add(data);
+  }
+  return builder.takeBytes();
+}
+
 void main() {
   final endpoint = _Endpoint();
   var ready = false;
-  _scope.onmessage = ((web.MessageEvent event) async {
+  var pendingOps = 0;
+  var queue = Future<void>.value();
+
+  Future<void> dispatchMessage(WorkerMessage message) async {
     try {
-      final message = WorkerMessage(event.data);
       if (!ready) {
         if (message.op != workerInit) {
           throw const FormatException('Incompatible FastLottie worker host');
@@ -38,8 +90,60 @@ void main() {
         ]);
         _scope.postMessage(data, transfer);
       } else {
-        endpoint.inbox.add(message.decodeRequest());
+        Object? decoded = message.decodeRequest();
+        if (decoded case (
+          opRegisterScene,
+          contentKey: final String key,
+          bytes: final Uint8List bytes,
+          useSimd: final bool simd,
+        ) when bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
+          try {
+            final gunzipped = await _gunzipBrowser(bytes, 16 * 1024 * 1024);
+            decoded = (
+              opRegisterScene,
+              contentKey: key,
+              bytes: gunzipped,
+              useSimd: simd,
+            );
+          } catch (error) {
+            // Surface decompression failures via normal per-scene isolation.
+            decoded = (
+              opRegisterScene,
+              contentKey: key,
+              bytes: Uint8List.fromList(utf8.encode('!gzip:$error')),
+              useSimd: simd,
+            );
+          }
+        }
+        endpoint.inbox.add(decoded);
       }
+    } catch (error) {
+      final (data, transfer) = encodeWorkerMessage([workerFailed, '$error']);
+      _scope.postMessage(data, transfer);
+    }
+  }
+
+  _scope.onmessage = ((web.MessageEvent event) {
+    try {
+      final message = WorkerMessage(event.data);
+      final isGzipRegister =
+          ready &&
+          message.op == opRegisterScene &&
+          message.bytes(2).length >= 2 &&
+          message.bytes(2)[0] == 0x1f &&
+          message.bytes(2)[1] == 0x8b;
+      if (!ready || pendingOps > 0 || isGzipRegister) {
+        pendingOps++;
+        queue = queue.then((_) async {
+          try {
+            await dispatchMessage(message);
+          } finally {
+            pendingOps--;
+          }
+        });
+        return;
+      }
+      endpoint.inbox.add(message.decodeRequest());
     } catch (error) {
       final (data, transfer) = encodeWorkerMessage([workerFailed, '$error']);
       _scope.postMessage(data, transfer);

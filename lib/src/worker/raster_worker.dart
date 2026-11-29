@@ -17,6 +17,7 @@ import '../scene/options.dart';
 import 'worker_messages.dart';
 
 const _isWasm = bool.fromEnvironment('dart.tool.dart2wasm');
+const _noWorkerArchive = bool.fromEnvironment('FASTLOTTIE_WORKER_NO_ARCHIVE');
 
 void _unpackU32ToU8(Uint32List src, int pxCount, Uint8List dst) {
   var i = 0;
@@ -333,144 +334,243 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
       var stripFpHi = 0x9E3779B9;
       var stripFpLo = 0x85EBCA6B;
 
+      void mixSlotFingerprint(int slotHi, int slotLo) {
+        if (!hasStripFp) return;
+        if (stripCount == 1) {
+          stripFpHi = slotHi;
+          stripFpLo = slotLo;
+        } else if (slotHi == 0 && slotLo == 0) {
+          hasStripFp = false;
+        } else {
+          (stripFpHi, stripFpLo) = BitstreamStore.mixStripFingerprint(
+            stripFpHi,
+            stripFpLo,
+            slotHi,
+            slotLo,
+          );
+        }
+      }
+
       RasterScene? scene;
+      Map<int, int>? renderedSlotByCanon;
       touchSceneEntry(contentKey, entryKey, totalFrames, poster: poster);
 
-      for (var j = 0; j < stripCount; j++) {
-        if (cancelSlot >= 0 &&
-            nativeCancelSlotLoad(cancelSlot) != cancelToken) {
-          endpoint.send((
-            repStripCancelled,
-            requestId: reqId,
-            workerRamBytes: store.ramBytes,
-          ));
-          recordPixelUse(pxCount);
-          return;
-        }
-        final srcIdx = resolveWorkerSourceIndex(
-          stripStart + j,
-          totalFrames,
-          frameStep,
-        );
-        final scnFrame = startFrame + srcIdx;
-        final slotY = j * (height + padY);
-        final slotPxOffset = slotY * width;
-        final NativePixelBuffer? slot = _isWasm
-            ? null
-            : pixels.slice(slotPxOffset, singleFramePx);
-        final Uint8List slotDstBytes = _isWasm
-            ? wasmSlotByteBuf!
-            : Uint8List.sublistView(slot!.typedList);
+      store.beginDiskBatch();
+      try {
+        for (var j = 0; j < stripCount; j++) {
+          if (cancelSlot >= 0 &&
+              nativeCancelSlotLoad(cancelSlot) != cancelToken) {
+            endpoint.send((
+              repStripCancelled,
+              requestId: reqId,
+              workerRamBytes: store.ramBytes,
+            ));
+            recordPixelUse(pxCount);
+            return;
+          }
+          final srcIdx = resolveWorkerSourceIndex(
+            stripStart + j,
+            totalFrames,
+            frameStep,
+          );
+          final slotY = j * (height + padY);
+          final slotPxOffset = slotY * width;
+          final NativePixelBuffer? slot = _isWasm
+              ? null
+              : pixels.slice(slotPxOffset, singleFramePx);
+          final Uint8List slotDstBytes = _isWasm
+              ? wasmSlotByteBuf!
+              : Uint8List.sublistView(slot!.typedList);
 
-        final cacheHit = store.tryReadFrame(
-          entryKey: entryKey,
-          width: width,
-          height: height,
-          totalFrames: totalFrames,
-          poster: poster,
-          frameIndex: srcIdx,
-          dstBgra: slotDstBytes,
-        );
+          final cacheHit = store.tryReadFrame(
+            entryKey: entryKey,
+            width: width,
+            height: height,
+            totalFrames: totalFrames,
+            poster: poster,
+            frameIndex: srcIdx,
+            dstBgra: slotDstBytes,
+          );
 
-        if (cacheHit) {
+          if (cacheHit) {
+            if (_isWasm) {
+              final byteOff = slotPxOffset << 2;
+              wasmStripOut!.setRange(
+                byteOff,
+                byteOff + (singleFramePx << 2),
+                slotDstBytes,
+              );
+            }
+            compressedHitCount++;
+            mixSlotFingerprint(store.lastFrameFpHi, store.lastFrameFpLo);
+            continue;
+          }
+
+          scene ??= scenes.remove(contentKey);
+          if (scene == null) {
+            reportMissing(reqId, contentKey);
+            return;
+          }
+          scenes[contentKey] = scene;
+
+          final useCanon = !poster &&
+              totalFrames > 1 &&
+              (startFrame - scene.start).abs() < 1e-9 &&
+              srcIdx >= 0 &&
+              srcIdx < totalFrames;
+          final canonIdx = useCanon
+              ? scene.canonicalSourceFrame(srcIdx, totalFrames)
+              : srcIdx;
+
+          if (canonIdx != srcIdx) {
+            void recordAliasResult(Uint8List dst) {
+              final aliased = store.aliasFrame(
+                entryKey: entryKey,
+                width: width,
+                height: height,
+                totalFrames: totalFrames,
+                poster: poster,
+                fromFrameIndex: canonIdx,
+                toFrameIndex: srcIdx,
+              );
+              if (aliased.aliased) {
+                if (aliased.entryDiskBytes > latestDiskBytes) {
+                  latestDiskBytes = aliased.entryDiskBytes;
+                }
+                compressedHitCount++;
+                mixSlotFingerprint(aliased.fpHi, aliased.fpLo);
+              } else {
+                final storedAlias = store.storeFrame(
+                  entryKey: entryKey,
+                  width: width,
+                  height: height,
+                  totalFrames: totalFrames,
+                  poster: poster,
+                  frameIndex: srcIdx,
+                  srcBgra: dst,
+                  scratch: lz4,
+                );
+                if (storedAlias.entryDiskBytes > latestDiskBytes) {
+                  latestDiskBytes = storedAlias.entryDiskBytes;
+                }
+                compressedHitCount++;
+                mixSlotFingerprint(storedAlias.fpHi, storedAlias.fpLo);
+              }
+            }
+
+            final priorPxOffset = renderedSlotByCanon?[canonIdx];
+            if (priorPxOffset != null) {
+              if (_isWasm) {
+                final byteOff = slotPxOffset << 2;
+                final byteCount = singleFramePx << 2;
+                wasmStripOut!.setRange(
+                  byteOff,
+                  byteOff + byteCount,
+                  wasmStripOut,
+                  priorPxOffset << 2,
+                );
+                slotDstBytes.setRange(0, byteCount, wasmStripOut, byteOff);
+              } else {
+                pixels.typedList.setRange(
+                  slotPxOffset,
+                  slotPxOffset + singleFramePx,
+                  pixels.typedList,
+                  priorPxOffset,
+                );
+              }
+              recordAliasResult(slotDstBytes);
+              continue;
+            }
+            if (store.tryReadFrame(
+              entryKey: entryKey,
+              width: width,
+              height: height,
+              totalFrames: totalFrames,
+              poster: poster,
+              frameIndex: canonIdx,
+              dstBgra: slotDstBytes,
+            )) {
+              if (_isWasm) {
+                final byteOff = slotPxOffset << 2;
+                wasmStripOut!.setRange(
+                  byteOff,
+                  byteOff + (singleFramePx << 2),
+                  slotDstBytes,
+                );
+              }
+              (renderedSlotByCanon ??= <int, int>{})[canonIdx] = slotPxOffset;
+              recordAliasResult(slotDstBytes);
+              continue;
+            }
+          }
+
+          final scnFrame = startFrame + canonIdx;
+          final renderTarget = _isWasm
+              ? ensureWasmSlotPixels(singleFramePx)
+              : slot!;
+          final startedMicros = telemetryClock.elapsedMicroseconds;
+          final beforeNative = readNativeKernelTelemetry();
+          final beforeGeometryCalls = nativeGeometryKernelCalls;
+          renderSceneSoftware(scene, scnFrame, renderTarget, width, height, ws);
+          final telemetry = frameTelemetry(
+            startedMicros,
+            beforeNative,
+            beforeGeometryCalls,
+          );
+          renderMicros += telemetry.$1;
+          kernelCalls += telemetry.$2;
+          geometryCopyBytes += telemetry.$3;
+          vectorRenderedCount++;
+
+          final Uint8List renderedSlotBytes;
+          if (_isWasm) {
+            _unpackU32ToU8(renderTarget.typedList, singleFramePx, slotDstBytes);
+            renderedSlotBytes = slotDstBytes;
+          } else {
+            renderedSlotBytes = Uint8List.sublistView(slot!.typedList);
+          }
+          if (useCanon) {
+            (renderedSlotByCanon ??= <int, int>{})[canonIdx] = slotPxOffset;
+          }
+          final stored = store.storeFrame(
+            entryKey: entryKey,
+            width: width,
+            height: height,
+            totalFrames: totalFrames,
+            poster: poster,
+            frameIndex: canonIdx,
+            srcBgra: renderedSlotBytes,
+            scratch: lz4,
+          );
           if (_isWasm) {
             final byteOff = slotPxOffset << 2;
             wasmStripOut!.setRange(
               byteOff,
               byteOff + (singleFramePx << 2),
-              slotDstBytes,
+              renderedSlotBytes,
             );
           }
-          compressedHitCount++;
-          if (hasStripFp) {
-            final slotHi = store.lastFrameFpHi;
-            final slotLo = store.lastFrameFpLo;
-            if (stripCount == 1) {
-              stripFpHi = slotHi;
-              stripFpLo = slotLo;
-            } else if (slotHi == 0 && slotLo == 0) {
-              hasStripFp = false;
-            } else {
-              (stripFpHi, stripFpLo) = BitstreamStore.mixStripFingerprint(
-                stripFpHi,
-                stripFpLo,
-                slotHi,
-                slotLo,
-              );
+          if (stored.entryDiskBytes > latestDiskBytes) {
+            latestDiskBytes = stored.entryDiskBytes;
+          }
+          if (canonIdx != srcIdx) {
+            final aliased = store.aliasFrame(
+              entryKey: entryKey,
+              width: width,
+              height: height,
+              totalFrames: totalFrames,
+              poster: poster,
+              fromFrameIndex: canonIdx,
+              toFrameIndex: srcIdx,
+            );
+            if (aliased.entryDiskBytes > latestDiskBytes) {
+              latestDiskBytes = aliased.entryDiskBytes;
             }
           }
-          continue;
+          mixSlotFingerprint(stored.fpHi, stored.fpLo);
         }
-
-        scene ??= scenes.remove(contentKey);
-        if (scene == null) {
-          reportMissing(reqId, contentKey);
-          return;
-        }
-        scenes[contentKey] = scene;
-
-        final renderTarget = _isWasm
-            ? ensureWasmSlotPixels(singleFramePx)
-            : slot!;
-        final startedMicros = telemetryClock.elapsedMicroseconds;
-        final beforeNative = readNativeKernelTelemetry();
-        final beforeGeometryCalls = nativeGeometryKernelCalls;
-        renderSceneSoftware(scene, scnFrame, renderTarget, width, height, ws);
-        final telemetry = frameTelemetry(
-          startedMicros,
-          beforeNative,
-          beforeGeometryCalls,
-        );
-        renderMicros += telemetry.$1;
-        kernelCalls += telemetry.$2;
-        geometryCopyBytes += telemetry.$3;
-        vectorRenderedCount++;
-
-        final Uint8List renderedSlotBytes;
-        if (_isWasm) {
-          _unpackU32ToU8(renderTarget.typedList, singleFramePx, slotDstBytes);
-          renderedSlotBytes = slotDstBytes;
-        } else {
-          renderedSlotBytes = Uint8List.sublistView(slot!.typedList);
-        }
-        final stored = store.storeFrame(
-          entryKey: entryKey,
-          width: width,
-          height: height,
-          totalFrames: totalFrames,
-          poster: poster,
-          frameIndex: srcIdx,
-          srcBgra: renderedSlotBytes,
-          scratch: lz4,
-        );
-        if (_isWasm) {
-          final byteOff = slotPxOffset << 2;
-          wasmStripOut!.setRange(
-            byteOff,
-            byteOff + (singleFramePx << 2),
-            renderedSlotBytes,
-          );
-        }
-        if (stored.entryDiskBytes > 0) {
-          latestDiskBytes = stored.entryDiskBytes;
-        }
-        if (hasStripFp) {
-          final slotHi = stored.fpHi;
-          final slotLo = stored.fpLo;
-          if (stripCount == 1) {
-            stripFpHi = slotHi;
-            stripFpLo = slotLo;
-          } else if (slotHi == 0 && slotLo == 0) {
-            hasStripFp = false;
-          } else {
-            (stripFpHi, stripFpLo) = BitstreamStore.mixStripFingerprint(
-              stripFpHi,
-              stripFpLo,
-              slotHi,
-              slotLo,
-            );
-          }
-        }
+      } finally {
+        store.endDiskBatch();
       }
 
       final Object packed;
@@ -565,10 +665,21 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         useSimd: final bool simd,
       ):
         try {
+          final Uint8List utf8Json;
+          if (_noWorkerArchive) {
+            if (bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
+              throw const FormatException(
+                'Compressed scene payload must be decoded before worker registration',
+              );
+            }
+            utf8Json = bytes;
+          } else {
+            utf8Json = decodeLottieBytes(bytes);
+          }
           register(
             contentKey,
             RasterScene.compileBytes(
-              decodeLottieBytes(bytes),
+              utf8Json,
               FastLottieOptions(useSimd: simd),
             ),
           );
@@ -612,32 +723,54 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
             dstBgra: dstBytes,
           );
 
-          if (cacheHit) {
+          void sendReady({
+            required Uint8List bytes,
+            required bool vectorRendered,
+            required int entryDiskBytes,
+            required int renderMicros,
+            required int kernelCalls,
+            required int geometryCopyBytes,
+            required int fpHi,
+            required int fpLo,
+          }) {
+            final packed = _isWasm
+                ? (Uint8List(frameByteLen)..setRange(0, frameByteLen, bytes))
+                : packBytesForIsolate(bytes);
+            endpoint.send((
+              repFrameReady,
+              requestId: reqId,
+              entryKey: entryKey,
+              pixels: packed,
+              vectorRendered: vectorRendered,
+              entryDiskBytes: entryDiskBytes,
+              workerRamBytes: store.ramBytes,
+              renderMicros: renderMicros,
+              kernelCalls: kernelCalls,
+              geometryCopyBytes: geometryCopyBytes,
+              transferBytes: frameByteLen,
+              fpHi: fpHi,
+              fpLo: fpLo,
+            ));
+            recordPixelUse(pxCount);
             releaseSceneIfCached(
               contentKey,
               entryKey,
               totalFrames,
               poster: poster,
             );
-            final packed = _isWasm
-                ? (Uint8List(frameByteLen)..setRange(0, frameByteLen, dstBytes))
-                : packBytesForIsolate(dstBytes);
-            endpoint.send((
-              repFrameReady,
-              requestId: reqId,
-              entryKey: entryKey,
-              pixels: packed,
+          }
+
+          if (cacheHit) {
+            sendReady(
+              bytes: dstBytes,
               vectorRendered: false,
               entryDiskBytes: -1,
-              workerRamBytes: store.ramBytes,
               renderMicros: 0,
               kernelCalls: 0,
               geometryCopyBytes: 0,
-              transferBytes: frameByteLen,
               fpHi: store.lastFrameFpHi,
               fpLo: store.lastFrameFpLo,
-            ));
-            recordPixelUse(pxCount);
+            );
             return;
           }
 
@@ -648,11 +781,59 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           }
           scenes[contentKey] = scene;
 
+          final useCanon = !poster &&
+              totalFrames > 1 &&
+              ((frame - frameIndex) - scene.start).abs() < 1e-9 &&
+              frameIndex >= 0 &&
+              frameIndex < totalFrames;
+          final canonIdx = useCanon
+              ? scene.canonicalSourceFrame(frameIndex, totalFrames)
+              : frameIndex;
+
+          if (canonIdx != frameIndex &&
+              store.tryReadFrame(
+                entryKey: entryKey,
+                width: width,
+                height: height,
+                totalFrames: totalFrames,
+                poster: poster,
+                frameIndex: canonIdx,
+                dstBgra: dstBytes,
+              )) {
+            final aliased = store.aliasFrame(
+              entryKey: entryKey,
+              width: width,
+              height: height,
+              totalFrames: totalFrames,
+              poster: poster,
+              fromFrameIndex: canonIdx,
+              toFrameIndex: frameIndex,
+            );
+            final fpHi = aliased.aliased ? aliased.fpHi : store.lastFrameFpHi;
+            final fpLo = aliased.aliased ? aliased.fpLo : store.lastFrameFpLo;
+            sendReady(
+              bytes: dstBytes,
+              vectorRendered: false,
+              entryDiskBytes: aliased.entryDiskBytes > 0
+                  ? aliased.entryDiskBytes
+                  : -1,
+              renderMicros: 0,
+              kernelCalls: 0,
+              geometryCopyBytes: 0,
+              fpHi: fpHi,
+              fpLo: fpLo,
+            );
+            return;
+          }
+
           if (_isWasm) ensurePixels(pxCount);
+          final renderFrame = canonIdx != frameIndex
+              ? scene.start + canonIdx
+              : frame;
           final startedMicros = telemetryClock.elapsedMicroseconds;
           final beforeNative = readNativeKernelTelemetry();
           final beforeGeometryCalls = nativeGeometryKernelCalls;
-          renderSceneSoftware(scene, frame, pixels, width, height, ws);
+          renderSceneSoftware(scene, renderFrame, pixels, width, height, ws);
           final telemetry = frameTelemetry(
             startedMicros,
             beforeNative,
@@ -671,35 +852,34 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
             height: height,
             totalFrames: totalFrames,
             poster: poster,
-            frameIndex: frameIndex,
+            frameIndex: canonIdx,
             srcBgra: renderedBytes,
             scratch: lz4,
           );
-          final packed = _isWasm
-              ? (Uint8List(frameByteLen)
-                  ..setRange(0, frameByteLen, renderedBytes))
-              : packBytesForIsolate(renderedBytes);
-          endpoint.send((
-            repFrameReady,
-            requestId: reqId,
-            entryKey: entryKey,
-            pixels: packed,
+          var entryDiskBytes = stored.entryDiskBytes;
+          if (canonIdx != frameIndex) {
+            final aliased = store.aliasFrame(
+              entryKey: entryKey,
+              width: width,
+              height: height,
+              totalFrames: totalFrames,
+              poster: poster,
+              fromFrameIndex: canonIdx,
+              toFrameIndex: frameIndex,
+            );
+            if (aliased.entryDiskBytes > entryDiskBytes) {
+              entryDiskBytes = aliased.entryDiskBytes;
+            }
+          }
+          sendReady(
+            bytes: renderedBytes,
             vectorRendered: true,
-            entryDiskBytes: stored.entryDiskBytes,
-            workerRamBytes: store.ramBytes,
+            entryDiskBytes: entryDiskBytes,
             renderMicros: telemetry.$1,
             kernelCalls: telemetry.$2,
             geometryCopyBytes: telemetry.$3,
-            transferBytes: frameByteLen,
             fpHi: stored.fpHi,
             fpLo: stored.fpLo,
-          ));
-          recordPixelUse(pxCount);
-          releaseSceneIfCached(
-            contentKey,
-            entryKey,
-            totalFrames,
-            poster: poster,
           );
         } catch (error) {
           endpoint.send((

@@ -7,6 +7,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { Worker } = require('node:worker_threads');
 
 const bridge = `
@@ -94,6 +95,15 @@ async function smoke(asset, wasmBytes = fs.readFileSync(WASM_ASSET), expectedWas
 
     assert.deepEqual(await exchange([4]), [2, '', 0]);
     assert.deepEqual(await exchange(frameRequest), [3, 101, 'scene']);
+
+    // Verify gzip/TGS scene payloads decode via native DecompressionStream
+    // and preserve request FIFO ordering before the immediately queued render.
+    const gzIcon = new Uint8Array(zlib.gzipSync(icon));
+    const gzFrame = await exchange(
+      [1, 'gz_scene', gzIcon, true],
+      [2, 104, 'gz_entry', 'gz_scene', 2, 2, width, height, 60, false],
+    );
+    assert.deepEqual(gzFrame[3], frame[3]);
     return [frame[3], strip[5]];
   } finally {
     await worker.terminate();

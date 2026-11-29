@@ -106,7 +106,7 @@ class RasterWorkspace {
   bool _rasterizeSolid(
     PolyPath path,
     bool evenOdd,
-    RleSpans out,
+    RleSpans? out,
     int x0,
     int y0,
     int x1,
@@ -138,7 +138,7 @@ class RasterWorkspace {
       y0,
       x1,
       y1,
-      out.buffer,
+      out?.buffer,
       dst,
       originX,
       originY,
@@ -148,13 +148,69 @@ class RasterWorkspace {
     borrowedCoverageDraws += native.borrowedDraws - borrowed;
     copiedCoverageDraws += native.copiedDraws - copied;
     if (n < 0) return false;
-    final bounds = native.bounds;
-    out
-      ..spanCount = n
-      ..minX = bounds[0]
-      ..minY = bounds[1]
-      ..maxX = bounds[2]
-      ..maxY = bounds[3];
+    if (out != null) {
+      final bounds = native.bounds;
+      out
+        ..spanCount = n
+        ..minX = bounds[0]
+        ..minY = bounds[1]
+        ..maxX = bounds[2]
+        ..maxY = bounds[3];
+    }
+    fusedNativeSolidDraws++;
+    return true;
+  }
+
+  bool _bezierFillSolid(
+    Float32List pts,
+    int count,
+    bool closingCurve,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    double flatnessSq,
+    bool evenOdd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    NativePixelBuffer dst,
+    int originX,
+    int originY,
+    int stride,
+    int color,
+  ) {
+    final native = _native;
+    if (native == null || color == 0) return false;
+    final borrowed = native.borrowedDraws;
+    final n = native.bezierFillSolid(
+      pts,
+      count,
+      closingCurve,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      flatnessSq,
+      evenOdd,
+      x0,
+      y0,
+      x1,
+      y1,
+      dst,
+      originX,
+      originY,
+      stride,
+      color,
+    );
+    borrowedCoverageDraws += native.borrowedDraws - borrowed;
+    if (n < 0) return false;
+    fusedFillDraws++;
     fusedNativeSolidDraws++;
     return true;
   }
@@ -186,10 +242,31 @@ class RasterWorkspace {
         color,
       );
 
-  RleSpans? _retained(Object owner, _CoverageKey key) {
+  RleSpans? _retained(
+    Object owner,
+    double a,
+    double b,
+    double c,
+    double d,
+    double tx,
+    double ty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+  ) {
     final entry = _coverage.remove(owner);
     if (entry == null) return null;
-    if (entry.key == key) {
+    if (entry.a == a &&
+        entry.b == b &&
+        entry.c == c &&
+        entry.d == d &&
+        entry.tx == tx &&
+        entry.ty == ty &&
+        entry.x0 == x0 &&
+        entry.y0 == y0 &&
+        entry.x1 == x1 &&
+        entry.y1 == y1) {
       _coverage[owner] = entry;
       return entry.spans;
     }
@@ -198,7 +275,20 @@ class RasterWorkspace {
     return null;
   }
 
-  void _retain(Object owner, _CoverageKey key, RleSpans spans) {
+  void _retain(
+    Object owner,
+    double a,
+    double b,
+    double c,
+    double d,
+    double tx,
+    double ty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    RleSpans spans,
+  ) {
     final bytes = 96 + spans.spanCount * 8;
     if (bytes > _coverageByteBudget ~/ 8) return;
     while (_coverageBytes + bytes > _coverageByteBudget ||
@@ -209,7 +299,16 @@ class RasterWorkspace {
     }
     _coverage[owner] = _CoverageEntry(
       _renderingScene!,
-      key,
+      a,
+      b,
+      c,
+      d,
+      tx,
+      ty,
+      x0,
+      y0,
+      x1,
+      y1,
       spans.copy(),
       bytes,
     );
@@ -477,6 +576,27 @@ class RasterWorkspace {
   }
 
   final _matrixStack = <Float64List>[];
+  final Float64List _bounds4 = Float64List(4);
+  final Float64List _tmpBounds4 = Float64List(4);
+  int _clipX0 = 0, _clipY0 = 0, _clipX1 = 0, _clipY1 = 0;
+  final _matSlabs = <_MatCacheSlab>[];
+  int _matSlabDepth = 0;
+  int _matGen = 0;
+  _MatCacheSlab? _activeParentMats;
+
+  _MatCacheSlab _pushMatSlab(int layerCount) {
+    final depth = _matSlabDepth++;
+    while (_matSlabs.length <= depth) {
+      _matSlabs.add(_MatCacheSlab());
+    }
+    final slab = _matSlabs[depth];
+    slab.reset(layerCount, ++_matGen);
+    return slab;
+  }
+
+  void _popMatSlab() {
+    _matSlabDepth--;
+  }
 
   /// Releases only caches owned by this exact compiled scene, including its
   /// precompositions. Other scenes keep their warm geometry and paint tables.
@@ -718,18 +838,20 @@ class RasterWorkspace {
   }
 }
 
-typedef _CoverageKey = (
-  double,
-  double,
-  double,
-  double,
-  double,
-  double,
-  int,
-  int,
-  int,
-  int,
-);
+final class _MatCacheSlab {
+  Float64List mats = Float64List(0);
+  Int32List stamp = Int32List(0);
+  int gen = 0;
+
+  void reset(int layerCount, int nextGen) {
+    gen = nextGen;
+    if (stamp.length < layerCount) {
+      final cap = math.max(16, layerCount);
+      mats = Float64List(cap * 6);
+      stamp = Int32List(cap);
+    }
+  }
+}
 
 final class _SceneCacheEntry<T> {
   _SceneCacheEntry(this.scene, this.value);
@@ -738,9 +860,24 @@ final class _SceneCacheEntry<T> {
 }
 
 final class _CoverageEntry {
-  _CoverageEntry(this.scene, this.key, this.spans, this.bytes);
+  _CoverageEntry(
+    this.scene,
+    this.a,
+    this.b,
+    this.c,
+    this.d,
+    this.tx,
+    this.ty,
+    this.x0,
+    this.y0,
+    this.x1,
+    this.y1,
+    this.spans,
+    this.bytes,
+  );
   final _Compiler scene;
-  final _CoverageKey key;
+  final double a, b, c, d, tx, ty;
+  final int x0, y0, x1, y1;
   final RleSpans spans;
   final int bytes;
 }

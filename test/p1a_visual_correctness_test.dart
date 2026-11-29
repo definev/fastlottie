@@ -767,8 +767,8 @@ void main() {
                 );
               }
             }
-            final x = Float64List(4096)..fillRange(0, 4096, -999);
-            final y = Float64List(4096)..fillRange(0, 4096, -999);
+            final x = Float32List(4096)..fillRange(0, 4096, -999);
+            final y = Float32List(4096)..fillRange(0, 4096, -999);
             final n = flattenBezierNative(
               pts,
               2,
@@ -810,8 +810,8 @@ void main() {
         0,
         0,
       ]);
-      final gx = Float64List(16)..fillRange(0, 16, -777);
-      final gy = Float64List(16)..fillRange(0, 16, -777);
+      final gx = Float32List(16)..fillRange(0, 16, -777);
+      final gy = Float32List(16)..fillRange(0, 16, -777);
       expect(
         flattenBezierNative(bad, 2, false, gx, gy, 0, flatnessSq, null),
         -2,

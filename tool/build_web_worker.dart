@@ -37,6 +37,7 @@ Future<void> main(List<String> args) async {
       'compile',
       'js',
       '-O2',
+      '-DFASTLOTTIE_WORKER_NO_ARCHIVE=true',
       '--no-source-maps',
       '-o',
       output,

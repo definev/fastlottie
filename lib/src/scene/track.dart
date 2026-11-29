@@ -82,22 +82,20 @@ class Keyframes {
     final x1 = controls[index], y1 = controls[index + 1];
     final x2 = controls[index + 2], y2 = controls[index + 3];
     if (x1 == y1 && x2 == y2) return x;
-    double bezier(double t, double a, double b) =>
-        ((1 - 3 * b + 3 * a) * t + 3 * b - 6 * a) * t * t + 3 * a * t;
+    final c3 = 3.0 * x1;
+    final c2 = 3.0 * x2 - 6.0 * x1;
+    final c1 = 1.0 - 3.0 * x2 + c3;
     var lo = 0.0, hi = 1.0, t = x;
     // Bracketed Newton: converges even for flat endpoint slopes.
     for (var i = 0; i < 16; i++) {
-      final error = bezier(t, x1, x2) - x;
+      final error = (c1 * t + c2) * t * t + c3 * t - x;
       if (error.abs() < 1e-7) break;
       if (error > 0) {
         hi = t;
       } else {
         lo = t;
       }
-      final slope =
-          3 * (1 - 3 * x2 + 3 * x1) * t * t +
-          2 * (3 * x2 - 6 * x1) * t +
-          3 * x1;
+      final slope = 3.0 * c1 * t * t + 2.0 * c2 * t + c3;
       final candidate = slope.abs() > 1e-7 ? t - error / slope : -1.0;
       t = candidate > lo && candidate < hi ? candidate : (lo + hi) * .5;
     }
@@ -287,8 +285,10 @@ class Track {
     final easeOffset = data.easeOffset(key);
     final easeCount = flags >> 4;
     final linear = flags & Keyframes.linearFlag != 0;
-    final t = linear ? fraction : data.ease(easeOffset, fraction);
     final spatial = data._spatialAt(key);
+    final t = (linear || (spatial == null && easeCount > 1))
+        ? fraction
+        : data.ease(easeOffset, fraction);
     if (spatial != null) {
       spatial.sample(t.isNaN ? 0.0 : t.clamp(0.0, 1.0), output);
     } else if (simd &&

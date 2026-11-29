@@ -28,9 +28,12 @@ const workerFailed = -3;
   return (message.toJS, transfer.toJS);
 }
 
+const bool _isWasmProtocol = bool.fromEnvironment('dart.tool.dart2wasm');
+
 JSUint8Array _transferBytes(Uint8List bytes, List<JSAny?> transfer) {
   // Output is already a private copy of the raster heap. Scene registration
-  // passes a private copy too, leaving the host free to replay it on eviction.
+  // passes a private copy too on dart2js, where transfer detaches the buffer;
+  // dart2wasm `.toJS` already copies out of the WasmGC heap.
   final array = bytes.toJS;
   transfer.add(array.getProperty<JSArrayBuffer>('buffer'.toJS));
   return array;
@@ -52,7 +55,12 @@ JSUint8Array _transferBytes(Uint8List bytes, List<JSAny?> transfer) {
         bytes: final Uint8List bytes,
         useSimd: final bool simd,
       ) =>
-        [opRegisterScene, key, Uint8List.fromList(bytes), simd],
+        [
+          opRegisterScene,
+          key,
+          _isWasmProtocol ? bytes : Uint8List.fromList(bytes),
+          simd,
+        ],
       (
         opRenderFrame,
         requestId: final int id,

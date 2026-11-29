@@ -9,10 +9,10 @@ extern void *fl_dense_new(void);
 extern void fl_dense_free(void *);
 extern void fl_dense_trim(void *, int32_t);
 extern int32_t fl_dense_reserve(void *, int32_t, int32_t);
-extern int32_t fl_dense_raster(void *, const double *, const double *,
+extern int32_t fl_dense_raster(void *, const float *, const float *,
     const int32_t *, const int32_t *, int32_t, int32_t, int32_t, int32_t,
     int32_t, int32_t, int32_t *, int32_t, int32_t *);
-extern int32_t fl_dense_raster_borrowed(void *, const double *, const double *,
+extern int32_t fl_dense_raster_borrowed(void *, const float *, const float *,
     const int32_t *, const int32_t *, int32_t, int32_t, int32_t, int32_t,
     int32_t, int32_t, int32_t, int32_t *, int32_t, int32_t *);
 
@@ -32,12 +32,12 @@ int main(void) {
         const int w = 1 + random32() % 112, h = 1 + random32() % 112;
         const int odd = random32() & 1;
         const int32_t start = 0, end = nv;
-        double *x = malloc((size_t)nv * sizeof(double));
-        double *y = malloc((size_t)nv * sizeof(double));
+        float *x = malloc((size_t)nv * sizeof(float));
+        float *y = malloc((size_t)nv * sizeof(float));
         check(x && y);
         for (int i = 0; i < nv; ++i) {
-            x[i] = (int)(random32() % 60000) / 256.0 - 50;
-            y[i] = (int)(random32() % 60000) / 256.0 - 50;
+            x[i] = (float)((int)(random32() % 60000) / 256.0 - 50);
+            y[i] = (float)((int)(random32() % 60000) / 256.0 - 50);
         }
         const int capacity = w * h;
         int32_t *out_a = malloc((size_t)(capacity * 2 + 1) * sizeof(int32_t));

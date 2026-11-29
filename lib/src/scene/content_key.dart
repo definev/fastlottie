@@ -103,33 +103,42 @@ final class _ContentKeyHasher {
   }
 
   void _mixFloatRange(Float32List values, int start, int length) {
+    final end = start + length;
     if (_isJs || const bool.fromEnvironment('FASTLOTTIE_SPLIT_HASH_MULTIPLY')) {
-      for (var i = 0; i < length; i++) {
-        _mixDouble(values[start + i]);
+      final buf = _floatBuf;
+      for (var i = start; i < end; i++) {
+        final v = values[i];
+        buf.setFloat32(0, v == 0.0 ? 0.0 : v, Endian.little);
+        _mixInt(buf.getUint32(0, Endian.little));
       }
       return;
     }
-    final buf = _floatBuf;
     var h1 = _h1, h2 = _h2, h3 = _h3, h4 = _h4;
-    final end = start + length;
-    for (var i = start; i < end; i++) {
-      final v = values[i];
-      buf.setFloat64(0, v == 0.0 ? 0.0 : v, Endian.little);
-      final lo = buf.getUint32(0, Endian.little);
-      h1 = ((h1 ^ lo) * 0x01000193) & 0xFFFFFFFF;
-      h2 = (((h2 + lo) & 0xFFFFFFFF) * 0x85EBCA6B) & 0xFFFFFFFF;
-      h2 ^= h2 >>> 16;
-      h3 = ((h3 ^ lo) * 0xC2B2AE35) & 0xFFFFFFFF;
-      h3 ^= h3 >>> 13;
-      h4 = (((h4 + h1 + lo) & 0xFFFFFFFF) * 0x27D4EB2F) & 0xFFFFFFFF;
-
-      final hi = buf.getUint32(4, Endian.little);
-      h1 = ((h1 ^ hi) * 0x01000193) & 0xFFFFFFFF;
-      h2 = (((h2 + hi) & 0xFFFFFFFF) * 0x85EBCA6B) & 0xFFFFFFFF;
-      h2 ^= h2 >>> 16;
-      h3 = ((h3 ^ hi) * 0xC2B2AE35) & 0xFFFFFFFF;
-      h3 ^= h3 >>> 13;
-      h4 = (((h4 + h1 + hi) & 0xFFFFFFFF) * 0x27D4EB2F) & 0xFFFFFFFF;
+    if (Endian.host == Endian.little) {
+      final words = Uint32List.sublistView(values, start, end);
+      for (var i = 0; i < length; i++) {
+        final bits = words[i];
+        final x = bits == 0x80000000 ? 0 : bits;
+        h1 = ((h1 ^ x) * 0x01000193) & 0xFFFFFFFF;
+        h2 = (((h2 + x) & 0xFFFFFFFF) * 0x85EBCA6B) & 0xFFFFFFFF;
+        h2 ^= h2 >>> 16;
+        h3 = ((h3 ^ x) * 0xC2B2AE35) & 0xFFFFFFFF;
+        h3 ^= h3 >>> 13;
+        h4 = (((h4 + h1 + x) & 0xFFFFFFFF) * 0x27D4EB2F) & 0xFFFFFFFF;
+      }
+    } else {
+      final buf = _floatBuf;
+      for (var i = start; i < end; i++) {
+        final v = values[i];
+        buf.setFloat32(0, v == 0.0 ? 0.0 : v, Endian.little);
+        final x = buf.getUint32(0, Endian.little);
+        h1 = ((h1 ^ x) * 0x01000193) & 0xFFFFFFFF;
+        h2 = (((h2 + x) & 0xFFFFFFFF) * 0x85EBCA6B) & 0xFFFFFFFF;
+        h2 ^= h2 >>> 16;
+        h3 = ((h3 ^ x) * 0xC2B2AE35) & 0xFFFFFFFF;
+        h3 ^= h3 >>> 13;
+        h4 = (((h4 + h1 + x) & 0xFFFFFFFF) * 0x27D4EB2F) & 0xFFFFFFFF;
+      }
     }
     _h1 = h1;
     _h2 = h2;
@@ -291,8 +300,8 @@ final class _ContentKeyHasher {
   }
 
   void _mixCompiler(_Compiler comp) {
-    // Prefix-free AST digest + P1-A visual correctness revision (FLK3).
-    _mixInt(0x464C4B33);
+    // Prefix-free AST digest + Float32 track digest revision (FLK4).
+    _mixInt(0x464C4B34);
     _mixDouble(comp.width);
     _mixDouble(comp.height);
     _mixDouble(comp.start);
@@ -330,11 +339,11 @@ final class _ContentKeyHasher {
       }
       if (l.parent != null) {
         _mixInt(0x50524e54);
-        _mixInt(comp.layers.indexOf(l.parent!));
+        _mixInt(l.parent!.index);
       }
       if (l.usesSetMatte) {
         _mixInt(0x534d4154);
-        _mixInt(comp.layers.indexOf(l.matte!));
+        _mixInt(l.matte!.index);
       }
       if (fill != null) {
         _mixInt(0x46494c4c);

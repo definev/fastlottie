@@ -563,8 +563,8 @@ void main() {
         isFalse,
       );
       if (cov != null) {
-        final vx = Float64List(2);
-        final vy = Float64List(2);
+        final vx = Float32List(2);
+        final vy = Float32List(2);
         final s = Int32List.fromList([0]);
         final e = Int32List.fromList([2]);
         expect(cov.raster(vx, vy, s, e, 100, 1, false, 0, 0, 8, 8, spans), -2);

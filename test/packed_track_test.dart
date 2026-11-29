@@ -77,12 +77,12 @@ void main() {
   );
 
   test('packed keyframes preserve deterministic prefix-free content keys', () {
-    // Recorded with prefix-free AST hashing (FLK3) + unified transform scale
-    // easing, explicit precomp bounds/timeline, and reversed bezier hash.
+    // Recorded with prefix-free AST hashing (FLK4) + compact Float32 track
+    // digest, folded holds/empty tangents, and canonical IR normalization.
     const expected = {
-      'icon': '64572fab7d9564eeeb6c58e91bcff9ad',
-      'many_shapes': 'fae68c2f2598bde539cabd03361e4442',
-      'morph': '183d51180bd7b1cdf895efe558c17481',
+      'icon': '791335cc31397cbbd864c51ddf5dcbf6',
+      'many_shapes': '52b6fa0aba5470ca7ccee9db9590024c',
+      'morph': '59c286e94bd304e535319686bc2dfc5d',
     };
     const fused = bool.fromEnvironment(
       'FASTLOTTIE_FUSED_FILL',

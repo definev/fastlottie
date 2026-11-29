@@ -106,6 +106,14 @@ void _renderCompilerInto(
 
   final nativeDst = useNative ? dst : null;
   final layers = comp.layers;
+  final prevMats = ws._activeParentMats;
+  final useParentCache = comp.hasSharedParents;
+  if (useParentCache) {
+    ws._activeParentMats = ws._pushMatSlab(layers.length);
+  } else {
+    ws._activeParentMats = null;
+  }
+  try {
   for (var i = layers.length - 1; i >= 0; i--) {
     final layer = layers[i];
     if (layer.isMatteSource || !layer.visible(frame)) continue;
@@ -501,6 +509,10 @@ void _renderCompilerInto(
       bm,
     );
   }
+  } finally {
+    if (useParentCache) ws._popMatSlab();
+    ws._activeParentMats = prevMats;
+  }
 }
 
 void _compositeMatteWithClipMaskDart(
@@ -809,6 +821,30 @@ double _transformedMaxY(Rect r, double mb, double md, double mty) =>
     mty;
 
 @pragma('vm:prefer-inline')
+double _transformedMinX4(Float64List b, double ma, double mc, double mtx) =>
+    (ma * (ma >= 0 ? b[0] : b[2])) +
+    (mc * (mc >= 0 ? b[1] : b[3])) +
+    mtx;
+
+@pragma('vm:prefer-inline')
+double _transformedMinY4(Float64List b, double mb, double md, double mty) =>
+    (mb * (mb >= 0 ? b[0] : b[2])) +
+    (md * (md >= 0 ? b[1] : b[3])) +
+    mty;
+
+@pragma('vm:prefer-inline')
+double _transformedMaxX4(Float64List b, double ma, double mc, double mtx) =>
+    (ma * (ma >= 0 ? b[2] : b[0])) +
+    (mc * (mc >= 0 ? b[3] : b[1])) +
+    mtx;
+
+@pragma('vm:prefer-inline')
+double _transformedMaxY4(Float64List b, double mb, double md, double mty) =>
+    (mb * (mb >= 0 ? b[2] : b[0])) +
+    (md * (md >= 0 ? b[3] : b[1])) +
+    mty;
+
+@pragma('vm:prefer-inline')
 int _clampFloor(double v, int lo, int hi, [int pad = 0]) {
   if (v.isNaN || v <= lo - pad) return lo;
   if (v >= hi - pad) return hi;
@@ -863,6 +899,62 @@ void _composeAffine(
   out[3] = pb * lc + pd * ld;
   out[4] = pa * ltx + pc * lty + ptx;
   out[5] = pb * ltx + pd * lty + pty;
+}
+
+int _ensureParentMatrixOffset(
+  _Layer p,
+  double frame,
+  double ra,
+  double rb,
+  double rc,
+  double rd,
+  double rtx,
+  double rty,
+  _MatCacheSlab slab,
+  Float64List tmp6,
+) {
+  final idx = p.index;
+  final base = idx * 6;
+  if (slab.stamp[idx] == slab.gen) return base;
+  final mats = slab.mats;
+  final double pa, pb, pc, pd, ptx, pty;
+  final grand = p.parent;
+  if (grand == null) {
+    pa = ra;
+    pb = rb;
+    pc = rc;
+    pd = rd;
+    ptx = rtx;
+    pty = rty;
+  } else {
+    final pBase = _ensureParentMatrixOffset(
+      grand,
+      frame,
+      ra,
+      rb,
+      rc,
+      rd,
+      rtx,
+      rty,
+      slab,
+      tmp6,
+    );
+    pa = mats[pBase];
+    pb = mats[pBase + 1];
+    pc = mats[pBase + 2];
+    pd = mats[pBase + 3];
+    ptx = mats[pBase + 4];
+    pty = mats[pBase + 5];
+  }
+  _composeAffine(p.transform, frame, pa, pb, pc, pd, ptx, pty, tmp6);
+  mats[base] = tmp6[0];
+  mats[base + 1] = tmp6[1];
+  mats[base + 2] = tmp6[2];
+  mats[base + 3] = tmp6[3];
+  mats[base + 4] = tmp6[4];
+  mats[base + 5] = tmp6[5];
+  slab.stamp[idx] = slab.gen;
+  return base;
 }
 
 void _renderLayerInto(
@@ -1014,35 +1106,41 @@ void _renderLayerInto(
     }
     // Render the unclipped silhouette (clipMask: null) so enclosing parent
     // masks do not carve false inner-shadow borders; apply clipMask once on composite.
-    _renderLayerInto(
-      layer,
-      frame,
-      255,
-      plane,
-      renderOx,
-      renderOy,
-      stride,
-      renderSx0,
-      renderSy0,
-      renderSx1,
-      renderSy1,
-      ma,
-      mb,
-      mc,
-      md,
-      mtx + shiftOffX,
-      mty + shiftOffY,
-      null,
-      ws,
-      reuse ? depth : depth + 1,
-      stableTransform,
-      reuse ? useNative : ws.preferNative,
-      0,
-      false,
-      false,
-      false,
-      true,
-    );
+    final prevMatsShadow = ws._activeParentMats;
+    ws._activeParentMats = null;
+    try {
+      _renderLayerInto(
+        layer,
+        frame,
+        255,
+        plane,
+        renderOx,
+        renderOy,
+        stride,
+        renderSx0,
+        renderSy0,
+        renderSx1,
+        renderSy1,
+        ma,
+        mb,
+        mc,
+        md,
+        mtx + shiftOffX,
+        mty + shiftOffY,
+        null,
+        ws,
+        reuse ? depth : depth + 1,
+        stableTransform,
+        reuse ? useNative : ws.preferNative,
+        0,
+        false,
+        false,
+        false,
+        true,
+      );
+    } finally {
+      ws._activeParentMats = prevMatsShadow;
+    }
     final opacity = SwarBlender.div255(alpha * maskAlpha);
     final skipTint = alphaOnly || (shiftX == 0 && shiftY == 0);
     if (!skipTint &&
@@ -1196,21 +1294,40 @@ void _renderLayerInto(
   // Build parent->child transform chain iteratively into affine matrix.
   var ca = ma, cb = mb, cc = mc, cd = md, ctx = mtx, cty = mty;
   if (layer.hasAnySpatialTransform) {
-    // Collect ancestors top-down without allocating a list: check depth.
-    var chainLen = 0;
-    for (_Layer? p = layer; p != null; p = p.parent) {
-      chainLen++;
-    }
-    if (chainLen == 1) {
-      final m = ws._stackMatrix(depth);
+    final parent = layer.parent;
+    final m = ws._stackMatrix(depth);
+    if (parent == null) {
       _composeAffine(layer.transform, frame, ca, cb, cc, cd, ctx, cty, m);
-      ca = m[0];
-      cb = m[1];
-      cc = m[2];
-      cd = m[3];
-      ctx = m[4];
-      cty = m[5];
+    } else if (ws._activeParentMats case final slab?) {
+      final pBase = _ensureParentMatrixOffset(
+        parent,
+        frame,
+        ca,
+        cb,
+        cc,
+        cd,
+        ctx,
+        cty,
+        slab,
+        m,
+      );
+      final mats = slab.mats;
+      _composeAffine(
+        layer.transform,
+        frame,
+        mats[pBase],
+        mats[pBase + 1],
+        mats[pBase + 2],
+        mats[pBase + 3],
+        mats[pBase + 4],
+        mats[pBase + 5],
+        m,
+      );
     } else {
+      var chainLen = 1;
+      for (_Layer? p = parent; p != null; p = p.parent) {
+        chainLen++;
+      }
       final chain = ws._layerChain;
       while (chain.length < chainLen) {
         chain.add(null);
@@ -1219,7 +1336,6 @@ void _renderLayerInto(
       for (_Layer? p = layer; p != null; p = p.parent) {
         chain[k--] = p;
       }
-      final m = ws._stackMatrix(depth);
       for (var i = 0; i < chainLen; i++) {
         _composeAffine(chain[i]!.transform, frame, ca, cb, cc, cd, ctx, cty, m);
         chain[i] = null;
@@ -1231,6 +1347,12 @@ void _renderLayerInto(
         cty = m[5];
       }
     }
+    ca = m[0];
+    cb = m[1];
+    cc = m[2];
+    cd = m[3];
+    ctx = m[4];
+    cty = m[5];
   }
 
   final stable = stableTransform && layer.hasStaticSpatialChain;
@@ -1243,10 +1365,10 @@ void _renderLayerInto(
   if (masks != null && layer.hasActiveMasks) {
     // Retain the mask before intersecting any ancestor coverage. An ancestor's
     // animated mask can change even while this transform and clip box are fixed.
-    final key = ws.retainCoverage && stable && layer.hasStaticMaskCoverage
-        ? (ca, cb, cc, cd, ctx, cty, clipX0, clipY0, clipX1, clipY1)
+    final retainMask = ws.retainCoverage && stable && layer.hasStaticMaskCoverage;
+    final retained = retainMask
+        ? ws._retained(layer, ca, cb, cc, cd, ctx, cty, clipX0, clipY0, clipX1, clipY1)
         : null;
-    final retained = key == null ? null : ws._retained(layer, key);
     RleSpans layerMaskSpans;
     if (retained == null) {
       layerMaskSpans = ws._acquireMaskSpans(depth)..clear();
@@ -1267,7 +1389,9 @@ void _renderLayerInto(
         ws,
         depth,
       );
-      if (key != null) ws._retain(layer, key, layerMaskSpans);
+      if (retainMask) {
+        ws._retain(layer, ca, cb, cc, cd, ctx, cty, clipX0, clipY0, clipX1, clipY1, layerMaskSpans);
+      }
     } else if (clipMask == null && retained.spanCount != 0) {
       // Children can populate the shared cache and evict this entry. Keep
       // the active clip in depth-local scratch for the duration of the draw.
@@ -2000,21 +2124,20 @@ void _renderStyleInto(
       .round()
       .clamp(0, 255);
   if (a == 0) return;
-  final key = ws.retainCoverage && stableTransform && style.hasStaticCoverage
-      ? (ma, mb, mc, md, mtx, mty, clipX0, clipY0, clipX1, clipY1)
+  final retainStyle =
+      ws.retainCoverage && stableTransform && style.hasStaticCoverage;
+  var spans = retainStyle
+      ? ws._retained(style, ma, mb, mc, md, mtx, mty, clipX0, clipY0, clipX1, clipY1)
       : null;
-  var spans = key == null ? null : ws._retained(style, key);
   if (spans == null) {
     if (!style.stroke && style.hasBooleanFill) {
-      final bounds = style.drawBounds(frame);
-      if (bounds == null) return;
-      final clip = (
-        _clampFloor(_transformedMinX(bounds, ma, mc, mtx), clipX0, clipX1, -2),
-        _clampFloor(_transformedMinY(bounds, mb, md, mty), clipY0, clipY1, -2),
-        _clampCeil(_transformedMaxX(bounds, ma, mc, mtx), clipX0, clipX1, 2),
-        _clampCeil(_transformedMaxY(bounds, mb, md, mty), clipY0, clipY1, 2),
-      );
-      if (clip.$1 >= clip.$3 || clip.$2 >= clip.$4) return;
+      final bounds4 = ws._bounds4;
+      if (!style.writeDrawBounds(frame, bounds4, ws._tmpBounds4)) return;
+      final bx0 = _clampFloor(_transformedMinX4(bounds4, ma, mc, mtx), clipX0, clipX1, -2);
+      final by0 = _clampFloor(_transformedMinY4(bounds4, mb, md, mty), clipY0, clipY1, -2);
+      final bx1 = _clampCeil(_transformedMaxX4(bounds4, ma, mc, mtx), clipX0, clipX1, 2);
+      final by1 = _clampCeil(_transformedMaxY4(bounds4, mb, md, mty), clipY0, clipY1, 2);
+      if (bx0 >= bx1 || by0 >= by1) return;
       spans = ws._spans;
       _rasterBooleanSources(
         style.sources,
@@ -2022,14 +2145,102 @@ void _renderStyleInto(
         style.sources.length,
         frame,
         (ma, mb, mc, md, mtx, mty),
-        clip,
+        (bx0, by0, bx1, by1),
         style.evenOdd,
         spans,
         ws,
         0,
       );
     } else {
-      final bounds = _prepareStylePolygon(
+      final canFuseSolid =
+          clipMask == null && style.gradient == null && blendMode == 0;
+      if (canFuseSolid &&
+          useNative &&
+          !retainStyle &&
+          ws.fuseFillTransforms &&
+          !style.stroke &&
+          style.dash == null &&
+          style.sources.length == 1) {
+        var source = style.sources.single;
+        while (source is _Shape) {
+          source = source.content;
+        }
+        if (source is _BezierGeometry &&
+            !source.isPathStatic &&
+            !source.reverse) {
+          final pts = source.track.at(frame);
+          final count = pts.length ~/ 6;
+          if (count >= 1 &&
+              count <= 128 &&
+              style.writeDrawBounds(frame, ws._bounds4, ws._tmpBounds4)) {
+            final bounds4 = ws._bounds4;
+            final x0 = _clampFloor(
+              _transformedMinX4(bounds4, ma, mc, mtx),
+              clipX0,
+              clipX1,
+              -2,
+            );
+            final y0 = _clampFloor(
+              _transformedMinY4(bounds4, mb, md, mty),
+              clipY0,
+              clipY1,
+              -2,
+            );
+            final x1 = _clampCeil(
+              _transformedMaxX4(bounds4, ma, mc, mtx),
+              clipX0,
+              clipX1,
+              2,
+            );
+            final y1 = _clampCeil(
+              _transformedMaxY4(bounds4, mb, md, mty),
+              clipY0,
+              clipY1,
+              2,
+            );
+            if (x0 >= x1 || y0 >= y1) return;
+            var closingCurve = source.closed;
+            if (source.closures.isNotEmpty) {
+              final times = source.track.keyframes!.times;
+              if (frame <= times.first) {
+                closingCurve = source.closures.first.$1;
+              } else if (frame >= times.last) {
+                closingCurve = source.closures.last.$1;
+              } else {
+                final (startClosed, endClosed) =
+                    source.closures[source.track.segmentIndex];
+                closingCurve = startClosed && endClosed;
+              }
+            }
+            final color = _stylePremul(style, frame, a);
+            if (ws._bezierFillSolid(
+              pts,
+              count,
+              closingCurve,
+              ma,
+              mb,
+              mc,
+              md,
+              mtx,
+              mty,
+              0.0625,
+              style.evenOdd,
+              x0,
+              y0,
+              x1,
+              y1,
+              dst,
+              dstOriginX,
+              dstOriginY,
+              dstStride,
+              color,
+            )) {
+              return;
+            }
+          }
+        }
+      }
+      if (!_prepareStylePolygon(
         style,
         frame,
         clipX0,
@@ -2043,18 +2254,17 @@ void _renderStyleInto(
         mtx,
         mty,
         ws,
-      );
-      if (bounds == null) return;
-      final (x0, y0, x1, y1) = bounds;
+      )) {
+        return;
+      }
+      final x0 = ws._clipX0, y0 = ws._clipY0, x1 = ws._clipX1, y1 = ws._clipY1;
       final useEvenOdd = !style.stroke && style.evenOdd;
-      final canFuseSolid =
-          clipMask == null && style.gradient == null && blendMode == 0;
       if (canFuseSolid && useNative) {
         final color = _stylePremul(style, frame, a);
         if (ws._rasterizeSolid(
           ws._workPolyB,
           useEvenOdd,
-          ws._spans,
+          retainStyle ? ws._spans : null,
           x0,
           y0,
           x1,
@@ -2065,11 +2275,25 @@ void _renderStyleInto(
           dstStride,
           color,
         )) {
-          spans = ws._spans;
-          if (key != null && spans.spanCount > 0) ws._retain(style, key, spans);
+          if (retainStyle && ws._spans.spanCount > 0) {
+            ws._retain(
+              style,
+              ma,
+              mb,
+              mc,
+              md,
+              mtx,
+              mty,
+              clipX0,
+              clipY0,
+              clipX1,
+              clipY1,
+              ws._spans,
+            );
+          }
           return;
         }
-      } else if (canFuseSolid && !useNative && key == null) {
+      } else if (canFuseSolid && !useNative && !retainStyle) {
         final color = _stylePremul(style, frame, a);
         if (ws._rasterizeSolidDart(
           ws._workPolyB,
@@ -2090,7 +2314,9 @@ void _renderStyleInto(
       ws._rasterize(ws._workPolyB, useEvenOdd, ws._spans, x0, y0, x1, y1);
       spans = ws._spans;
     }
-    if (key != null && spans.spanCount > 0) ws._retain(style, key, spans);
+    if (retainStyle && spans.spanCount > 0) {
+      ws._retain(style, ma, mb, mc, md, mtx, mty, clipX0, clipY0, clipX1, clipY1, spans);
+    }
   }
   if (clipMask != null) {
     RleSpans.intersect(spans, clipMask, ws._intersectSpans);
@@ -2491,7 +2717,7 @@ void _rasterBooleanSource(
 }
 
 // Geometry, stroke and trim produce coverage; paint/opacity are applied later.
-(int, int, int, int)? _prepareStylePolygon(
+bool _prepareStylePolygon(
   _Style style,
   double frame,
   int clipX0,
@@ -2509,44 +2735,44 @@ void _rasterBooleanSource(
   double strokeWidth = 0;
   if (style.stroke) {
     strokeWidth = style.width.scalar(frame);
-    if (strokeWidth <= 0) return null;
+    if (strokeWidth <= 0) return false;
   }
 
   // Early bounding-box clip culling before Bézier flattening, dash, or stroke expansion.
-  final localBounds = style.drawBounds(frame);
-  if (localBounds == null) return null;
+  final localBounds = ws._bounds4;
+  if (!style.writeDrawBounds(frame, localBounds, ws._tmpBounds4)) return false;
   final effClipX0 = _clampFloor(
-    _transformedMinX(localBounds, ma, mc, mtx),
+    _transformedMinX4(localBounds, ma, mc, mtx),
     clipX0,
     clipX1,
     -2,
   );
   final effClipY0 = _clampFloor(
-    _transformedMinY(localBounds, mb, md, mty),
+    _transformedMinY4(localBounds, mb, md, mty),
     clipY0,
     clipY1,
     -2,
   );
   final effClipX1 = _clampCeil(
-    _transformedMaxX(localBounds, ma, mc, mtx),
+    _transformedMaxX4(localBounds, ma, mc, mtx),
     clipX0,
     clipX1,
     2,
   );
   final effClipY1 = _clampCeil(
-    _transformedMaxY(localBounds, mb, md, mty),
+    _transformedMaxY4(localBounds, mb, md, mty),
     clipY0,
     clipY1,
     2,
   );
-  if (effClipX0 >= effClipX1 || effClipY0 >= effClipY1) return null;
+  if (effClipX0 >= effClipX1 || effClipY0 >= effClipY1) return false;
 
   // Static leaves can be placed directly in device space, even when their
   // parent animates. Fill has no local-space dash or stroke expansion step.
   final leaf = style.staticFillLeaf;
   if (leaf != null) {
     final cached = ws._staticPolyline(leaf, frame);
-    if (cached.contourCount == 0) return null;
+    if (cached.contourCount == 0) return false;
     (ws._workPolyB..clear()).appendTransformed(
       cached,
       ma,
@@ -2556,7 +2782,11 @@ void _rasterBooleanSource(
       mtx,
       mty,
     );
-    return (effClipX0, effClipY0, effClipX1, effClipY1);
+    ws._clipX0 = effClipX0;
+    ws._clipY0 = effClipY0;
+    ws._clipX1 = effClipX1;
+    ws._clipY1 = effClipY1;
+    return true;
   }
 
   // Only plain animated Bézier fills qualify: stroke, dash, trim and boolean
@@ -2580,9 +2810,12 @@ void _rasterBooleanSource(
         transform: (ma, mb, mc, md, mtx, mty),
       );
       ws.fusedFillDraws++;
-      return device.contourCount == 0
-          ? null
-          : (effClipX0, effClipY0, effClipX1, effClipY1);
+      if (device.contourCount == 0) return false;
+      ws._clipX0 = effClipX0;
+      ws._clipY0 = effClipY0;
+      ws._clipX1 = effClipX1;
+      ws._clipY1 = effClipY1;
+      return true;
     }
   }
 
@@ -2613,7 +2846,7 @@ void _rasterBooleanSource(
       ws,
     );
   }
-  if (targetPoly.contourCount == 0) return null;
+  if (targetPoly.contourCount == 0) return false;
 
   PolyPath finalLocalPoly = targetPoly;
   final dash = style.dash;
@@ -2621,7 +2854,7 @@ void _rasterBooleanSource(
     final dashed = ws._workPolyA..clear();
     _applyDash(targetPoly, dash, frame, dashed, ws._cumLengths);
     finalLocalPoly = dashed;
-    if (finalLocalPoly.contourCount == 0) return null;
+    if (finalLocalPoly.contourCount == 0) return false;
   }
 
   if (style.stroke) {
@@ -2637,14 +2870,18 @@ void _rasterBooleanSource(
       ws._strokeScratch,
     );
     finalLocalPoly = expanded;
-    if (finalLocalPoly.contourCount == 0) return null;
+    if (finalLocalPoly.contourCount == 0) return false;
   }
 
   // Transform final local contour to device pixel coordinates and rasterize.
   final devicePoly = ws._workPolyB..clear();
   devicePoly.appendTransformed(finalLocalPoly, ma, mb, mc, md, mtx, mty);
 
-  return (effClipX0, effClipY0, effClipX1, effClipY1);
+  ws._clipX0 = effClipX0;
+  ws._clipY0 = effClipY0;
+  ws._clipX1 = effClipX1;
+  ws._clipY1 = effClipY1;
+  return true;
 }
 
 int _stylePremul(_Style style, double frame, int alpha) {

@@ -177,6 +177,32 @@ extension type _WasmExports(JSObject _) implements JSObject {
     int stride,
     int color,
   );
+
+  @JS('fl_bezier_fill_solid')
+  external int bezierFillSolid(
+    int state,
+    int pts,
+    int count,
+    int closingCurve,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    double flatnessSq,
+    int odd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int dst,
+    int dstLen,
+    int originX,
+    int originY,
+    int stride,
+    int color,
+  );
 }
 
 const bool _isWasm = bool.fromEnvironment('dart.tool.dart2wasm');
@@ -239,6 +265,7 @@ Future<void> initializeWasmKernels(Uint8List bytes) async {
     'fl_dense_trim',
     'fl_dense_raster',
     'fl_dense_raster_solid',
+    'fl_bezier_fill_solid',
   ]) {
     if (!exports.getProperty<JSAny?>(name.toJS).typeofEquals('function')) {
       throw StateError('Missing FastLottie Wasm function: $name');
@@ -687,17 +714,18 @@ class NativeCoverageWorkspace {
 
   int _x = 0, _y = 0;
   int _s = 0, _e = 0;
+  int _pts = 0, _ptsCap = 0;
 
   void _uploadGeometry(
-    Float64List vx,
-    Float64List vy,
+    Float32List vx,
+    Float32List vy,
     Int32List s,
     Int32List e,
     int nv,
     int nc,
   ) {
     copiedDraws++;
-    _wasmCopiedBytes += nv * 16 + nc * 8;
+    _wasmCopiedBytes += nv * 8 + nc * 8;
     if (nv > _points) {
       if (_points > 0) {
         _kernels!.free(_x);
@@ -707,10 +735,10 @@ class NativeCoverageWorkspace {
         _points = 0;
       }
       final nextPoints = nv * 2;
-      final nextX = _allocate(nextPoints * 8);
+      final nextX = _allocate(nextPoints * 4);
       final int nextY;
       try {
-        nextY = _allocate(nextPoints * 8);
+        nextY = _allocate(nextPoints * 4);
       } catch (_) {
         _kernels!.free(nextX);
         rethrow;
@@ -740,15 +768,15 @@ class NativeCoverageWorkspace {
       _e = nextE;
       _contours = nextContours;
     }
-    _heap.asFloat64List(_x, _points).setRange(0, nv, vx);
-    _heap.asFloat64List(_y, _points).setRange(0, nv, vy);
+    _heap.asFloat32List(_x, _points).setRange(0, nv, vx);
+    _heap.asFloat32List(_y, _points).setRange(0, nv, vy);
     _heap.asInt32List(_s, _contours).setRange(0, nc, s);
     _heap.asInt32List(_e, _contours).setRange(0, nc, e);
   }
 
   int raster(
-    Float64List vx,
-    Float64List vy,
+    Float32List vx,
+    Float32List vy,
     Int32List s,
     Int32List e,
     int nv,
@@ -811,8 +839,8 @@ class NativeCoverageWorkspace {
   }
 
   int rasterSolid(
-    Float64List vx,
-    Float64List vy,
+    Float32List vx,
+    Float32List vy,
     Int32List s,
     Int32List e,
     int nv,
@@ -822,7 +850,7 @@ class NativeCoverageWorkspace {
     int y0,
     int x1,
     int y1,
-    NativeSpansBuffer out,
+    NativeSpansBuffer? out,
     NativePixelBuffer dst,
     int originX,
     int originY,
@@ -841,7 +869,7 @@ class NativeCoverageWorkspace {
         y0 >= y1 ||
         x1 > 65535 ||
         y1 > 65535 ||
-        out.ptr == null ||
+        (out != null && out.ptr == null) ||
         dst.ptr == null ||
         stride <= 0 ||
         color == 0) {
@@ -868,8 +896,8 @@ class NativeCoverageWorkspace {
         x1,
         y1,
         odd ? 1 : 0,
-        out.ptr!,
-        out._count ~/ 2,
+        out?.ptr ?? 0,
+        out == null ? 0 : out._count ~/ 2,
         _bounds,
         dst.ptr!,
         dst._count,
@@ -881,11 +909,86 @@ class NativeCoverageWorkspace {
     }
 
     var n = run();
-    while (n == -1) {
+    while (out != null && n == -1) {
       out.reallocate(out._count * 2, 0);
       n = run();
     }
     return n;
+  }
+
+  int bezierFillSolid(
+    Float32List pts,
+    int count,
+    bool closingCurve,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    double flatnessSq,
+    bool odd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    NativePixelBuffer dst,
+    int originX,
+    int originY,
+    int stride,
+    int color,
+  ) {
+    if (count <= 0 ||
+        count > 128 ||
+        count > pts.length ~/ 6 ||
+        x0 < 0 ||
+        y0 < 0 ||
+        x0 >= x1 ||
+        y0 >= y1 ||
+        x1 > 65535 ||
+        y1 > 65535 ||
+        dst.ptr == null ||
+        stride <= 0 ||
+        color == 0) {
+      return -2;
+    }
+    final cells = (x1 - x0) * (y1 - y0);
+    if (cells > 262144) return -2;
+    if (cells > _peakCells) _peakCells = cells;
+    final needed = count * 6;
+    if (needed > _ptsCap) {
+      if (_pts != 0) _kernels!.free(_pts);
+      final cap = needed < 96 ? 96 : needed * 2;
+      _pts = _allocate(cap * 4);
+      _ptsCap = cap;
+    }
+    _heap.asFloat32List(_pts, _ptsCap).setRange(0, needed, pts);
+    _wasmCopiedBytes += needed * 4;
+    _wasmKernelCalls++;
+    return _kernels!.bezierFillSolid(
+      _state,
+      _pts,
+      count,
+      closingCurve ? 1 : 0,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      flatnessSq,
+      odd ? 1 : 0,
+      x0,
+      y0,
+      x1,
+      y1,
+      dst.ptr!,
+      dst._count,
+      originX,
+      originY,
+      stride,
+      color,
+    );
   }
 
   void trimIfOversized() {
@@ -909,6 +1012,12 @@ class NativeCoverageWorkspace {
       _contours = 0;
       _s = 0;
       _e = 0;
+    }
+    const softPts = 2048;
+    if (_ptsCap > softPts) {
+      _kernels!.free(_pts);
+      _pts = 0;
+      _ptsCap = 0;
     }
   }
 
@@ -942,6 +1051,11 @@ class NativeCoverageWorkspace {
       _contours = 0;
       _s = 0;
       _e = 0;
+    }
+    if (_pts > 0) {
+      _kernels!.free(_pts);
+      _pts = 0;
+      _ptsCap = 0;
     }
   }
 }

@@ -59,8 +59,39 @@ static uint32_t read32le(const uint8_t *src) {
            ((uint32_t)src[2] << 16) | ((uint32_t)src[3] << 24);
 }
 
-static size_t hash4(uint32_t value) {
-    return (value * UINT32_C(2654435761)) >> 18;
+static inline int lz4_hash_log(size_t length) {
+    if (length <= 4096) return 10;
+    if (length <= 65536) return 12;
+    return 14;
+}
+
+static size_t hash4(uint32_t value, int shift) {
+    return (size_t)((value * UINT32_C(2654435761)) >> shift);
+}
+
+static inline uint32_t rotl32(uint32_t x, int r) {
+    return (x << r) | (x >> (32 - r));
+}
+
+static uint32_t secondary_hash32(const uint8_t *data, size_t length, int32_t is_raw) {
+    uint32_t h = (UINT32_C(0x9E3779B1) ^ (uint32_t)length ^
+                  (is_raw ? UINT32_C(0x517CC1B7) : 0u));
+    size_t i = 0;
+    while (i + 4 <= length) {
+        uint32_t word = read32le(data + i);
+        h = rotl32(h + word * UINT32_C(0xC2B2AE3D), 17) * UINT32_C(0x27D4EB2F);
+        i += 4;
+    }
+    while (i < length) {
+        h = rotl32(h + (uint32_t)data[i] * UINT32_C(0x165667B1), 11) * UINT32_C(0x9E3779B1);
+        i++;
+    }
+    h ^= h >> 15;
+    h *= UINT32_C(0x85EBCA77);
+    h ^= h >> 13;
+    h *= UINT32_C(0xC2B2AE3D);
+    h ^= h >> 16;
+    return h;
 }
 
 // Same match search, skip policy and raw cutoff as Lz4Codec.compressInto.
@@ -69,10 +100,13 @@ static size_t compress_frame(const uint8_t *src, size_t length,
                              uint8_t *dst, int32_t *hash) {
     size_t out = 0, anchor = 0;
     if (length >= 13) {
-        for (size_t i = 0; i < 16384; ++i) hash[i] = -1;
+        const int hash_log = lz4_hash_log(length);
+        const int hash_shift = 32 - hash_log;
+        const size_t hash_entries = (size_t)1 << hash_log;
+        for (size_t i = 0; i < hash_entries; ++i) hash[i] = -1;
         const size_t limit = length - 12, match_limit = length - 5;
-        hash[hash4(read32le(src))] = 0;
-        size_t ip = 1, forward_hash = hash4(read32le(src + ip));
+        hash[hash4(read32le(src), hash_shift)] = 0;
+        size_t ip = 1, forward_hash = hash4(read32le(src + ip), hash_shift);
         for (;;) {
             size_t step = 1, searches = 64, forward = ip, match;
             int32_t candidate;
@@ -82,7 +116,7 @@ static size_t compress_frame(const uint8_t *src, size_t length,
                 forward += step;
                 step = searches++ >> 6;
                 if (forward > limit) goto last_literals;
-                forward_hash = hash4(read32le(src + forward));
+                forward_hash = hash4(read32le(src + forward), hash_shift);
                 candidate = hash[h];
                 hash[h] = (int32_t)ip;
             } while (candidate < 0 || ip - (size_t)candidate > 65535 ||
@@ -135,14 +169,14 @@ static size_t compress_frame(const uint8_t *src, size_t length,
                 ip = cursor;
                 anchor = ip;
                 if (ip > limit) goto last_literals;
-                hash[hash4(read32le(src + ip - 2))] = (int32_t)(ip - 2);
-                const size_t h = hash4(read32le(src + ip));
+                hash[hash4(read32le(src + ip - 2), hash_shift)] = (int32_t)(ip - 2);
+                const size_t h = hash4(read32le(src + ip), hash_shift);
                 candidate = hash[h];
                 hash[h] = (int32_t)ip;
                 if (candidate < 0 || ip - (size_t)candidate > 65535 ||
                     read32le(src + candidate) != read32le(src + ip)) {
                     ++ip;
-                    forward_hash = hash4(read32le(src + ip));
+                    forward_hash = hash4(read32le(src + ip), hash_shift);
                     break;
                 }
                 match = (size_t)candidate;
@@ -176,6 +210,25 @@ FL_EXPORT int64_t fastlottie_encode_cache_frame(
     const size_t stored = compress_frame(src, length, dst, hash);
     const uint32_t crc = crc31(stored == length ? src : dst, stored, table);
     return (int64_t)(((uint64_t)crc << 32) | stored);
+}
+
+FL_EXPORT int32_t fastlottie_encode_cache_frame_v2(
+    const uint8_t *src, size_t length, uint8_t *dst, size_t capacity,
+    int32_t *hash, const uint32_t *table, uint32_t *out_meta4
+) {
+    if (!length || length > 1024 * 1024 || capacity < length || !out_meta4) return -1;
+    const size_t stored = compress_frame(src, length, dst, hash);
+    const int32_t is_raw = stored == length;
+    const uint8_t *payload = is_raw ? src : dst;
+    const uint32_t crc = crc31(payload, stored, table);
+    const uint32_t fp_hi = (crc & UINT32_C(0x7FFFFFFF)) | (is_raw ? UINT32_C(0x80000000) : 0u);
+    uint32_t fp_lo = secondary_hash32(payload, stored, is_raw);
+    if (fp_hi == 0u && fp_lo == 0u) fp_lo = 1u;
+    out_meta4[0] = (uint32_t)stored;
+    out_meta4[1] = crc;
+    out_meta4[2] = fp_hi;
+    out_meta4[3] = fp_lo;
+    return 0;
 }
 
 // Expand an LZ4 extension length, rejecting truncation and output overflow.
