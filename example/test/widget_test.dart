@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:fastlottie/fastlottie.dart';
 import 'package:fastlottie_example/main.dart';
 import 'package:fastlottie_example/models/sample_catalog.dart';
+import 'package:fastlottie_example/tabs/render_tiers_tab.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -65,11 +68,50 @@ void main() {
       );
       await _pumpUntilFound(tester, find.text('Play Once'));
       expect(find.text('Tier B · Shared Raster'), findsOneWidget);
+      expect(find.text('Active: Tier B · Shared Raster'), findsOneWidget);
+
+      // Toggling useFrameRate off bypasses Tier B raster cache and must report
+      // the actual uncached vector renderer.
+      await tester.ensureVisible(find.text('Quantize FPS (useFrameRate)'));
+      await tester.tap(find.text('Quantize FPS (useFrameRate)'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        find.text('Active: Tier C · Uncached Vector (subframe)'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('bypassing Tier B raster cache'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Quantize FPS (useFrameRate)'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Active: Tier B · Shared Raster'), findsOneWidget);
 
       await tester.ensureVisible(find.text('Tier C · Direct Vector'));
       await tester.tap(find.text('Tier C · Direct Vector'));
       await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Active: Tier C · Direct Vector'), findsOneWidget);
       expect(find.textContaining('Vector PictureCache'), findsOneWidget);
+
+      // Switch to Tier A and verify prepared frames + subframe fallback label.
+      await tester.ensureVisible(find.text('Tier A · Prepared View'));
+      await tester.tap(find.text('Tier A · Prepared View'));
+      await _pumpUntilFound(tester, find.text('Active: Tier A · Prepared View'));
+      expect(find.textContaining('Prepared:'), findsOneWidget);
+      await tester.ensureVisible(find.text('Quantize FPS (useFrameRate)'));
+      await tester.tap(find.text('Quantize FPS (useFrameRate)'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        find.text('Active: Tier C · Uncached Vector (subframe)'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('bypassing Tier A prepared frames'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Quantize FPS (useFrameRate)'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Active: Tier A · Prepared View'), findsOneWidget);
 
       await tester.ensureVisible(find.text('Test Unsupported Feature'));
       await tester.pump();
@@ -104,6 +146,63 @@ void main() {
       expect(find.text('Hidden: 36'), findsOneWidget);
 
       // Dispose cleanly so workers and repeating timers tear down cleanly.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'RenderTiersTab ignores stale sample when switching to Tier A mid-load',
+    (tester) async {
+      final sample0 = workbenchSamples[0];
+      final sample1 = workbenchSamples[1];
+      late final FastLottieComposition comp0;
+      late final FastLottieComposition comp1;
+      await tester.runAsync(() async {
+        comp0 = await FastLottieComposition.loadAsset(sample0.assetPath);
+        comp1 = await FastLottieComposition.loadAsset(sample1.assetPath);
+      });
+
+      final sample1Gate = Completer<FastLottieComposition>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RenderTiersTab(
+              compositionLoader: (path) {
+                if (path == sample0.assetPath) {
+                  return Future<FastLottieComposition>.value(comp0);
+                }
+                if (path == sample1.assetPath) {
+                  return sample1Gate.future;
+                }
+                return FastLottieComposition.loadAsset(path);
+              },
+            ),
+          ),
+        ),
+      );
+      await _pumpUntilFound(tester, find.text('Active: Tier B · Shared Raster'));
+
+      // Switch to sample1 (held open on sample1Gate), then immediately choose
+      // Tier A while sample1 is still loading.
+      await tester.tap(find.text(sample1.title));
+      await tester.pump();
+      expect(find.byType(FastLottieView), findsNothing);
+
+      await tester.ensureVisible(find.text('Tier A · Prepared View'));
+      await tester.tap(find.text('Tier A · Prepared View'));
+      await tester.pump();
+
+      // Must not start preparing stale sample0 while sample1 is loading.
+      expect(find.byType(FastLottieView), findsNothing);
+      expect(find.text('Preparing full-loop GPU frames...'), findsNothing);
+
+      // Complete sample1 load and verify Tier A prepares and displays sample1.
+      sample1Gate.complete(comp1);
+      await _pumpUntilFound(tester, find.text('Active: Tier A · Prepared View'));
+      final view = tester.widget<FastLottieView>(find.byType(FastLottieView));
+      expect(identical(view.player.composition, comp1), isTrue);
+
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
     },

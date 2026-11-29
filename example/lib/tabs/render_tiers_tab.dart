@@ -20,7 +20,14 @@ enum RenderTierSelection {
 /// Interactive workbench comparing all three FastLottie rendering tiers, manual
 /// frame scrubbing, `useFrameRate` subframe interpolation, and fail-fast error handling.
 class RenderTiersTab extends StatefulWidget {
-  const RenderTiersTab({super.key});
+  const RenderTiersTab({
+    super.key,
+    @visibleForTesting this.compositionLoader,
+  });
+
+  /// Optional test hook overriding [FastLottieComposition.loadAsset].
+  final Future<FastLottieComposition> Function(String assetPath)?
+  compositionLoader;
 
   @override
   State<RenderTiersTab> createState() => _RenderTiersTabState();
@@ -118,6 +125,7 @@ class _RenderTiersTabState extends State<RenderTiersTab>
   late final FastLottiePictureCache _pictureCache = FastLottiePictureCache();
 
   SampleAnimation _selected = workbenchSamples.first;
+  SampleAnimation? _loadedSample;
   RenderTierSelection _tier = RenderTierSelection.sharedRaster;
   FastLottieComposition? _composition;
   FastLottiePlayer? _preparedPlayer;
@@ -127,6 +135,7 @@ class _RenderTiersTabState extends State<RenderTiersTab>
   bool _useFrameRate = true;
   double _speed = 1.0;
   int _loadGeneration = 0;
+  int _prepareGeneration = 0;
 
   bool _showDiagnosticsDemo = false;
   bool _recoveredDiagnostics = false;
@@ -140,7 +149,9 @@ class _RenderTiersTabState extends State<RenderTiersTab>
   @override
   void dispose() {
     _loadGeneration++;
+    _prepareGeneration++;
     _preparedPlayer?.dispose();
+    _preparedPlayer = null;
     _pictureCache.dispose();
     _controller.dispose();
     super.dispose();
@@ -152,33 +163,44 @@ class _RenderTiersTabState extends State<RenderTiersTab>
   }
 
   Future<void> _loadSample(SampleAnimation sample) async {
-    final generation = ++_loadGeneration;
+    final loadGen = ++_loadGeneration;
+    _prepareGeneration++;
     _preparedPlayer?.dispose();
     _preparedPlayer = null;
+    _controller.stop();
     setState(() {
       _selected = sample;
+      _loadedSample = null;
+      _composition = null;
       _loadError = null;
       _preparing = false;
     });
     try {
-      final comp = await FastLottieComposition.loadAsset(sample.assetPath);
-      if (!mounted || generation != _loadGeneration) return;
+      final loader =
+          widget.compositionLoader ?? FastLottieComposition.loadAsset;
+      final comp = await loader(sample.assetPath);
+      if (!mounted || loadGen != _loadGeneration) return;
       _controller.duration = _scaledDuration(comp);
-      setState(() => _composition = comp);
+      setState(() {
+        _composition = comp;
+        _loadedSample = sample;
+      });
       _syncControllerPlayback();
       if (_tier == RenderTierSelection.prewarmedView) {
-        await _prepareTierA(comp, generation);
+        await _prepareTierA(sample, comp, loadGen);
       }
     } catch (error) {
-      if (!mounted || generation != _loadGeneration) return;
+      if (!mounted || loadGen != _loadGeneration) return;
       setState(() => _loadError = error.toString());
     }
   }
 
   Future<void> _prepareTierA(
+    SampleAnimation sample,
     FastLottieComposition comp,
-    int generation,
+    int loadGen,
   ) async {
+    final prepareGen = ++_prepareGeneration;
     final prev = _preparedPlayer;
     _preparedPlayer = null;
     prev?.dispose();
@@ -194,17 +216,29 @@ class _RenderTiersTabState extends State<RenderTiersTab>
         maximumBytes: 16 * 1024 * 1024,
         fitBudget: true,
       );
-      if (!mounted || generation != _loadGeneration) {
+      if (!mounted ||
+          loadGen != _loadGeneration ||
+          prepareGen != _prepareGeneration ||
+          _loadedSample?.id != sample.id ||
+          !identical(_composition, comp) ||
+          _tier != RenderTierSelection.prewarmedView) {
         player.dispose();
         return;
       }
+      final stale = _preparedPlayer;
+      _preparedPlayer = null;
+      stale?.dispose();
       setState(() {
         _preparedPlayer = player;
         _preparing = false;
       });
     } catch (error) {
       player.dispose();
-      if (!mounted || generation != _loadGeneration) return;
+      if (!mounted ||
+          loadGen != _loadGeneration ||
+          prepareGen != _prepareGeneration) {
+        return;
+      }
       setState(() {
         _preparing = false;
         _loadError = error.toString();
@@ -227,14 +261,40 @@ class _RenderTiersTabState extends State<RenderTiersTab>
   }
 
   void _onTierChanged(RenderTierSelection next) {
-    setState(() => _tier = next);
+    if (next != RenderTierSelection.prewarmedView && _preparing) {
+      // Cancel any in-flight Tier A prepare when leaving Tier A.
+      _prepareGeneration++;
+    }
+    setState(() {
+      _tier = next;
+      if (next != RenderTierSelection.prewarmedView) {
+        _preparing = false;
+      }
+    });
     final comp = _composition;
+    final loadedSample = _loadedSample;
     if (next == RenderTierSelection.prewarmedView &&
         comp != null &&
+        loadedSample != null &&
+        loadedSample.id == _selected.id &&
         _preparedPlayer == null &&
         !_preparing) {
-      unawaited(_prepareTierA(comp, _loadGeneration));
+      unawaited(_prepareTierA(loadedSample, comp, _loadGeneration));
     }
+  }
+
+  String get _activeRendererLabel {
+    if (!_useFrameRate) {
+      return 'Active: Tier C · Uncached Vector (subframe)';
+    }
+    return switch (_tier) {
+      RenderTierSelection.sharedRaster => 'Active: Tier B · Shared Raster',
+      RenderTierSelection.directVector => 'Active: Tier C · Direct Vector',
+      RenderTierSelection.prewarmedView =>
+        _preparing || _preparedPlayer == null
+            ? 'Active: Tier A · Preparing...'
+            : 'Active: Tier A · Prepared View',
+    };
   }
 
   @override
@@ -356,14 +416,25 @@ class _RenderTiersTabState extends State<RenderTiersTab>
     final shortKey = comp.contentKey.length > 10
         ? '${comp.contentKey.substring(0, 10)}…'
         : comp.contentKey;
-    final tierExtra = switch (_tier) {
-      RenderTierSelection.sharedRaster => 'Off-UI worker Mini-Strips + LZ4',
-      RenderTierSelection.directVector =>
-        'Vector PictureCache: ${_pictureCache.cachedFrames} frames · ${_pictureCache.hits} hits / ${_pictureCache.misses} misses',
-      RenderTierSelection.prewarmedView => _preparedPlayer == null
-          ? 'Preparing...'
-          : 'Prepared: ${formatBytes(_preparedPlayer!.rasterBytes)} (${_preparedPlayer!.rasterSize?.width.round() ?? 0}×${_preparedPlayer!.rasterSize?.height.round() ?? 0})',
-    };
+    final tierExtra = !_useFrameRate
+        ? switch (_tier) {
+            RenderTierSelection.sharedRaster =>
+              'useFrameRate is off — bypassing Tier B raster cache; rendering live subframe vectors on Canvas',
+            RenderTierSelection.directVector =>
+              'useFrameRate is off — bypassing Vector PictureCache; rendering live subframe vectors on Canvas',
+            RenderTierSelection.prewarmedView => _preparedPlayer == null
+                ? 'useFrameRate is off — preparing frames (Tier A will remain bypassed while subframe mode is active)'
+                : 'useFrameRate is off — bypassing Tier A prepared frames (${formatBytes(_preparedPlayer!.rasterBytes)}); rendering live subframe vectors on Canvas',
+          }
+        : switch (_tier) {
+            RenderTierSelection.sharedRaster =>
+              'Off-UI worker Mini-Strips + LZ4',
+            RenderTierSelection.directVector =>
+              'Vector PictureCache: ${_pictureCache.cachedFrames} frames · ${_pictureCache.hits} hits / ${_pictureCache.misses} misses',
+            RenderTierSelection.prewarmedView => _preparedPlayer == null
+                ? 'Preparing...'
+                : 'Prepared: ${formatBytes(_preparedPlayer!.rasterBytes)} (${_preparedPlayer!.rasterSize?.width.round() ?? 0}×${_preparedPlayer!.rasterSize?.height.round() ?? 0})',
+          };
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -372,6 +443,14 @@ class _RenderTiersTabState extends State<RenderTiersTab>
           spacing: 8,
           runSpacing: 6,
           children: [
+            Chip(
+              avatar: Icon(
+                _useFrameRate ? Icons.layers_outlined : Icons.warning_amber_outlined,
+                size: 16,
+              ),
+              label: Text(_activeRendererLabel),
+              visualDensity: VisualDensity.compact,
+            ),
             Chip(
               label: Text(
                 '${comp.width.round()}×${comp.height.round()} · ${comp.frameRate.toStringAsFixed(0)} fps · ${comp.frameCount} frames',
