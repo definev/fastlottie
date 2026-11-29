@@ -1,5 +1,4 @@
 import 'dart:ffi' as ffi;
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -8,33 +7,6 @@ int _kernelCalls = 0;
 int _geometryCopyBytes = 0;
 ({int calls, int copiedBytes}) readNativeKernelTelemetry() =>
     (calls: _kernelCalls, copiedBytes: _geometryCopyBytes);
-
-typedef _NativeClearPixels = ffi.Void Function(
-  ffi.Pointer<ffi.Uint32>,
-  ffi.Int32,
-);
-typedef _DartClearPixels = void Function(ffi.Pointer<ffi.Uint32>, int);
-
-typedef _NativeFillSolidSpans = ffi.Void Function(
-  ffi.Pointer<ffi.Uint32>,
-  ffi.Int32,
-  ffi.Int32,
-  ffi.Int32,
-  ffi.Int32,
-  ffi.Pointer<ffi.Int32>,
-  ffi.Int32,
-  ffi.Uint32,
-);
-typedef _DartFillSolidSpans = void Function(
-  ffi.Pointer<ffi.Uint32>,
-  int,
-  int,
-  int,
-  int,
-  ffi.Pointer<ffi.Int32>,
-  int,
-  int,
-);
 
 @ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Uint32>, ffi.Int32)>(
   assetId: 'package:fastlottie/fastlottie_simd.dart',
@@ -214,38 +186,7 @@ external void _gradientSpans(
   double ey,
 );
 
-final bool isNativeGradientSupported = () {
-  if (!isSimdSupported) return false;
-  try {
-    // A zero-span call probes the symbol without reading any buffers.
-    _gradientSpans(
-      ffi.nullptr,
-      0,
-      0,
-      0,
-      0,
-      ffi.nullptr,
-      0,
-      ffi.nullptr,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-    );
-    return true;
-  } on ArgumentError {
-    return false;
-  }
-}();
+bool get isNativeGradientSupported => isSimdSupported;
 
 bool nativeGradientSpans(
   NativePixelBuffer dst,
@@ -269,7 +210,8 @@ bool nativeGradientSpans(
   double ex,
   double ey,
 ) {
-  if (dst.ptr == null ||
+  if (!isSimdSupported ||
+      dst.ptr == null ||
       spans.ptr == null ||
       lut.ptr == null ||
       stride <= 0 ||
@@ -305,12 +247,6 @@ bool nativeGradientSpans(
   _kernelCalls++;
   return true;
 }
-
-// Older native libraries can still provide coverage and solid fill.
-bool _hasBlendRect = true;
-bool _hasBlendSolid = true;
-bool _hasInnerShadow = true;
-bool _hasCompositeMatte = true;
 
 @ffi.Native<
   ffi.Void Function(
@@ -374,7 +310,7 @@ bool nativeInnerShadow(
   int opacity,
 ) {
   final d = dst.ptr, s = src.ptr;
-  if (!_hasInnerShadow ||
+  if (!isSimdSupported ||
       d == null ||
       s == null ||
       sw <= 0 ||
@@ -391,31 +327,26 @@ bool nativeInnerShadow(
       offset + (h - 1) * stride + w > dst.typedList.length) {
     return false;
   }
-  try {
-    _innerShadow(
-      d,
-      offset,
-      stride,
-      s,
-      sw,
-      sh,
-      x0,
-      y0,
-      w,
-      h,
-      stepX,
-      stepY,
-      wx,
-      wy,
-      tint,
-      opacity,
-    );
-    _kernelCalls++;
-    return true;
-  } on ArgumentError {
-    _hasInnerShadow = false;
-    return false;
-  }
+  _innerShadow(
+    d,
+    offset,
+    stride,
+    s,
+    sw,
+    sh,
+    x0,
+    y0,
+    w,
+    h,
+    stepX,
+    stepY,
+    wx,
+    wy,
+    tint,
+    opacity,
+  );
+  _kernelCalls++;
+  return true;
 }
 
 bool nativeBlendRect(
@@ -428,7 +359,7 @@ bool nativeBlendRect(
   int mode,
 ) {
   final d = dst.ptr, s = src.ptr;
-  if (!_hasBlendRect ||
+  if (!isSimdSupported ||
       d == null ||
       s == null ||
       width <= 0 ||
@@ -439,14 +370,9 @@ bool nativeBlendRect(
       offset + (height - 1) * stride + width > dst.typedList.length) {
     return false;
   }
-  try {
-    _blendRect(d, offset, stride, s, width, height, mode);
-    _kernelCalls++;
-    return true;
-  } on ArgumentError {
-    _hasBlendRect = false;
-    return false;
-  }
+  _blendRect(d, offset, stride, s, width, height, mode);
+  _kernelCalls++;
+  return true;
 }
 
 bool nativeBlendSolid(
@@ -460,7 +386,7 @@ bool nativeBlendSolid(
   int mode,
 ) {
   final d = dst.ptr, s = spans.ptr;
-  if (!_hasBlendSolid ||
+  if (!isSimdSupported ||
       d == null ||
       s == null ||
       stride <= 0 ||
@@ -469,24 +395,19 @@ bool nativeBlendSolid(
     return false;
   }
   if (count == 0) return true;
-  try {
-    _blendSolid(
-      d,
-      dst.typedList.length,
-      originX,
-      originY,
-      stride,
-      s,
-      count,
-      color,
-      mode,
-    );
-    _kernelCalls++;
-    return true;
-  } on ArgumentError {
-    _hasBlendSolid = false;
-    return false;
-  }
+  _blendSolid(
+    d,
+    dst.typedList.length,
+    originX,
+    originY,
+    stride,
+    s,
+    count,
+    color,
+    mode,
+  );
+  _kernelCalls++;
+  return true;
 }
 
 bool nativeCompositeMatte(
@@ -504,7 +425,7 @@ bool nativeCompositeMatte(
   bool luma,
 ) {
   final d = dst.ptr, target = layer.ptr, mask = matte.ptr;
-  if (!_hasCompositeMatte ||
+  if (!isSimdSupported ||
       d == null ||
       target == null ||
       mask == null ||
@@ -521,102 +442,28 @@ bool nativeCompositeMatte(
           dst.typedList.length) {
     return false;
   }
-  try {
-    _compositeMatte(
-      d,
-      dst.typedList.length,
-      dstOriginX,
-      dstOriginY,
-      dstStride,
-      target,
-      mask,
-      width,
-      height,
-      boxX,
-      boxY,
-      dstOut ? 1 : 0,
-      luma ? 1 : 0,
-    );
-    _kernelCalls++;
-    return true;
-  } on ArgumentError {
-    _hasCompositeMatte = false;
-    return false;
-  }
+  _compositeMatte(
+    d,
+    dst.typedList.length,
+    dstOriginX,
+    dstOriginY,
+    dstStride,
+    target,
+    mask,
+    width,
+    height,
+    boxX,
+    boxY,
+    dstOut ? 1 : 0,
+    luma ? 1 : 0,
+  );
+  _kernelCalls++;
+  return true;
 }
-
-bool _useAssetClearFill = false;
-_DartClearPixels? _nativeClearPixels;
-_DartFillSolidSpans? _nativeFillSolidSpans;
 
 bool _initLib() {
   try {
-    // 1. Try Native Assets first (Dart build hook automatically bundles on Android, iOS, Windows, Linux, macOS):
-    try {
-      _nativeClearPixelsAsset(ffi.nullptr, 0);
-
-      _useAssetClearFill = true;
-      _nativeClearPixels = _nativeClearPixelsAsset;
-      _nativeFillSolidSpans = _nativeFillSolidSpansAsset;
-      return true;
-    } catch (_) {
-      // Native asset hook not active in this run; fall back to dynamic library paths
-    }
-
-    // 2. Dynamic Library fallback for custom builds / standalone binaries:
-    ffi.DynamicLibrary? lib;
-    if (Platform.isMacOS) {
-      final execDir = File(Platform.resolvedExecutable).parent.path;
-      final candidates = [
-        '$execDir/libfastlottie_simd.dylib',
-        '$execDir/../Frameworks/libfastlottie_simd.dylib',
-      ];
-      for (final c in candidates) {
-        if (File(c).existsSync()) {
-          lib = ffi.DynamicLibrary.open(File(c).absolute.path);
-          break;
-        }
-      }
-    } else if (Platform.isAndroid || Platform.isLinux) {
-      try {
-        lib = ffi.DynamicLibrary.open('libfastlottie_simd.so');
-      } catch (_) {
-        final execDir = File(Platform.resolvedExecutable).parent.path;
-        final candidate = '$execDir/libfastlottie_simd.so';
-        if (File(candidate).existsSync()) {
-          lib = ffi.DynamicLibrary.open(candidate);
-        }
-      }
-    } else if (Platform.isIOS) {
-      try {
-        lib = ffi.DynamicLibrary.process();
-      } catch (_) {
-        lib = ffi.DynamicLibrary.executable();
-      }
-    } else if (Platform.isWindows) {
-      try {
-        lib = ffi.DynamicLibrary.open('fastlottie_simd.dll');
-      } catch (_) {
-        final execDir = File(Platform.resolvedExecutable).parent.path;
-        final candidate = '$execDir/fastlottie_simd.dll';
-        if (File(candidate).existsSync()) {
-          lib = ffi.DynamicLibrary.open(candidate);
-        }
-      }
-    }
-
-    if (lib == null) return false;
-
-    _nativeClearPixels = lib
-        .lookupFunction<_NativeClearPixels, _DartClearPixels>(
-          'fastlottie_clear_pixels',
-          isLeaf: true,
-        );
-    _nativeFillSolidSpans = lib
-        .lookupFunction<_NativeFillSolidSpans, _DartFillSolidSpans>(
-          'fastlottie_fill_solid_spans_v2',
-          isLeaf: true,
-        );
+    _nativeClearPixelsAsset(ffi.nullptr, 0);
     return true;
   } catch (_) {
     return false;
@@ -624,7 +471,7 @@ bool _initLib() {
 }
 
 final bool isSimdSupported = _initLib();
-bool get isNativeAdvancedBlendSupported => isSimdSupported;
+bool get isNativeCancelSupported => isSimdSupported;
 
 @ffi.Native<ffi.Void Function(ffi.Int32, ffi.Int32)>(
   assetId: 'package:fastlottie/fastlottie_simd.dart',
@@ -640,9 +487,6 @@ external void _cancelStore(int slot, int token);
 )
 external int _cancelLoad(int slot);
 
-bool _hasCancelAtomic = true;
-bool get isNativeCancelSupported => isSimdSupported && _hasCancelAtomic;
-
 @ffi.Native<ffi.Int32 Function(ffi.Int32)>(
   assetId: 'package:fastlottie/fastlottie_simd.dart',
   symbol: 'fastlottie_cancel_claim',
@@ -650,34 +494,14 @@ bool get isNativeCancelSupported => isSimdSupported && _hasCancelAtomic;
 )
 external int _cancelClaim(int slot);
 
-bool nativeCancelSlotClaim(int slot) {
-  if (!isNativeCancelSupported) return false;
-  try {
-    return _cancelClaim(slot) != 0;
-  } on ArgumentError {
-    _hasCancelAtomic = false;
-    return false;
-  }
-}
+bool nativeCancelSlotClaim(int slot) =>
+    isSimdSupported && _cancelClaim(slot) != 0;
 
 void nativeCancelSlotStore(int slot, int token) {
-  if (!isNativeCancelSupported) return;
-  try {
-    _cancelStore(slot, token);
-  } on ArgumentError {
-    _hasCancelAtomic = false;
-  }
+  if (isSimdSupported) _cancelStore(slot, token);
 }
 
-int nativeCancelSlotLoad(int slot) {
-  if (!isNativeCancelSupported) return 0;
-  try {
-    return _cancelLoad(slot);
-  } on ArgumentError {
-    _hasCancelAtomic = false;
-    return 0;
-  }
-}
+int nativeCancelSlotLoad(int slot) => isSimdSupported ? _cancelLoad(slot) : 0;
 
 Future<void> ensureSimdReady({bool enableOnDartWasm = false}) async {}
 
@@ -774,17 +598,9 @@ void simdClearPixels(NativePixelBuffer dst, int count) {
   }
   final p = dst.ptr;
   if (p != null) {
-    if (_useAssetClearFill) {
-      _nativeClearPixelsAsset(p, count);
-      _kernelCalls++;
-      return;
-    }
-    final fn = _nativeClearPixels;
-    if (fn != null) {
-      fn(p, count);
-      _kernelCalls++;
-      return;
-    }
+    _nativeClearPixelsAsset(p, count);
+    _kernelCalls++;
+    return;
   }
   dst.typedList.fillRange(0, count, 0);
 }
@@ -805,27 +621,18 @@ bool simdFillSolidSpans(
       spanCount >= 0 &&
       spanCount * 2 <= spans.typedList.length) {
     if (spanCount == 0) return true;
-    final dstLen = dst.typedList.length;
-    if (_useAssetClearFill) {
-      _nativeFillSolidSpansAsset(
-        d,
-        dstLen,
-        dstOriginX,
-        dstOriginY,
-        stride,
-        s,
-        spanCount,
-        srcPremul,
-      );
-      _kernelCalls++;
-      return true;
-    }
-    final fn = _nativeFillSolidSpans;
-    if (fn != null) {
-      fn(d, dstLen, dstOriginX, dstOriginY, stride, s, spanCount, srcPremul);
-      _kernelCalls++;
-      return true;
-    }
+    _nativeFillSolidSpansAsset(
+      d,
+      dst.typedList.length,
+      dstOriginX,
+      dstOriginY,
+      stride,
+      s,
+      spanCount,
+      srcPremul,
+    );
+    _kernelCalls++;
+    return true;
   }
   return false;
 }
@@ -992,20 +799,13 @@ external int _denseRaster(
 class NativeCoverageWorkspace {
   NativeCoverageWorkspace._(this._state);
 
-  static bool _missing = false;
   static NativeCoverageWorkspace? _shared;
   static int _users = 0;
 
   static NativeCoverageWorkspace? tryCreate() {
-    if (!isSimdSupported || _missing) return null;
-    try {
-      final state = _denseNew();
-      if (state != ffi.nullptr) return NativeCoverageWorkspace._(state);
-    } on ArgumentError {
-      // The standalone blend library may predate the coverage kernel.
-      _missing = true;
-    }
-    return null;
+    if (!isSimdSupported) return null;
+    final state = _denseNew();
+    return state != ffi.nullptr ? NativeCoverageWorkspace._(state) : null;
   }
 
   /// One cell plane per isolate. Sessions rasterize one at a time.
@@ -1027,7 +827,6 @@ class NativeCoverageWorkspace {
   late final bounds = _bounds.asTypedList(4);
   int _points = 0, _contours = 0, _peakCells = 0;
   int borrowedDraws = 0, copiedDraws = 0;
-  bool _borrowedUnavailable = false;
   int _borrowedCells = 0, _borrowedWords = 0;
   bool get hasOversizedScratch =>
       _peakCells > 256 * 256 || _points > 8192 || _contours > 512;
@@ -1048,9 +847,8 @@ class NativeCoverageWorkspace {
     int y0,
     int x1,
     int y1,
-    NativeSpansBuffer out, {
-    bool borrowGeometry = true,
-  }) {
+    NativeSpansBuffer out,
+  ) {
     if (nv < 2 ||
         nc <= 0 ||
         nv > vx.length ||
@@ -1071,53 +869,47 @@ class NativeCoverageWorkspace {
       return -2;
     }
     if (cells > _peakCells) _peakCells = cells;
-    if (borrowGeometry &&
-        !_borrowedUnavailable &&
-        nv <= 1024 &&
+    if (nv <= 1024 &&
         nc <= 128 &&
         x1 - x0 <= 384 &&
         y1 - y0 <= 384 &&
         nv * (x1 - x0 + y1 - y0 + 4) + cells <= 196608) {
-      try {
-        final words = ((x1 - x0 + 63) ~/ 64) * (y1 - y0);
-        final reserved = cells <= _borrowedCells && words <= _borrowedWords;
-        if (reserved || _denseReserve(_state, x1 - x0, y1 - y0) != 0) {
-          if (!reserved) _kernelCalls++;
-          if (!reserved) {
-            if (cells > _borrowedCells) _borrowedCells = cells;
-            if (words > _borrowedWords) _borrowedWords = words;
-          }
-          int run() => _denseBorrowed(
-            _state,
-            vx.address,
-            vy.address,
-            s.address,
-            e.address,
-            nv,
-            nc,
-            x0,
-            y0,
-            x1,
-            y1,
-            odd ? 1 : 0,
-            out.ptr!,
-            out.typedList.length ~/ 2,
-            _bounds,
-          );
-          var n = run();
+      final words = ((x1 - x0 + 63) ~/ 64) * (y1 - y0);
+      final reserved = cells <= _borrowedCells && words <= _borrowedWords;
+      if (reserved || _denseReserve(_state, x1 - x0, y1 - y0) != 0) {
+        if (!reserved) {
           _kernelCalls++;
-          while (n == -1) {
-            out.reallocate(out.typedList.length * 2, 0);
-            n = run();
-            _kernelCalls++;
-          }
-          if (n >= 0) {
-            borrowedDraws++;
-            return n;
-          }
+          if (cells > _borrowedCells) _borrowedCells = cells;
+          if (words > _borrowedWords) _borrowedWords = words;
         }
-      } on ArgumentError {
-        _borrowedUnavailable = true;
+        int run() => _denseBorrowed(
+          _state,
+          vx.address,
+          vy.address,
+          s.address,
+          e.address,
+          nv,
+          nc,
+          x0,
+          y0,
+          x1,
+          y1,
+          odd ? 1 : 0,
+          out.ptr!,
+          out.typedList.length ~/ 2,
+          _bounds,
+        );
+        var n = run();
+        _kernelCalls++;
+        while (n == -1) {
+          out.reallocate(out.typedList.length * 2, 0);
+          n = run();
+          _kernelCalls++;
+        }
+        if (n >= 0) {
+          borrowedDraws++;
+          return n;
+        }
       }
     }
     copiedDraws++;
@@ -1194,8 +986,7 @@ class NativeCoverageWorkspace {
     int color,
   ) {
     final target = dst.ptr;
-    if (_borrowedUnavailable ||
-        target == null ||
+    if (target == null ||
         nv < 2 ||
         nc <= 0 ||
         nv > vx.length ||
@@ -1225,54 +1016,49 @@ class NativeCoverageWorkspace {
         (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
       return -2;
     }
-    try {
-      final words = ((x1 - x0 + 63) ~/ 64) * (y1 - y0);
-      final reserved = cells <= _borrowedCells && words <= _borrowedWords;
-      if (!reserved && _denseReserve(_state, x1 - x0, y1 - y0) == 0) {
-        _kernelCalls++;
-        return -2;
-      }
-      if (!reserved) _kernelCalls++;
-      if (!reserved) {
-        if (cells > _borrowedCells) _borrowedCells = cells;
-        if (words > _borrowedWords) _borrowedWords = words;
-      }
-      int run() => _denseSolidBorrowed(
-        _state,
-        vx.address,
-        vy.address,
-        s.address,
-        e.address,
-        nv,
-        nc,
-        x0,
-        y0,
-        x1,
-        y1,
-        odd ? 1 : 0,
-        out.ptr!,
-        out.typedList.length ~/ 2,
-        _bounds,
-        target,
-        dstLen,
-        originX,
-        originY,
-        stride,
-        color,
-      );
-      var n = run();
+    final words = ((x1 - x0 + 63) ~/ 64) * (y1 - y0);
+    final reserved = cells <= _borrowedCells && words <= _borrowedWords;
+    if (!reserved && _denseReserve(_state, x1 - x0, y1 - y0) == 0) {
       _kernelCalls++;
-      while (n == -1) {
-        out.reallocate(out.typedList.length * 2, 0);
-        n = run();
-        _kernelCalls++;
-      }
-      if (n >= 0) borrowedDraws++;
-      return n;
-    } on ArgumentError {
-      _borrowedUnavailable = true;
       return -2;
     }
+    if (!reserved) {
+      _kernelCalls++;
+      if (cells > _borrowedCells) _borrowedCells = cells;
+      if (words > _borrowedWords) _borrowedWords = words;
+    }
+    int run() => _denseSolidBorrowed(
+      _state,
+      vx.address,
+      vy.address,
+      s.address,
+      e.address,
+      nv,
+      nc,
+      x0,
+      y0,
+      x1,
+      y1,
+      odd ? 1 : 0,
+      out.ptr!,
+      out.typedList.length ~/ 2,
+      _bounds,
+      target,
+      dstLen,
+      originX,
+      originY,
+      stride,
+      color,
+    );
+    var n = run();
+    _kernelCalls++;
+    while (n == -1) {
+      out.reallocate(out.typedList.length * 2, 0);
+      n = run();
+      _kernelCalls++;
+    }
+    if (n >= 0) borrowedDraws++;
+    return n;
   }
 
   void trimIfOversized() {

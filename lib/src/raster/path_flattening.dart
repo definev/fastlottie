@@ -287,85 +287,42 @@ void _flattenBezier(
     }
   } else {
     final startIdx = closingCurve ? 0 : count - 1;
-    if (transform != null) {
-      final (ma, mb, mc, md, mtx, mty) = transform;
-      var lx = pts[startIdx * 6], ly = pts[startIdx * 6 + 1];
-      out.addVertex(ma * lx + mc * ly + mtx, mb * lx + md * ly + mty);
-      for (var step = 1; step <= limit; step++) {
-        final int pIdx, cIdx;
-        if (closingCurve) {
-          pIdx = (count - step + 1) % count;
-          cIdx = (count - step) % count;
-        } else {
-          pIdx = count - step;
-          cIdx = count - step - 1;
-        }
-        final p = pIdx * 6;
-        final c = cIdx * 6;
-        final ox = pts[p + 2], oy = pts[p + 3];
-        final ix = pts[c + 4], iy = pts[c + 5];
-        final nx = pts[c], ny = pts[c + 1];
-        if (ox.abs() <= 1e-4 &&
-            oy.abs() <= 1e-4 &&
-            ix.abs() <= 1e-4 &&
-            iy.abs() <= 1e-4) {
-          out.addVertex(ma * nx + mc * ny + mtx, mb * nx + md * ny + mty);
-        } else {
-          final x1 = pts[p] + ox, y1 = pts[p + 1] + oy;
-          final x2 = nx + ix, y2 = ny + iy;
-          out.addCubic(
-            ma * lx + mc * ly + mtx,
-            mb * lx + md * ly + mty,
-            ma * x1 + mc * y1 + mtx,
-            mb * x1 + md * y1 + mty,
-            ma * x2 + mc * y2 + mtx,
-            mb * x2 + md * y2 + mty,
-            ma * nx + mc * ny + mtx,
-            mb * nx + md * ny + mty,
-            flatnessSq,
-          );
-        }
-        lx = nx;
-        ly = ny;
+    var lx = pts[startIdx * 6], ly = pts[startIdx * 6 + 1];
+    out.addVertex(lx, ly);
+    for (var step = 1; step <= limit; step++) {
+      final int pIdx, cIdx;
+      if (closingCurve) {
+        pIdx = (count - step + 1) % count;
+        cIdx = (count - step) % count;
+      } else {
+        pIdx = count - step;
+        cIdx = count - step - 1;
       }
-    } else {
-      var lx = pts[startIdx * 6], ly = pts[startIdx * 6 + 1];
-      out.addVertex(lx, ly);
-      for (var step = 1; step <= limit; step++) {
-        final int pIdx, cIdx;
-        if (closingCurve) {
-          pIdx = (count - step + 1) % count;
-          cIdx = (count - step) % count;
-        } else {
-          pIdx = count - step;
-          cIdx = count - step - 1;
-        }
-        final p = pIdx * 6;
-        final c = cIdx * 6;
-        final ox = pts[p + 2], oy = pts[p + 3];
-        final ix = pts[c + 4], iy = pts[c + 5];
-        final nx = pts[c], ny = pts[c + 1];
-        if (ox.abs() <= 1e-4 &&
-            oy.abs() <= 1e-4 &&
-            ix.abs() <= 1e-4 &&
-            iy.abs() <= 1e-4) {
-          out.addVertex(nx, ny);
-        } else {
-          out.addCubic(
-            lx,
-            ly,
-            pts[p] + ox,
-            pts[p + 1] + oy,
-            nx + ix,
-            ny + iy,
-            nx,
-            ny,
-            flatnessSq,
-          );
-        }
-        lx = nx;
-        ly = ny;
+      final p = pIdx * 6;
+      final c = cIdx * 6;
+      final ox = pts[p + 2], oy = pts[p + 3];
+      final ix = pts[c + 4], iy = pts[c + 5];
+      final nx = pts[c], ny = pts[c + 1];
+      if (ox.abs() <= 1e-4 &&
+          oy.abs() <= 1e-4 &&
+          ix.abs() <= 1e-4 &&
+          iy.abs() <= 1e-4) {
+        out.addVertex(nx, ny);
+      } else {
+        out.addCubic(
+          lx,
+          ly,
+          pts[p] + ox,
+          pts[p + 1] + oy,
+          nx + ix,
+          ny + iy,
+          nx,
+          ny,
+          flatnessSq,
+        );
       }
+      lx = nx;
+      ly = ny;
     }
   }
   out.endContour();

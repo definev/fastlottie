@@ -1,8 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
-
 final class _BoundedBytesSink implements Sink<List<int>> {
   _BoundedBytesSink(this.maximumBytes);
 
@@ -62,15 +60,7 @@ Uint8List gunzipBytes(List<int> bytes, int maximumBytes) {
   }
   final out = sink.takeBytes();
   if ((out.length & 0xFFFFFFFF) != expectedIsize) {
-    // Either a multi-member RFC 1952 gzip stream (ISIZE reflects only the last
-    // member) or a stream truncated before its trailer. Re-decode with
-    // archive's member-by-member CRC32/ISIZE verifier.
-    return const GZipDecoder().decodeBytes(
-      bytes,
-      verify: true,
-      throwOnError: true,
-      maxOutputSize: maximumBytes,
-    );
+    throw const FormatException('Corrupt or multi-member gzip payload');
   }
   return out;
 }

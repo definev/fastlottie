@@ -325,42 +325,6 @@ class BitstreamStore {
     return h;
   }
 
-  /// Monomorphic `U8List` CRC31 for dart2wasm callers passing concrete
-  /// `Uint8List(n)` buffers at offset 0 (skips copying to [_wasmReadScratch]).
-  static int _crc31WasmMono(Uint8List buf, int length) {
-    var crc = 0xFFFFFFFF;
-    final t = _crcSlice8;
-    var p = 0;
-    final end8 = length & ~7;
-    while (p < end8) {
-      final lo =
-          (buf[p] |
-              (buf[p + 1] << 8) |
-              (buf[p + 2] << 16) |
-              (buf[p + 3] << 24)) ^
-          crc;
-      final hi =
-          buf[p + 4] |
-          (buf[p + 5] << 8) |
-          (buf[p + 6] << 16) |
-          (buf[p + 7] << 24);
-      crc =
-          t[1792 + (lo & 0xFF)] ^
-          t[1536 + ((lo >>> 8) & 0xFF)] ^
-          t[1280 + ((lo >>> 16) & 0xFF)] ^
-          t[1024 + ((lo >>> 24) & 0xFF)] ^
-          t[768 + (hi & 0xFF)] ^
-          t[512 + ((hi >>> 8) & 0xFF)] ^
-          t[256 + ((hi >>> 16) & 0xFF)] ^
-          t[(hi >>> 24) & 0xFF];
-      p += 8;
-    }
-    while (p < length) {
-      crc = t[(crc ^ buf[p++]) & 0xFF] ^ (crc >>> 8);
-    }
-    return (crc ^ 0xFFFFFFFF) & 0x7FFFFFFF;
-  }
-
   /// Fused single-pass CRC31 + 64-bit frame fingerprint over `data[0..length)`.
   /// Bit-for-bit identical to calling [crc31] followed by [frameFingerprint],
   /// avoiding duplicate copies/passes on hot cache writes.
@@ -776,7 +740,7 @@ class BitstreamStore {
     if (offset < file.payloadStart ||
         storedLen <= 0 ||
         storedLen > expectedBytes) {
-      _clearCorruptSlot(file, frameIndex);
+      _resetCorruptFile(file);
       return false;
     }
 
@@ -784,11 +748,11 @@ class BitstreamStore {
     try {
       if (offset > file.handle.length - storedLen ||
           !file.handle.readExactAt(offset, buf, storedLen)) {
-        _clearCorruptSlot(file, frameIndex);
+        _resetCorruptFile(file);
         return false;
       }
     } catch (_) {
-      _clearCorruptSlot(file, frameIndex);
+      _resetCorruptFile(file);
       return false;
     }
 
@@ -801,7 +765,7 @@ class BitstreamStore {
       expectedBytes,
       expectedCrc: expectedCrc,
     )) {
-      _clearCorruptSlot(file, frameIndex);
+      _resetCorruptFile(file);
       return false;
     }
 
@@ -936,7 +900,7 @@ class BitstreamStore {
           isRaw,
         );
       } else {
-        check = _crc31WasmMono(monoPayload, payloadLen);
+        check = crc31(monoPayload, 0, payloadLen);
       }
     } else if (computeFingerprints) {
       (check, fpHi, fpLo) = _crcAndFingerprint(srcPayload, payloadLen, isRaw);
@@ -1329,7 +1293,7 @@ class BitstreamStore {
               final lengths = Uint32List(frameCount);
               final metas = Uint32List(frameCount);
               var validCount = 0;
-              var wipedSlots = false;
+              var corruptIndex = false;
               var maxEnd = payloadStart;
               for (var i = 0; i < frameCount; i++) {
                 final s = i * slotSize;
@@ -1347,46 +1311,37 @@ class BitstreamStore {
                   validCount++;
                   maxEnd = math.max(maxEnd, off + l);
                 } else {
-                  // Wipe out-of-bounds truncated slot.
-                  recoveredCorruptions++;
-                  wipedSlots = true;
-                  _slotScratch.fillRange(0, slotSize, 0);
-                  handle.writeAt(headerSize + s, _slotScratch, 0, slotSize);
+                  corruptIndex = true;
+                  break;
                 }
               }
-              if (maxEnd < len) {
-                // Trim dangling incomplete frame tail left by an interrupted write.
-                recoveredCorruptions++;
-                handle.truncate(maxEnd);
+              if (!corruptIndex) {
+                if (maxEnd < len) {
+                  // Trim dangling incomplete frame tail left by an interrupted write.
+                  recoveredCorruptions++;
+                  handle.truncate(maxEnd);
+                }
+                final completed =
+                    (flags & flagCompleted) != 0 && validCount == frameCount;
+                final opened = _OpenFlCacheFile(
+                  entryKey: entryKey,
+                  path: path,
+                  handle: handle,
+                  width: width,
+                  height: height,
+                  frameCount: frameCount,
+                  uncompressedFrameBytes: expectedBytes,
+                  poster: poster,
+                  completed: completed,
+                  writtenCount: validCount,
+                  fileBytes: maxEnd,
+                  offsets: offsets,
+                  lengths: lengths,
+                  metas: metas,
+                );
+                _openFiles[entryKey] = opened;
+                return opened;
               }
-              final completed =
-                  (flags & flagCompleted) != 0 && validCount == frameCount;
-              if (wipedSlots) {
-                final nextFlags =
-                    (flags & ~flagCompleted) | (completed ? flagCompleted : 0);
-                final hbd = ByteData.sublistView(_headerScratch);
-                hbd.setUint32(0, nextFlags, Endian.little);
-                hbd.setUint32(4, validCount, Endian.little);
-                handle.writeAt(20, _headerScratch, 0, 8);
-              }
-              final opened = _OpenFlCacheFile(
-                entryKey: entryKey,
-                path: path,
-                handle: handle,
-                width: width,
-                height: height,
-                frameCount: frameCount,
-                uncompressedFrameBytes: expectedBytes,
-                poster: poster,
-                completed: completed,
-                writtenCount: validCount,
-                fileBytes: maxEnd,
-                offsets: offsets,
-                lengths: lengths,
-                metas: metas,
-              );
-              _openFiles[entryKey] = opened;
-              return opened;
             }
             recoveredCorruptions++;
             if (!createIfMissing) {
@@ -1570,27 +1525,12 @@ class BitstreamStore {
     }
   }
 
-  void _clearCorruptSlot(_OpenFlCacheFile file, int frameIndex) {
+  void _resetCorruptFile(_OpenFlCacheFile file) {
     recoveredCorruptions++;
-    if (file.offsets[frameIndex] != 0) {
-      file.offsets[frameIndex] = 0;
-      file.lengths[frameIndex] = 0;
-      file.metas[frameIndex] = 0;
-      if (file.writtenCount > 0) file.writtenCount--;
-    }
-    file.completed = false;
+    _openFiles.remove(file.entryKey);
     try {
-      _slotScratch.fillRange(0, slotSize, 0);
-      file.handle.writeAt(
-        headerSize + frameIndex * slotSize,
-        _slotScratch,
-        0,
-        slotSize,
-      );
-      final hbd = ByteData.sublistView(_headerScratch);
-      hbd.setUint32(0, file.poster ? flagPoster : 0, Endian.little);
-      hbd.setUint32(4, file.writtenCount, Endian.little);
-      file.handle.writeAt(20, _headerScratch, 0, 8);
+      file.handle.close();
     } catch (_) {}
+    PlatformDiskFs.deleteFile(file.path);
   }
 }

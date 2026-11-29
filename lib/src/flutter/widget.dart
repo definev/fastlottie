@@ -361,10 +361,6 @@ class _FastLottieState extends State<FastLottie>
     return null;
   }
 
-  @override
-  void initState() {
-    super.initState();
-  }
 
   @override
   void didChangeDependencies() {

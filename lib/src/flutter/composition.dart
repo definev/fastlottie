@@ -370,51 +370,6 @@ extension CompositionPlayback on FastLottieComposition {
   void recycleScene(RasterScene scene) => _recycleScene(scene);
 }
 
-/// Experimental trusted cache/build data; not a public interchange format.
-@visibleForTesting
-Uint8List debugEncodeCompiledComposition(
-  FastLottieComposition composition, {
-  int sourceBytes = 0,
-}) => composition._template.snapshot(composition.contentKey, sourceBytes);
-
-/// Restores fresh playback state while retaining immutable samples as views.
-/// The caller gives up ownership of [bytes] and must not mutate it afterward.
-@visibleForTesting
-({FastLottieComposition composition, int sourceBytes})
-debugDecodeCompiledComposition(
-  Uint8List bytes, {
-  bool directPlayback = false,
-  bool deferPlayback = false,
-}) {
-  final data = deferPlayback
-      ? RasterScene.deferSnapshot(bytes)
-      : RasterScene.restoreSnapshot(bytes, warm: directPlayback);
-  final scene = data.scene;
-  return (
-    composition:
-        FastLottieComposition._(
-            scene.width,
-            scene.height,
-            scene.start,
-            scene.end,
-            scene.fps,
-            directPlayback && !deferPlayback
-                ? scene.snapshotTemplate(bytes, data.key, data.sourceBytes)
-                : scene,
-            scene.options,
-            scene.isStatic,
-            null,
-          )
-          .._contentKey = data.key
-          .._preparedScene = deferPlayback
-              ? scene.fork()
-              : directPlayback
-              ? scene
-              : null,
-    sourceBytes: data.sourceBytes,
-  );
-}
-
 /// A detached compiled scene for experimental raster benchmarks.
 @visibleForTesting
 RasterScene debugForkRasterScene(FastLottieComposition composition) =>

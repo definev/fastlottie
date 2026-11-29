@@ -19,26 +19,18 @@ const _isWeb = bool.fromEnvironment('dart.library.js_interop');
 
 int _shardForKey(String entryKey, int shardCount) {
   if (shardCount <= 1) return 0;
-  if (_isWeb) {
-    // Mix the whole key before using a low bit for a two-worker pool. Two
-    // identical dimensions in a square raster key otherwise cancel that bit.
-    var hash = 0;
-    for (var i = 0; i < entryKey.length; i++) {
-      hash += entryKey.codeUnitAt(i);
-      hash = (hash + (hash << 10)) & 0x7fffffff;
-      hash ^= hash >>> 6;
-    }
-    hash = (hash + (hash << 3)) & 0x7fffffff;
-    hash ^= hash >>> 11;
-    hash = (hash + (hash << 15)) & 0x7fffffff;
-    return hash % shardCount;
-  }
-  var h = 0x811c9dc5;
+  // Mix the whole key before selecting a shard so square dimensions do not
+  // cancel low bits in 2-worker pools; shift/add stays exact on JS 53-bit ints.
+  var hash = 0;
   for (var i = 0; i < entryKey.length; i++) {
-    h ^= entryKey.codeUnitAt(i);
-    h = (h * 0x01000193) & 0x7FFFFFFF;
+    hash += entryKey.codeUnitAt(i);
+    hash = (hash + (hash << 10)) & 0x7fffffff;
+    hash ^= hash >>> 6;
   }
-  return h % shardCount;
+  hash = (hash + (hash << 3)) & 0x7fffffff;
+  hash ^= hash >>> 11;
+  hash = (hash + (hash << 15)) & 0x7fffffff;
+  return hash % shardCount;
 }
 
 abstract interface class RasterWorkerListener<T> {
@@ -140,6 +132,7 @@ final class RasterWorkerPool<T> {
   final int maximumDiskBytes;
   final bool deduplicateImageUploads;
   String? _diskDir;
+  String? debugFailContentKey;
 
   final _handles = <WorkerHandle>[];
   final _subs = <StreamSubscription<Object?>>[];
@@ -415,6 +408,18 @@ final class RasterWorkerPool<T> {
   }
 
   void _sendRequest(_PendingRequest<T> request) {
+    if (request.contentKey == debugFailContentKey) {
+      scheduleMicrotask(() {
+        final pending = _takeRequest(request.reqId);
+        if (pending != null) {
+          listener.onStripError(
+            pending.context,
+            StateError('Injected worker failure'),
+          );
+        }
+      });
+      return;
+    }
     final shard = request.shard;
     final scenes = _registeredScenes[shard];
     if (scenes.remove(request.contentKey)) {

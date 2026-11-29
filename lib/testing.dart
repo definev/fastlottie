@@ -5,10 +5,6 @@
 library;
 
 export 'src/flutter/composition.dart'
-    show
-        debugDecodeCompiledComposition,
-        debugEncodeCompiledComposition,
-        debugForkRasterScene,
-        debugTakePreparedRasterScene;
+    show debugForkRasterScene, debugTakePreparedRasterScene;
 export 'src/flutter/software_session.dart'
     show FastLottieSoftwareSession, debugRenderSoftwareFrame;

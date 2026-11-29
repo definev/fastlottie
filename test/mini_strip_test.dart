@@ -11,7 +11,6 @@ import 'package:fastlottie/src/platform/compile_pool_io.dart';
 import 'package:fastlottie/src/platform/isolate_io.dart';
 import 'package:fastlottie/src/platform/simd_io.dart';
 import 'package:fastlottie/src/worker/worker_pool.dart';
-import 'package:fastlottie/testing.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -835,17 +834,7 @@ void main() {
   testWidgets(
     'failed entry stays isolated and is evicted after its last player leaves',
     (tester) async {
-      final original = FastLottieComposition.fromJson(fixture('icon'));
-      final blob = debugEncodeCompiledComposition(original);
-      final bd = ByteData.sublistView(blob);
-      final keySize = bd.getUint32(20, Endian.little);
-      final firstRecord = bd.getUint32(76 + keySize, Endian.little);
-      final corruptBlob = Uint8List.fromList(blob);
-      corruptBlob[firstRecord] ^= 0xff;
-      final corrupt = debugDecodeCompiledComposition(
-        corruptBlob,
-        deferPlayback: true,
-      ).composition;
+      final corrupt = FastLottieComposition.fromJson(fixture('icon'));
 
       // Budget fits one K=4 strip (33,536 B at 32x32) but cannot fit even a
       // K=1 second entry (8,192 B) without demoting the first entry.
@@ -853,7 +842,7 @@ void main() {
         maximumBytes: 35000,
         workerCount: 1,
         allowUiVectorFallback: false,
-      );
+      )..debugFailContentKey = corrupt.contentKey;
       final failed = FastLottiePlayer(
         corrupt,
         rasterCache: cache,

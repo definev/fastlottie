@@ -12,7 +12,6 @@ class RasterWorkspace {
     bool preferNative = true,
     this.retainCoverage = true,
     this.fuseFillTransforms = defaultFuseFillTransforms,
-    this.borrowGeometry = true,
     bool nativeStroke = true,
   }) : preferNative = preferNative && isSimdSupported,
        _nativeStroke = nativeStroke && preferNative && !_isWeb;
@@ -36,7 +35,6 @@ class RasterWorkspace {
   final bool preferNative;
   final bool retainCoverage;
   final bool fuseFillTransforms;
-  final bool borrowGeometry;
   int borrowedCoverageDraws = 0, copiedCoverageDraws = 0;
   int fusedFillDraws = 0;
   int fusedNativeSolidDraws = 0;
@@ -86,7 +84,6 @@ class RasterWorkspace {
         x1,
         y1,
         out.buffer,
-        borrowGeometry: borrowGeometry,
       );
       borrowedCoverageDraws += native.borrowedDraws - borrowed;
       copiedCoverageDraws += native.copiedDraws - copied;
@@ -121,7 +118,7 @@ class RasterWorkspace {
     int color,
   ) {
     final native = _native;
-    if (native == null || (!_isWeb && !borrowGeometry) || color == 0) {
+    if (native == null || color == 0) {
       return false;
     }
     if (path.vertexCount > 4096 || path.contourCount > 256) {
@@ -485,8 +482,7 @@ class RasterWorkspace {
   /// precompositions. Other scenes keep their warm geometry and paint tables.
   /// Ownership lives on bounded cache entries so eviction leaves no side index.
   void releaseScene(RasterScene scene) {
-    final compiler = scene._compilerState;
-    if (compiler == null) return;
+    final compiler = scene._compiler;
     _clearTrimPrefixCache();
     _coverage.removeWhere((_, entry) {
       if (!identical(entry.scene, compiler)) return false;

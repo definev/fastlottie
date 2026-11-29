@@ -112,9 +112,7 @@ void main() {
       jsonBytes,
       const FastLottieOptions(),
     );
-    // Exercise snapshot encode + restore just like Flutter app startup.
-    final snap = compiled.snapshot(compiled.contentKey, jsonBytes.length);
-    final scene = RasterScene.restoreSnapshot(snap, warm: true).scene;
+    final scene = compiled.fork(warm: true);
 
     final span = (scene.end - scene.start).round();
     final frameCount = span > 0 ? (span < frames ? span : frames) : 1;

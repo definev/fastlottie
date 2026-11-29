@@ -201,22 +201,14 @@ void main() {
       );
     },
   );
-  test('multi-member RFC 1952 gzip payloads decode and stay bounded', () {
+  test('multi-member RFC 1952 gzip payloads fail fast on native', () {
     final raw = bytes(fixture('icon'));
     final split = raw.length ~/ 2;
     final multiMember = <int>[
       ...const GZipEncoder().encode(raw.sublist(0, split)),
       ...const GZipEncoder().encode(raw.sublist(split)),
     ];
-    expect(decodeLottieBytes(multiMember), raw);
-    expect(
-      FastLottieComposition.fromBytes(multiMember).size,
-      const ui.Size(256, 256),
-    );
-    expect(
-      () => decodeLottieBytes(multiMember, maximumBytes: raw.length - 1),
-      throwsException,
-    );
+    expect(() => decodeLottieBytes(multiMember), throwsFormatException);
   });
   test('background compilation preserves unsupported-op JSON paths', () async {
     final raw = fixture('icon');

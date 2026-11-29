@@ -244,7 +244,6 @@ abstract final class Lz4Codec {
       ip = 1;
       var forwardVal = srcBd.getUint32(ip, Endian.little);
       var forwardH = _hash4(forwardVal);
-      final isHostLittle = !_isWeb && Endian.host == Endian.little;
       final ctz64 = !_isWeb ? _ctz64 : null;
 
       outer:
@@ -318,23 +317,19 @@ abstract final class Lz4Codec {
           var mCur = matchIdx + _minMatch;
           var iCur = ip + _minMatch;
           if (!_isWeb) {
-            var matchedTail = false;
             while (iCur <= matchLimit8) {
               final diff =
-                  srcBd.getUint64(iCur, Endian.host) ^
-                  srcBd.getUint64(mCur, Endian.host);
+                  srcBd.getUint64(iCur, Endian.little) ^
+                  srcBd.getUint64(mCur, Endian.little);
               if (diff != 0) {
-                if (isHostLittle) {
-                  final lsb = diff & -diff;
-                  iCur += ctz64![(lsb * _debruijn64) >>> 58] >>> 3;
-                  matchedTail = true;
-                }
+                final lsb = diff & -diff;
+                iCur += ctz64![(lsb * _debruijn64) >>> 58] >>> 3;
                 break;
               }
               iCur += 8;
               mCur += 8;
             }
-            if (!matchedTail) {
+            if (iCur > matchLimit8) {
               while (iCur < matchLimit && src[iCur] == src[mCur]) {
                 iCur++;
                 mCur++;

@@ -458,11 +458,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
       return (entry.renderingImage, entry, offsetYForSlot(fallbackSlot));
     }
 
-    if (cache.allowUiVectorFallback) {
-      return (null, null, 0);
-    }
-
-    return (entry.renderingImage, entry, 0);
+    return (null, null, 0);
   }
 
   void _ensurePrefetch(_RasterEntry entry, int nextStart) {

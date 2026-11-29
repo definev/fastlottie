@@ -454,12 +454,9 @@ void main() {
         isFalse,
       );
       final comp = FastLottieComposition.fromJson(fixture('static'));
-      final encoded = debugEncodeCompiledComposition(comp);
-      final decoded = debugDecodeCompiledComposition(encoded).composition;
-      expect(decoded.contentKey, comp.contentKey);
-      expect(debugForkRasterScene(decoded).contentKey, comp.contentKey);
+      expect(debugForkRasterScene(comp).contentKey, comp.contentKey);
       final session = FastLottieSoftwareSession(
-        decoded,
+        comp,
         pixelWidth: 16,
         pixelHeight: 16,
       );
@@ -469,7 +466,7 @@ void main() {
         session.dispose();
       }
       final bgra = debugRenderSoftwareFrame(
-        decoded,
+        comp,
         0,
         pixelWidth: 16,
         pixelHeight: 16,

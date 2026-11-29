@@ -129,22 +129,11 @@ class _Compiler {
   }
 
   @pragma('vm:prefer-inline')
-  int? _asInt(dynamic value) => value is int ? value : _asIntSlow(value);
+  int? _asInt(dynamic value) => value is int ? value : null;
 
   @pragma('vm:prefer-inline')
   int? _asIntOrDefault(dynamic value, int defaultValue) =>
-      value == null ? defaultValue : (value is int ? value : _asIntSlow(value));
-
-  @pragma('vm:never-inline')
-  static int? _asIntSlow(dynamic value) {
-    if (value is double &&
-        value.isFinite &&
-        value == value.truncateToDouble()) {
-      final integer = value.toInt();
-      return integer.toDouble() == value ? integer : null;
-    }
-    return null;
-  }
+      value == null ? defaultValue : (value is int ? value : null);
 
   void check(Map<String, dynamic> m, _JsonPath path, Set<String> allowed) {
     for (final k in m.keys) {
@@ -1257,22 +1246,7 @@ class _Compiler {
               join > 3) {
             fail(p, 'Stroke cap/join');
           }
-          final color = _track(m['c'], p.field('c'), 3, [
-            0,
-            0,
-            0,
-          ], shareFallback: false)..gamma = true;
-          // Lottie also permits RGB components encoded in [0,255].
-          final values = color.constant ?? color.keyframes!.values;
-          for (var base = 0; base < values.length; base += 3) {
-            if (values[base] > 1 ||
-                values[base + 1] > 1 ||
-                values[base + 2] > 1) {
-              for (var channel = 0; channel < 3; channel++) {
-                values[base + channel] /= 255;
-              }
-            }
-          }
+          final color = _track(m['c'], p.field('c'), 3, [0, 0, 0])..gamma = true;
           final opacity = _track(m['o'], p.field('o'), 1, [100]);
           final width = _track(m['w'], p.field('w'), 1, [1]);
           if (!hidden) {
@@ -1309,18 +1283,13 @@ class _Compiler {
             final operands = sources.where((s) {
               return s is! _Group || s.hasPathContent;
             }).toList();
-            // Some exports leave Intersect after a lone outline (or keep a
-            // transform-only group in place of the removed operand). With no
-            // second operand, preserve the remaining outline.
-            final incomplete =
-                operands.length == 1 && (mode == 4 || sources.length > 1);
             sources.clear();
-            if (operands.isNotEmpty) {
-              sources.add(
-                incomplete
-                    ? operands.single
-                    : _Shape(_MergePathSource(operands, mode)),
-              );
+            if (operands.length == 1) {
+              if (mode != 3) {
+                sources.add(operands.single);
+              }
+            } else if (operands.length > 1) {
+              sources.add(_Shape(_MergePathSource(operands, mode)));
             }
           } else {
             if (hidden) sources.clear();
@@ -1491,14 +1460,12 @@ class _Compiler {
     // Size the columns from keyframe headers only. Each sample is decoded once,
     // straight into its final slot after the first sample establishes width.
     final last = raw.last;
-    final lastTime = last is Map<String, dynamic> ? last['t'] : null;
-    final appendEnd =
-        last is Map<String, dynamic> &&
+    if (last is Map<String, dynamic> &&
         last['e'] != null &&
-        last['h'] != 1 &&
-        lastTime is num &&
-        lastTime.toDouble() < end;
-    final count = raw.length + (appendEnd ? 1 : 0);
+        last['h'] != 1) {
+      fail(path.index(raw.length - 1).field('e'), 'Missing terminal keyframe');
+    }
+    final count = raw.length;
     final times = Float64List(count);
     final metadata = Int32List(count * 3);
     var explicitEnds = 0, easedKeys = 0, hasTangents = false;
@@ -1630,14 +1597,6 @@ class _Compiler {
     }
     if (count == 1) {
       return Track.constantValues(firstSample);
-    }
-    if (appendEnd) {
-      final i = count - 1, offset = i * stride;
-      times[i] = end;
-      values.setRange(offset, offset + width, values, previousValue);
-      metadata[i] = Keyframes.linearFlag;
-      metadata[count + i] = offset;
-      metadata[2 * count + i] = easeIndex;
     }
     return Track.animated(
       Keyframes(

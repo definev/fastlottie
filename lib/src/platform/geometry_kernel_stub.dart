@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+const bool isGeometryKernelSupported = false;
 int get nativeBezierCalls => 0;
 int get nativeBezierFallbacks => 0;
 int get nativeGeometryKernelCalls => 0;

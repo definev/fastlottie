@@ -1466,7 +1466,7 @@ void main() {
       expect(_bgraAlpha(extremeShadow.dartPx, 128, 128), 255);
       expect(extremeShadow.nativePx, extremeShadow.dartPx);
 
-      // 6. Snapshot v3 preserves reversed Bezier and rejects legacy version 2.
+      // 6. Reversed Bezier renders consistently and fork preserves contentKey.
       final revDoc = _doc([
         _shapeLayer(1, [
           {
@@ -1494,19 +1494,8 @@ void main() {
           stroke()..['w'] = constant(12),
         ]),
       ]);
-      final revComp = FastLottieComposition.fromJson(revDoc);
-      final snap = debugEncodeCompiledComposition(revComp);
-      expect(snap[4], 3);
-      final legacyV2 = Uint8List.fromList(snap)..[4] = 2;
-      expect(
-        () => debugDecodeCompiledComposition(legacyV2, deferPlayback: true),
-        throwsFormatException,
-      );
-      final restoredRev = debugDecodeCompiledComposition(
-        snap,
-        deferPlayback: true,
-      ).composition;
-      expect(restoredRev.contentKey, revComp.contentKey);
+      final revOut = await _renderAllBackends(revDoc);
+      expect(revOut.nativePx, revOut.dartPx);
 
       // 7. Native C radial gradient_index_f32 must handle NaN identically to Dart (lut[1023], no UB/OOB).
       final dstC = NativePixelBuffer(16);

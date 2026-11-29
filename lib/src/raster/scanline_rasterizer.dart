@@ -261,10 +261,9 @@ class RleSpans {
 /// FreeType-derived integer fixed-point (256 subpixels/pixel) scanline gray rasterizer.
 class FtScanlineRasterizer {
   FtScanlineRasterizer(int initialHeight)
-    : _initialRows = math.max(64, initialHeight),
-      _rowHead = Int32List(math.max(64, initialHeight))
-        ..fillRange(0, math.max(64, initialHeight), -1);
+    : _initialRows = math.max(64, initialHeight);
 
+  static final Int32List _emptyInt32 = Int32List(0);
   static const int _coordLimit = 1 << 20; // +/- 1,048,576 px
   static const double _coordLimitD = 1048576.0;
   static const int _defaultCells = 8192;
@@ -284,11 +283,11 @@ class FtScanlineRasterizer {
   static final Uint64List _zeroUsedChunk = Uint64List(2048);
 
   final int _initialRows;
-  Int32List _rowHead;
-  Int32List _cellX = Int32List(_defaultCells);
-  Int32List _cellCover = Int32List(_defaultCells);
-  Int32List _cellArea = Int32List(_defaultCells);
-  Int32List _cellNext = Int32List(_defaultCells);
+  Int32List _rowHead = _emptyInt32;
+  Int32List _cellX = _emptyInt32;
+  Int32List _cellCover = _emptyInt32;
+  Int32List _cellArea = _emptyInt32;
+  Int32List _cellNext = _emptyInt32;
   int _cellCount = 0;
 
   // Direct-indexed dense cell plane + 64-bit sparse row bitset (same model as
@@ -312,18 +311,23 @@ class FtScanlineRasterizer {
     _cachedDst = null;
     _cachedDst4 = null;
     _cachedDst64 = null;
-    final rowCap = aggressive
-        ? _initialRows
-        : math.max(_initialRows, _softMaxRows);
-    if (_rowHead.length > rowCap) {
-      _rowHead = Int32List(_initialRows)..fillRange(0, _initialRows, -1);
-    }
-    final cellCap = aggressive ? _defaultCells : _softMaxCells;
-    if (_cellX.length > cellCap) {
-      _cellX = Int32List(_defaultCells);
-      _cellCover = Int32List(_defaultCells);
-      _cellArea = Int32List(_defaultCells);
-      _cellNext = Int32List(_defaultCells);
+    if (aggressive) {
+      _rowHead = _emptyInt32;
+      _cellX = _emptyInt32;
+      _cellCover = _emptyInt32;
+      _cellArea = _emptyInt32;
+      _cellNext = _emptyInt32;
+    } else {
+      final rowCap = math.max(_initialRows, _softMaxRows);
+      if (_rowHead.length > rowCap) {
+        _rowHead = Int32List(_initialRows)..fillRange(0, _initialRows, -1);
+      }
+      if (_cellX.length > _softMaxCells) {
+        _cellX = Int32List(_defaultCells);
+        _cellCover = Int32List(_defaultCells);
+        _cellArea = Int32List(_defaultCells);
+        _cellNext = Int32List(_defaultCells);
+      }
     }
     final denseLimit = aggressive ? 0 : _softDenseCells;
     if (_denseCells.length > denseLimit * 2) {
@@ -342,29 +346,31 @@ class FtScanlineRasterizer {
   bool _valid = false;
 
   void begin(int clipX0, int clipY0, int clipX1, int clipY1) {
-    if (clipY1 > _rowHead.length) {
-      final len = math.max(clipY1, _rowHead.length * 2);
+    if (_rowHead.isEmpty || clipY1 > _rowHead.length) {
+      final len = math.max(
+        clipY1,
+        _rowHead.isEmpty ? _initialRows : _rowHead.length * 2,
+      );
       _rowHead = Int32List(len)..fillRange(0, len, -1);
     } else if (_dirtyMaxY >= _dirtyMinY) {
       final clearStart = math.max(0, _dirtyMinY);
       final clearEnd = math.min(_rowHead.length, _dirtyMaxY + 1);
       if (clearEnd > clearStart) _rowHead.fillRange(clearStart, clearEnd, -1);
     }
+    if (_cellX.isEmpty) {
+      _cellX = Int32List(_defaultCells);
+      _cellCover = Int32List(_defaultCells);
+      _cellArea = Int32List(_defaultCells);
+      _cellNext = Int32List(_defaultCells);
+    }
     _minEx = clipX0;
     _minEy = clipY0;
     _maxEx = clipX1;
     _maxEy = clipY1;
-    if (_isJs) {
-      _minBoundX = clipX0 * 256;
-      _minBoundY = clipY0 * 256;
-      _maxBoundX = clipX1 * 256;
-      _maxBoundY = clipY1 * 256;
-    } else {
-      _minBoundX = clipX0 << 8;
-      _minBoundY = clipY0 << 8;
-      _maxBoundX = clipX1 << 8;
-      _maxBoundY = clipY1 << 8;
-    }
+    _minBoundX = _shl8(clipX0);
+    _minBoundY = _shl8(clipY0);
+    _maxBoundX = _shl8(clipX1);
+    _maxBoundY = _shl8(clipY1);
     _dirtyMinY = clipY1;
     _dirtyMaxY = clipY0 - 1;
     _cellCount = 0;
@@ -1193,123 +1199,11 @@ class FtScanlineRasterizer {
     }
 
     if (fullSa == 255) {
-      if (!_isWeb) {
-        final dst4 = _cachedDst4;
-        final dst64 = _cachedDst64;
-        final v4 = Int32x4(srcPremul, srcPremul, srcPremul, srcPremul);
-        for (var cy = startY; cy <= endY; cy++) {
-          final j = cy - y0;
-          final rowWordOff = j * words;
-          final rowCellOff = (j * w) << 1;
-          final rowBase = (cy - dstOriginY) * dstStride - dstOriginX;
-          var cover = 0;
-          var col = x0;
-          for (var wi = 0; wi < words; wi++) {
-            var word = used[rowWordOff + wi];
-            if (word == 0) continue;
-            used[rowWordOff + wi] = 0;
-            final xBase = x0 + (wi << 6);
-            final cellBase = rowCellOff + (wi << 7);
-            while (word != 0) {
-              final lsb = word & -word;
-              final bitIdx = ctz[(lsb * _debruijn64) >>> 58];
-              word ^= lsb;
-              final cx = xBase + bitIdx;
-              if (cx > col && cover != 0) {
-                final cov = _calcCoverage(cover << 9, evenOdd);
-                if (cov == 256) {
-                  final start = rowBase + col;
-                  final end = rowBase + cx;
-                  if (dst4 != null && end - start >= 8) {
-                    _fillOpaqueSimd4(dst, dst4, start, end, srcPremul, v4);
-                  } else {
-                    var p = start;
-                    final end4 = end - 3;
-                    while (p < end4) {
-                      dst[p] = srcPremul;
-                      dst[p + 1] = srcPremul;
-                      dst[p + 2] = srcPremul;
-                      dst[p + 3] = srcPremul;
-                      p += 4;
-                    }
-                    while (p < end) {
-                      dst[p++] = srcPremul;
-                    }
-                  }
-                } else if (cov > 0) {
-                  final effSrc = _scalePremul(srcPremul, cov);
-                  if (effSrc != 0) {
-                    _blendDenseTranslucentRun(
-                      dst,
-                      dst64,
-                      rowBase + col,
-                      rowBase + cx,
-                      effSrc,
-                      255 - (effSrc >>> 24),
-                    );
-                  }
-                }
-              }
-              final cIdx = cellBase + (bitIdx << 1);
-              cover += cells[cIdx];
-              final cov = _calcCoverage(
-                (cover << 9) - cells[cIdx + 1],
-                evenOdd,
-              );
-              if (cov == 256) {
-                dst[rowBase + cx] = srcPremul;
-              } else if (cov > 0) {
-                final effSrc = _scalePremul(srcPremul, cov);
-                if (effSrc != 0) {
-                  final idx = rowBase + cx;
-                  final d = dst[idx];
-                  dst[idx] = d == 0
-                      ? effSrc
-                      : _srcOverWithIa(effSrc, d, 255 - (effSrc >>> 24));
-                }
-              }
-              col = cx + 1;
-            }
-          }
-          if (cover != 0 && col < x1) {
-            final cov = _calcCoverage(cover << 9, evenOdd);
-            if (cov == 256) {
-              final start = rowBase + col;
-              final end = rowBase + x1;
-              if (dst4 != null && end - start >= 8) {
-                _fillOpaqueSimd4(dst, dst4, start, end, srcPremul, v4);
-              } else {
-                var p = start;
-                final end4 = end - 3;
-                while (p < end4) {
-                  dst[p] = srcPremul;
-                  dst[p + 1] = srcPremul;
-                  dst[p + 2] = srcPremul;
-                  dst[p + 3] = srcPremul;
-                  p += 4;
-                }
-                while (p < end) {
-                  dst[p++] = srcPremul;
-                }
-              }
-            } else if (cov > 0) {
-              final effSrc = _scalePremul(srcPremul, cov);
-              if (effSrc != 0) {
-                _blendDenseTranslucentRun(
-                  dst,
-                  dst64,
-                  rowBase + col,
-                  rowBase + x1,
-                  effSrc,
-                  255 - (effSrc >>> 24),
-                );
-              }
-            }
-          }
-        }
-        _denseNeedsClear = false;
-        return;
-      }
+      final dst4 = _isWeb ? null : _cachedDst4;
+      final dst64 = _isWeb ? null : _cachedDst64;
+      final v4 = dst4 != null
+          ? Int32x4(srcPremul, srcPremul, srcPremul, srcPremul)
+          : null;
       for (var cy = startY; cy <= endY; cy++) {
         final j = cy - y0;
         final rowWordOff = j * words;
@@ -1331,25 +1225,30 @@ class FtScanlineRasterizer {
             if (cx > col && cover != 0) {
               final cov = _calcCoverage(cover << 9, evenOdd);
               if (cov == 256) {
-                var p = rowBase + col;
+                final start = rowBase + col;
                 final end = rowBase + cx;
-                final end4 = end - 3;
-                while (p < end4) {
-                  dst[p] = srcPremul;
-                  dst[p + 1] = srcPremul;
-                  dst[p + 2] = srcPremul;
-                  dst[p + 3] = srcPremul;
-                  p += 4;
-                }
-                while (p < end) {
-                  dst[p++] = srcPremul;
+                if (dst4 != null && end - start >= 8) {
+                  _fillOpaqueSimd4(dst, dst4, start, end, srcPremul, v4!);
+                } else {
+                  var p = start;
+                  final end4 = end - 3;
+                  while (p < end4) {
+                    dst[p] = srcPremul;
+                    dst[p + 1] = srcPremul;
+                    dst[p + 2] = srcPremul;
+                    dst[p + 3] = srcPremul;
+                    p += 4;
+                  }
+                  while (p < end) {
+                    dst[p++] = srcPremul;
+                  }
                 }
               } else if (cov > 0) {
                 final effSrc = _scalePremul(srcPremul, cov);
                 if (effSrc != 0) {
                   _blendDenseTranslucentRun(
                     dst,
-                    null,
+                    dst64,
                     rowBase + col,
                     rowBase + cx,
                     effSrc,
@@ -1379,25 +1278,30 @@ class FtScanlineRasterizer {
         if (cover != 0 && col < x1) {
           final cov = _calcCoverage(cover << 9, evenOdd);
           if (cov == 256) {
-            var p = rowBase + col;
+            final start = rowBase + col;
             final end = rowBase + x1;
-            final end4 = end - 3;
-            while (p < end4) {
-              dst[p] = srcPremul;
-              dst[p + 1] = srcPremul;
-              dst[p + 2] = srcPremul;
-              dst[p + 3] = srcPremul;
-              p += 4;
-            }
-            while (p < end) {
-              dst[p++] = srcPremul;
+            if (dst4 != null && end - start >= 8) {
+              _fillOpaqueSimd4(dst, dst4, start, end, srcPremul, v4!);
+            } else {
+              var p = start;
+              final end4 = end - 3;
+              while (p < end4) {
+                dst[p] = srcPremul;
+                dst[p + 1] = srcPremul;
+                dst[p + 2] = srcPremul;
+                dst[p + 3] = srcPremul;
+                p += 4;
+              }
+              while (p < end) {
+                dst[p++] = srcPremul;
+              }
             }
           } else if (cov > 0) {
             final effSrc = _scalePremul(srcPremul, cov);
             if (effSrc != 0) {
               _blendDenseTranslucentRun(
                 dst,
-                null,
+                dst64,
                 rowBase + col,
                 rowBase + x1,
                 effSrc,
@@ -1702,21 +1606,29 @@ class FtScanlineRasterizer {
     _area += (fx1 + fx2) * delta;
   }
 
+  @pragma('vm:prefer-inline')
+  static int _asr(int v, int shift) =>
+      _isJs ? (v >> shift).toSigned(32) : (v >> shift);
+
+  @pragma('vm:prefer-inline')
+  static int _shl8(int v) => _isJs ? v * 256 : v << 8;
+
+  @pragma('vm:prefer-inline')
+  static int _shl9(int v) => _isJs ? v * 512 : v << 9;
+
   void _renderScanline(int ey, int x1, int y1, int x2, int y2) {
-    if (_isJs) {
-      _renderScanlineWeb(ey, x1, y1, x2, y2);
-      return;
-    }
     final delta = y2 - y1;
     if (delta == 0 || ey < _minEy || ey >= _maxEy) return;
-    var ex1 = x1 >> 8;
-    var ex2 = x2 >> 8;
+    var ex1 = _asr(x1, 8);
+    var ex2 = _asr(x2, 8);
+    final ex1Base = _shl8(ex1);
+    final ex2Base = _shl8(ex2);
     if (ex1 == ex2) {
-      _recordSegment(ey, ex1, x1 - (ex1 << 8), x2 - (ex1 << 8), delta);
+      _recordSegment(ey, ex1, x1 - ex1Base, x2 - ex1Base, delta);
       return;
     }
     final dx = x2 - x1;
-    var curFx = x1 - (ex1 << 8);
+    var curFx = x1 - ex1Base;
     var curFy = y1;
     if (x2 > x1) {
       // Stepping right. Fast-skip completely left-of-viewport subsegments.
@@ -1732,7 +1644,7 @@ class FtScanlineRasterizer {
         curFx = 0;
       }
       while (ex1 < ex2 && ex1 < _maxEx) {
-        final nextX = (ex1 + 1) << 8;
+        final nextX = _shl8(ex1 + 1);
         final nextFy = y1 + ((nextX - x1) * delta) ~/ dx;
         _recordSegment(ey, ex1, curFx, 256, nextFy - curFy);
         curFy = nextFy;
@@ -1740,7 +1652,7 @@ class FtScanlineRasterizer {
         ex1++;
       }
       if (ex1 < _maxEx) {
-        _recordSegment(ey, ex1, curFx, x2 - (ex2 << 8), y2 - curFy);
+        _recordSegment(ey, ex1, curFx, x2 - ex2Base, y2 - curFy);
       }
     } else {
       // Stepping left.
@@ -1753,68 +1665,7 @@ class FtScanlineRasterizer {
         curFx = 256;
       }
       while (ex1 > ex2 && ex1 >= _minEx) {
-        final nextX = ex1 << 8;
-        final nextFy = y1 + ((nextX - x1) * delta) ~/ dx;
-        _recordSegment(ey, ex1, curFx, 0, nextFy - curFy);
-        curFy = nextFy;
-        curFx = 256;
-        ex1--;
-      }
-      if (ex1 < _minEx) {
-        _recordSegment(ey, _minEx, 0, 0, y2 - curFy);
-      } else {
-        _recordSegment(ey, ex1, curFx, x2 - (ex2 << 8), y2 - curFy);
-      }
-    }
-  }
-
-  void _renderScanlineWeb(int ey, int x1, int y1, int x2, int y2) {
-    final delta = y2 - y1;
-    if (delta == 0 || ey < _minEy || ey >= _maxEy) return;
-    var ex1 = (x1 >> 8).toSigned(32);
-    var ex2 = (x2 >> 8).toSigned(32);
-    final ex1Base = ex1 * 256;
-    final ex2Base = ex2 * 256;
-    if (ex1 == ex2) {
-      _recordSegment(ey, ex1, x1 - ex1Base, x2 - ex1Base, delta);
-      return;
-    }
-    final dx = x2 - x1;
-    var curFx = x1 - ex1Base;
-    var curFy = y1;
-    if (x2 > x1) {
-      if (ex1 < _minEx) {
-        if (ex2 < _minEx) {
-          _recordSegment(ey, _minEx, 0, 0, delta);
-          return;
-        }
-        final crossFy = y1 + ((_minBoundX - x1) * delta) ~/ dx;
-        _recordSegment(ey, _minEx, 0, 0, crossFy - curFy);
-        curFy = crossFy;
-        ex1 = _minEx;
-        curFx = 0;
-      }
-      while (ex1 < ex2 && ex1 < _maxEx) {
-        final nextX = (ex1 + 1) * 256;
-        final nextFy = y1 + ((nextX - x1) * delta) ~/ dx;
-        _recordSegment(ey, ex1, curFx, 256, nextFy - curFy);
-        curFy = nextFy;
-        curFx = 0;
-        ex1++;
-      }
-      if (ex1 < _maxEx) {
-        _recordSegment(ey, ex1, curFx, x2 - ex2Base, y2 - curFy);
-      }
-    } else {
-      if (ex1 >= _maxEx) {
-        if (ex2 >= _maxEx) return;
-        final crossFy = y1 + ((_maxBoundX - x1) * delta) ~/ dx;
-        curFy = crossFy;
-        ex1 = _maxEx - 1;
-        curFx = 256;
-      }
-      while (ex1 > ex2 && ex1 >= _minEx) {
-        final nextX = ex1 * 256;
+        final nextX = _shl8(ex1);
         final nextFy = y1 + ((nextX - x1) * delta) ~/ dx;
         _recordSegment(ey, ex1, curFx, 0, nextFy - curFy);
         curFy = nextFy;
@@ -1830,10 +1681,6 @@ class FtScanlineRasterizer {
   }
 
   void _renderLine(int toX, int toY) {
-    if (_isJs) {
-      _renderLineWeb(toX, toY);
-      return;
-    }
     final x1 = _curX;
     final y1 = _curY;
     _curX = toX;
@@ -1843,13 +1690,14 @@ class FtScanlineRasterizer {
     final dy = toY - y1;
     if (dy == 0) return;
 
-    var ey1 = y1 >> 8;
-    var ey2 = toY >> 8;
+    var ey1 = _asr(y1, 8);
+    var ey2 = _asr(toY, 8);
     if (ey1 < _minEy && ey2 < _minEy) return;
     if (ey1 >= _maxEy && ey2 >= _maxEy) return;
 
     if (ey1 == ey2) {
-      _renderScanline(ey1, x1, y1 - (ey1 << 8), toX, toY - (ey1 << 8));
+      final base = _shl8(ey1);
+      _renderScanline(ey1, x1, y1 - base, toX, toY - base);
       return;
     }
 
@@ -1864,15 +1712,15 @@ class FtScanlineRasterizer {
         ey1 = _minEy;
       }
       while (ey1 < ey2 && ey1 < _maxEy) {
-        final nextY = (ey1 + 1) << 8;
+        final nextY = _shl8(ey1 + 1);
         final nextX = x1 + ((nextY - y1) * dx) ~/ dy;
-        _renderScanline(ey1, curX, curY - (ey1 << 8), nextX, 256);
+        _renderScanline(ey1, curX, curY - _shl8(ey1), nextX, 256);
         curX = nextX;
         curY = nextY;
         ey1++;
       }
       if (ey1 < _maxEy) {
-        _renderScanline(ey1, curX, curY - (ey1 << 8), toX, toY - (ey1 << 8));
+        _renderScanline(ey1, curX, curY - _shl8(ey1), toX, toY - _shl8(ey1));
       }
     } else {
       // Upward edge.
@@ -1886,11 +1734,12 @@ class FtScanlineRasterizer {
       }
       if (ey1 == ey2) {
         if (ey1 >= _minEy) {
-          _renderScanline(ey1, curX, curY - (ey1 << 8), toX, toY - (ey1 << 8));
+          final base = _shl8(ey1);
+          _renderScanline(ey1, curX, curY - base, toX, toY - base);
         }
         return;
       }
-      final firstRowY = ey1 << 8;
+      final firstRowY = _shl8(ey1);
       final firstNextX = x1 + ((firstRowY - y1) * dx) ~/ dy;
       if (ey1 >= _minEy) {
         _renderScanline(ey1, curX, curY - firstRowY, firstNextX, 0);
@@ -1898,103 +1747,20 @@ class FtScanlineRasterizer {
       curX = firstNextX;
       ey1--;
       while (ey1 > ey2 && ey1 >= _minEy) {
-        final rowBottomY = ey1 << 8;
+        final rowBottomY = _shl8(ey1);
         final nextX = x1 + ((rowBottomY - y1) * dx) ~/ dy;
         _renderScanline(ey1, curX, 256, nextX, 0);
         curX = nextX;
         ey1--;
       }
       if (ey1 >= _minEy) {
-        _renderScanline(ey1, curX, 256, toX, toY - (ey1 << 8));
-      }
-    }
-  }
-
-  void _renderLineWeb(int toX, int toY) {
-    final x1 = _curX;
-    final y1 = _curY;
-    _curX = toX;
-    _curY = toY;
-    final dy = toY - y1;
-    if (dy == 0) return;
-
-    var ey1 = (y1 >> 8).toSigned(32);
-    var ey2 = (toY >> 8).toSigned(32);
-    if (ey1 < _minEy && ey2 < _minEy) return;
-    if (ey1 >= _maxEy && ey2 >= _maxEy) return;
-
-    if (ey1 == ey2) {
-      final base = ey1 * 256;
-      _renderScanlineWeb(ey1, x1, y1 - base, toX, toY - base);
-      return;
-    }
-
-    final dx = toX - x1;
-    var curX = x1;
-    var curY = y1;
-    if (dy > 0) {
-      if (ey1 < _minEy) {
-        curX = x1 + ((_minBoundY - y1) * dx) ~/ dy;
-        curY = _minBoundY;
-        ey1 = _minEy;
-      }
-      while (ey1 < ey2 && ey1 < _maxEy) {
-        final nextY = (ey1 + 1) * 256;
-        final nextX = x1 + ((nextY - y1) * dx) ~/ dy;
-        _renderScanlineWeb(ey1, curX, curY - ey1 * 256, nextX, 256);
-        curX = nextX;
-        curY = nextY;
-        ey1++;
-      }
-      if (ey1 < _maxEy) {
-        _renderScanlineWeb(ey1, curX, curY - ey1 * 256, toX, toY - ey1 * 256);
-      }
-    } else {
-      if (ey1 >= _maxEy) {
-        curX = x1 + ((_maxBoundY - y1) * dx) ~/ dy;
-        curY = _maxBoundY;
-        ey1 = _maxEy - 1;
-      }
-      if (ey1 == ey2) {
-        if (ey1 >= _minEy) {
-          final base = ey1 * 256;
-          _renderScanlineWeb(ey1, curX, curY - base, toX, toY - base);
-        }
-        return;
-      }
-      final firstRowY = ey1 * 256;
-      final firstNextX = x1 + ((firstRowY - y1) * dx) ~/ dy;
-      if (ey1 >= _minEy) {
-        _renderScanlineWeb(ey1, curX, curY - firstRowY, firstNextX, 0);
-      }
-      curX = firstNextX;
-      ey1--;
-      while (ey1 > ey2 && ey1 >= _minEy) {
-        final rowBottomY = ey1 * 256;
-        final nextX = x1 + ((rowBottomY - y1) * dx) ~/ dy;
-        _renderScanlineWeb(ey1, curX, 256, nextX, 0);
-        curX = nextX;
-        ey1--;
-      }
-      if (ey1 >= _minEy) {
-        _renderScanlineWeb(ey1, curX, 256, toX, toY - ey1 * 256);
+        _renderScanline(ey1, curX, 256, toX, toY - _shl8(ey1));
       }
     }
   }
 
   static int _calcCoverage(int area, bool evenOdd) {
-    var cov = area >> 9;
-    if (cov < 0) cov = -cov;
-    if (!evenOdd) {
-      return cov >= 256 ? 256 : cov;
-    }
-    cov &= 511;
-    if (cov > 256) cov = 512 - cov;
-    return cov;
-  }
-
-  static int _calcCoverageWeb(int area, bool evenOdd) {
-    var cov = (area >> 9).toSigned(32);
+    var cov = _asr(area, 9);
     if (cov < 0) cov = -cov;
     if (!evenOdd) {
       return cov >= 256 ? 256 : cov;
@@ -2005,10 +1771,6 @@ class FtScanlineRasterizer {
   }
 
   void sweep(bool evenOdd, RleSpans out) {
-    if (_isJs) {
-      _sweepWeb(evenOdd, out);
-      return;
-    }
     _flushCell();
     if (_dirtyMaxY < _dirtyMinY) return;
     final startY = math.max(_minEy, _dirtyMinY);
@@ -2022,49 +1784,17 @@ class FtScanlineRasterizer {
       while (cell != -1) {
         final cx = _cellX[cell];
         if (cx > x && cover != 0) {
-          final cov = _calcCoverage(cover << 9, evenOdd);
+          final cov = _calcCoverage(_shl9(cover), evenOdd);
           if (cov > 0) out.addSpan(y, x, cx - x, cov);
         }
         cover += _cellCover[cell];
-        final cov = _calcCoverage((cover << 9) - _cellArea[cell], evenOdd);
+        final cov = _calcCoverage(_shl9(cover) - _cellArea[cell], evenOdd);
         if (cov > 0) out.addSpan(y, cx, 1, cov);
         x = cx + 1;
         cell = _cellNext[cell];
       }
       if (cover != 0 && x < _maxEx) {
-        final cov = _calcCoverage(cover << 9, evenOdd);
-        if (cov > 0) out.addSpan(y, x, _maxEx - x, cov);
-      }
-    }
-    _dirtyMaxY = _minEy - 1;
-    _dirtyMinY = _maxEy;
-  }
-
-  void _sweepWeb(bool evenOdd, RleSpans out) {
-    _flushCell();
-    if (_dirtyMaxY < _dirtyMinY) return;
-    final startY = math.max(_minEy, _dirtyMinY);
-    final endY = math.min(_maxEy - 1, _dirtyMaxY);
-    for (var y = startY; y <= endY; y++) {
-      var cell = _rowHead[y];
-      _rowHead[y] = -1;
-      if (cell == -1) continue;
-      var cover = 0;
-      var x = _minEx;
-      while (cell != -1) {
-        final cx = _cellX[cell];
-        if (cx > x && cover != 0) {
-          final cov = _calcCoverageWeb(cover * 512, evenOdd);
-          if (cov > 0) out.addSpan(y, x, cx - x, cov);
-        }
-        cover += _cellCover[cell];
-        final cov = _calcCoverageWeb((cover * 512) - _cellArea[cell], evenOdd);
-        if (cov > 0) out.addSpan(y, cx, 1, cov);
-        x = cx + 1;
-        cell = _cellNext[cell];
-      }
-      if (cover != 0 && x < _maxEx) {
-        final cov = _calcCoverageWeb(cover * 512, evenOdd);
+        final cov = _calcCoverage(_shl9(cover), evenOdd);
         if (cov > 0) out.addSpan(y, x, _maxEx - x, cov);
       }
     }

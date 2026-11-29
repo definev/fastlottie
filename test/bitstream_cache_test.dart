@@ -121,7 +121,7 @@ void main() {
     expect(dir.listSync(), isEmpty);
   });
 
-  test('an out-of-range disk offset preserves the other cache slots', () {
+  test('an out-of-range disk offset resets the corrupt cache file cleanly', () {
     final dir = Directory.systemTemp.createTempSync('fastlottie_offset_');
     addTearDown(() => dir.deleteSync(recursive: true));
     final pixels = Uint8List(16 * 16 * 4);
@@ -162,19 +162,10 @@ void main() {
       frameIndex: index,
       dstBgra: Uint8List(pixels.length),
     );
-    expect(readFrame(1), isTrue);
-    final repairedHeader = ByteData.sublistView(file.readAsBytesSync());
-    expect(
-      repairedHeader.getUint64(BitstreamStore.headerSize, Endian.little),
-      0,
-    );
-    expect(
-      repairedHeader.getUint32(20, Endian.little) &
-          BitstreamStore.flagCompleted,
-      0,
-    );
-    expect(repairedHeader.getUint32(24, Endian.little), 1);
+    expect(readFrame(1), isFalse);
     expect(readFrame(0), isFalse);
+    expect(reader.recoveredCorruptions, 1);
+    expect(file.existsSync(), isFalse);
   });
 
   test('BitstreamStore shares .flcache across poster and animation modes', () {

@@ -140,7 +140,6 @@ void main() {
             composition,
             pixelWidth: size,
             pixelHeight: size,
-            borrowGeometry: true,
           );
           final control = FastLottieSoftwareSession(
             composition,

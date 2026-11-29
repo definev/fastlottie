@@ -1,6 +1,10 @@
 import 'dart:ffi';
 import 'dart:typed_data';
 
+import 'simd_io.dart' show isSimdSupported;
+
+const bool isGeometryKernelSupported = true;
+
 @Native<
   Int32 Function(
     Pointer<Float>,
@@ -42,7 +46,6 @@ external int _flatten(
   double ty,
 );
 
-bool _unavailable = false;
 int nativeBezierCalls = 0, nativeBezierFallbacks = 0;
 int _geometryFfiCalls = 0;
 int get nativeGeometryKernelCalls => _geometryFfiCalls;
@@ -59,7 +62,7 @@ int flattenBezierNative(
   double flatnessSq,
   (double, double, double, double, double, double)? transform,
 ) {
-  if (_unavailable ||
+  if (!isSimdSupported ||
       count <= 0 ||
       count > 128 ||
       count > pts.length ~/ 6 ||
@@ -75,36 +78,30 @@ int flattenBezierNative(
   final available = x.length < y.length ? x.length : y.length;
   final capacity = available - start > 8192 ? start + 8192 : available;
   final (a, b, c, d, tx, ty) = transform ?? (1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-  try {
-    _geometryFfiCalls++;
-    final result = _flatten(
-      pts.address,
-      count,
-      closingCurve ? 1 : 0,
-      x.address,
-      y.address,
-      start,
-      capacity,
-      flatnessSq,
-      transform == null ? 0 : 1,
-      a,
-      b,
-      c,
-      d,
-      tx,
-      ty,
-    );
-    if (result >= 0) {
-      nativeBezierCalls++;
-    } else if (result == -2) {
-      nativeBezierFallbacks++;
-    }
-    return result;
-  } on ArgumentError {
-    _unavailable = true;
+  _geometryFfiCalls++;
+  final result = _flatten(
+    pts.address,
+    count,
+    closingCurve ? 1 : 0,
+    x.address,
+    y.address,
+    start,
+    capacity,
+    flatnessSq,
+    transform == null ? 0 : 1,
+    a,
+    b,
+    c,
+    d,
+    tx,
+    ty,
+  );
+  if (result >= 0) {
+    nativeBezierCalls++;
+  } else if (result == -2) {
     nativeBezierFallbacks++;
-    return -2;
   }
+  return result;
 }
 
 @Native<
@@ -158,7 +155,6 @@ external int _stroke(
 
 const nativeStrokePointLimit = 1024, nativeStrokeContourLimit = 128;
 const nativeStrokeOutputLimit = 8192;
-bool _strokeUnavailable = false;
 int nativeStrokeCalls = 0;
 
 /// Returns packed contour and vertex counts, -1 for growth, or -2 for Dart.
@@ -183,7 +179,7 @@ int expandStrokeNative(
   Int32List outputStarts,
   Int32List outputEnds,
 ) {
-  if (_strokeUnavailable ||
+  if (!isSimdSupported ||
       vertices <= 0 ||
       vertices > nativeStrokePointLimit ||
       vertices > sourceX.length ||
@@ -202,33 +198,28 @@ int expandStrokeNative(
   final outputContours = outputStarts.length
       .clamp(0, outputEnds.length)
       .clamp(0, nativeStrokeContourLimit * 2);
-  try {
-    _geometryFfiCalls++;
-    final result = _stroke(
-      sourceX.address,
-      sourceY.address,
-      vertices,
-      starts.address,
-      ends.address,
-      closed.address,
-      contours,
-      halfWidth,
-      cap,
-      join,
-      miter,
-      flatness,
-      scratch.address,
-      outputX.address,
-      outputY.address,
-      outputVertices,
-      outputStarts.address,
-      outputEnds.address,
-      outputContours,
-    );
-    if (result >= 0) nativeStrokeCalls++;
-    return result;
-  } on ArgumentError {
-    _strokeUnavailable = true;
-    return -2;
-  }
+  _geometryFfiCalls++;
+  final result = _stroke(
+    sourceX.address,
+    sourceY.address,
+    vertices,
+    starts.address,
+    ends.address,
+    closed.address,
+    contours,
+    halfWidth,
+    cap,
+    join,
+    miter,
+    flatness,
+    scratch.address,
+    outputX.address,
+    outputY.address,
+    outputVertices,
+    outputStarts.address,
+    outputEnds.address,
+    outputContours,
+  );
+  if (result >= 0) nativeStrokeCalls++;
+  return result;
 }

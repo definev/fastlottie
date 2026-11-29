@@ -24,34 +24,24 @@ class FastLottieSoftwareSession {
     bool preferNative = true,
     bool retainCoverage = true,
     bool fuseFillTransforms = defaultFuseFillTransforms,
-    bool borrowGeometry = true,
     bool nativeStroke = true,
     bool usePreparedScene = false,
-  }) : assert(() {
-         RangeError.checkValueInInterval(pixelWidth, 0, 65535, 'pixelWidth');
-         RangeError.checkValueInInterval(pixelHeight, 0, 65535, 'pixelHeight');
-         return true;
-       }()),
-       _ws = RasterWorkspace(
+  }) : _ws = RasterWorkspace(
          initialHeight: _checkSessionDimension(pixelHeight, 'pixelHeight'),
          preferNative: preferNative,
          retainCoverage: retainCoverage,
          fuseFillTransforms: fuseFillTransforms,
-         borrowGeometry: borrowGeometry,
          nativeStroke: nativeStroke,
        ),
        _scene = usePreparedScene
            ? composition.takeScene()
            : composition.sceneTemplate.fork(),
        _pixelBuffer = NativePixelBuffer(
-         _checkSessionDimension(pixelWidth, 'pixelWidth') *
-             _checkSessionDimension(pixelHeight, 'pixelHeight'),
+         _checkSessionDimension(pixelWidth, 'pixelWidth') * pixelHeight,
        );
 
   static int _checkSessionDimension(int value, String name) {
-    if (value < 0 || value > 65535) {
-      throw ArgumentError.value(value, name, 'Must be between 0 and 65535');
-    }
+    RangeError.checkValueInInterval(value, 0, 65535, name);
     return value;
   }
 
