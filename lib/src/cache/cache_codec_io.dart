@@ -1,6 +1,8 @@
 import 'dart:ffi';
 import 'dart:typed_data';
 
+import '../platform/simd_io.dart' show isSimdSupported;
+
 // Use a value outside the CRC31 range so zero still verifies a checksum.
 const _skipCacheCrc = 0x80000000;
 
@@ -49,7 +51,7 @@ bool? decodeCacheFrameNative(
   int? crc,
   Uint32List table,
 ) {
-  if (_unavailable ||
+  if (!isSimdSupported ||
       outputLength > nativeCacheMaxBytes ||
       length > nativeCacheMaxBytes) {
     return null;
@@ -62,25 +64,18 @@ bool? decodeCacheFrameNative(
       table.length != 256) {
     return false;
   }
-  try {
-    return _decode(
-          src.address,
-          offset,
-          length,
-          dst.address,
-          outputLength,
-          raw ? 1 : 0,
-          crc ?? _skipCacheCrc,
-          table.address,
-        ) !=
-        0;
-  } on ArgumentError {
-    _unavailable = true;
-    return null;
-  }
+  return _decode(
+        src.address,
+        offset,
+        length,
+        dst.address,
+        outputLength,
+        raw ? 1 : 0,
+        crc ?? _skipCacheCrc,
+        table.address,
+      ) !=
+      0;
 }
-
-bool _unavailable = false;
 
 @Native<
   Int64 Function(
@@ -114,7 +109,7 @@ external int _encode(
   Int32List hash,
   Uint32List table,
 ) {
-  if (_encoderUnavailable || length > nativeCacheMaxBytes) return null;
+  if (!isSimdSupported || length > nativeCacheMaxBytes) return null;
   if (length <= 0 ||
       length > src.length ||
       length > dst.length ||
@@ -122,21 +117,14 @@ external int _encode(
       table.length != 256) {
     throw ArgumentError('Invalid native cache encode buffers');
   }
-  try {
-    final encoded = _encode(
-      src.address,
-      length,
-      dst.address,
-      dst.length,
-      hash.address,
-      table.address,
-    );
-    if (encoded < 0) return null;
-    return (length: encoded & 0xffffffff, crc: encoded >>> 32);
-  } on ArgumentError {
-    _encoderUnavailable = true;
-    return null;
-  }
+  final encoded = _encode(
+    src.address,
+    length,
+    dst.address,
+    dst.length,
+    hash.address,
+    table.address,
+  );
+  if (encoded < 0) return null;
+  return (length: encoded & 0xffffffff, crc: encoded >>> 32);
 }
-
-bool _encoderUnavailable = false;

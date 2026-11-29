@@ -112,65 +112,20 @@ abstract final class SwarBlender {
       final effSrc = cov == 256 ? srcPremul : scalePremul(srcPremul, cov);
       if (effSrc == 0) continue;
       final sa = effSrc >>> 24;
-      final row = y * stride + x;
-      final end = row + len;
-      if (sa == 255) {
-        if (canUseDst4 && len >= 8) {
-          dst4 ??= Int32x4List.view(
-            dst.buffer,
-            dst.offsetInBytes,
-            dst.length >>> 2,
-          );
-          final v4 = Int32x4(effSrc, effSrc, effSrc, effSrc);
-          var p = row;
-          final alignEnd = (p + 3) & ~3;
-          while (p < alignEnd) {
-            dst[p++] = effSrc;
-          }
-          var q = p >>> 2;
-          final qEnd = end >>> 2;
-          while (q < qEnd) {
-            dst4[q++] = v4;
-          }
-          p = q << 2;
-          while (p < end) {
-            dst[p++] = effSrc;
-          }
-        } else {
-          var p = row;
-          final end4 = end - 3;
-          while (p < end4) {
-            dst[p] = effSrc;
-            dst[p + 1] = effSrc;
-            dst[p + 2] = effSrc;
-            dst[p + 3] = effSrc;
-            p += 4;
-          }
-          while (p < end) {
-            dst[p++] = effSrc;
-          }
-        }
-      } else {
-        final ia = 255 - sa;
-        if (fullSa == 255 && len == 1) {
-          final d = dst[row];
-          dst[row] = d == 0 ? effSrc : _srcOverWithIa(effSrc, d, ia);
-        } else if (canUseDst64 && len >= 4) {
-          dst64 ??= Uint64List.view(
-            dst.buffer,
-            dst.offsetInBytes,
-            dst.length >>> 1,
-          );
-          _blendRun64(dst, dst64, row, end, effSrc, ia);
-        } else if (_isWasm && len >= 4) {
-          blendRunPacked64(dst, row, end, effSrc, ia);
-        } else {
-          for (var p = row; p < end; p++) {
-            final d = dst[p];
-            dst[p] = d == 0 ? effSrc : _srcOverWithIa(effSrc, d, ia);
-          }
-        }
+      if (sa == 255 && canUseDst4 && len >= 8) {
+        dst4 ??= Int32x4List.view(
+          dst.buffer,
+          dst.offsetInBytes,
+          dst.length >>> 2,
+        );
+      } else if (sa != 255 && canUseDst64 && len >= 4) {
+        dst64 ??= Uint64List.view(
+          dst.buffer,
+          dst.offsetInBytes,
+          dst.length >>> 1,
+        );
       }
+      _fillSolidRun(dst, dst4, dst64, y * stride + x, len, effSrc);
     }
   }
 
@@ -382,6 +337,26 @@ abstract final class SwarBlender {
     Int32x4List? dst4;
     Uint64List? dst64;
 
+    void fillClamped(int eff, int row, int len) {
+      if (!_isWeb) {
+        if (dst4 == null && (dst.offsetInBytes & 15) == 0 && len >= 8) {
+          dst4 = Int32x4List.view(
+            dst.buffer,
+            dst.offsetInBytes,
+            dst.length >>> 2,
+          );
+        }
+        if (dst64 == null && (dst.offsetInBytes & 7) == 0 && len >= 4) {
+          dst64 = Uint64List.view(
+            dst.buffer,
+            dst.offsetInBytes,
+            dst.length >>> 1,
+          );
+        }
+      }
+      _fillSolidRun(dst, dst4, dst64, row, len, eff);
+    }
+
     for (var i = 0; i < count; i += 2) {
       final w0 = data[i];
       final w1 = data[i + 1];
@@ -398,45 +373,19 @@ abstract final class SwarBlender {
 
       // Entire span stays clamped at an endpoint: fill as a solid run.
       if (t <= 0.0 && dtx <= 0.0) {
-        final eff = cov == 256 ? cLoBase : scalePremul(cLoBase, cov);
-        if (!_isWeb) {
-          if (dst4 == null && (dst.offsetInBytes & 15) == 0 && len >= 8) {
-            dst4 = Int32x4List.view(
-              dst.buffer,
-              dst.offsetInBytes,
-              dst.length >>> 2,
-            );
-          }
-          if (dst64 == null && (dst.offsetInBytes & 7) == 0 && len >= 4) {
-            dst64 = Uint64List.view(
-              dst.buffer,
-              dst.offsetInBytes,
-              dst.length >>> 1,
-            );
-          }
-        }
-        _fillSolidRun(dst, dst4, dst64, row, len, eff);
+        fillClamped(
+          cov == 256 ? cLoBase : scalePremul(cLoBase, cov),
+          row,
+          len,
+        );
         continue;
       }
       if (t >= 1.0 && dtx >= 0.0) {
-        final eff = cov == 256 ? cHiBase : scalePremul(cHiBase, cov);
-        if (!_isWeb) {
-          if (dst4 == null && (dst.offsetInBytes & 15) == 0 && len >= 8) {
-            dst4 = Int32x4List.view(
-              dst.buffer,
-              dst.offsetInBytes,
-              dst.length >>> 2,
-            );
-          }
-          if (dst64 == null && (dst.offsetInBytes & 7) == 0 && len >= 4) {
-            dst64 = Uint64List.view(
-              dst.buffer,
-              dst.offsetInBytes,
-              dst.length >>> 1,
-            );
-          }
-        }
-        _fillSolidRun(dst, dst4, dst64, row, len, eff);
+        fillClamped(
+          cov == 256 ? cHiBase : scalePremul(cHiBase, cov),
+          row,
+          len,
+        );
         continue;
       }
 
@@ -885,19 +834,6 @@ abstract final class SwarBlender {
     return (a << 24) | (r << 16) | (g << 8) | b;
   }
 
-  static int _blendScreen(int src, int dst) {
-    if (src == 0) return dst;
-    if (dst == 0) return src;
-    final sa = src >>> 24, da = dst >>> 24;
-    final sr = (src >>> 16) & 255, dr = (dst >>> 16) & 255;
-    final sg = (src >>> 8) & 255, dg = (dst >>> 8) & 255;
-    final sb = src & 255, db = dst & 255;
-    return ((sa + da - div255(sa * da)) << 24) |
-        ((sr + dr - div255(sr * dr)) << 16) |
-        ((sg + dg - div255(sg * dg)) << 8) |
-        (sb + db - div255(sb * db));
-  }
-
   static void blendSolidSpans(
     Uint32List dst,
     int originX,
@@ -910,7 +846,6 @@ abstract final class SwarBlender {
   ) {
     if (color == 0) return;
     if (nativeDst != null &&
-        (!usesAdvancedBlend(mode) || isNativeAdvancedBlendSupported) &&
         nativeBlendSolid(
           nativeDst,
           originX,
@@ -939,25 +874,6 @@ abstract final class SwarBlender {
             prevSrc = src;
             prevDst = d;
             result = _blendMultiply(src, d);
-          }
-          dst[p] = result;
-        }
-      }
-      return;
-    }
-    if (mode == 2) {
-      for (var i = 0; i < count; i += 2) {
-        final xy = data[i], run = data[i + 1];
-        final src = scalePremul(color, (run & 255) + 1);
-        if (src == 0) continue;
-        final start = ((xy >>> 16) - originY) * stride + (xy & 65535) - originX;
-        final end = start + (run >>> 8);
-        for (var p = start; p < end; p++) {
-          final d = dst[p];
-          if (src != prevSrc || d != prevDst) {
-            prevSrc = src;
-            prevDst = d;
-            result = _blendScreen(src, d);
           }
           dst[p] = result;
         }
@@ -1014,26 +930,6 @@ abstract final class SwarBlender {
             prevSrc = s;
             prevDst = d;
             result = _blendMultiply(s, d);
-          }
-          dst[dstRow + x] = result;
-        }
-      }
-      return;
-    }
-    if (blendMode == 2) {
-      for (var y = 0; y < h; y++, dstRow += dstStride, srcRow += srcStride) {
-        for (var x = 0; x < w; x++) {
-          final s = src[srcRow + x];
-          if (s == 0) continue;
-          final d = dst[dstRow + x];
-          if (d == 0) {
-            dst[dstRow + x] = s;
-            continue;
-          }
-          if (s != prevSrc || d != prevDst) {
-            prevSrc = s;
-            prevDst = d;
-            result = _blendScreen(s, d);
           }
           dst[dstRow + x] = result;
         }

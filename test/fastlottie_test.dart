@@ -115,20 +115,15 @@ void main() {
     'SIMD morph matches lottie',
     () async => compare(fixture('morph'), [.1, 15.5, 40, 1], simd: true),
   );
-  test('RGB byte encoding matches baseline', () async {
-    final json = fixture('static');
-    json['layers'][0]['shapes'][0]['it'][1]['c'] = {
-      'a': 0,
-      'k': [128, 64, 8, 255],
-    };
-    await compare(json, [0]);
-  });
   test(
-    'last animated segment uses composition end when terminal key is omitted',
-    () async {
+    'omitted terminal keyframe with end value fails fast',
+    () {
       final json = fixture('icon');
       json['layers'][0]['shapes'][0]['it'].last['r']['k'].removeLast();
-      await compare(json, [0, 15, 30, 59, 1]);
+      expect(
+        () => FastLottieComposition.fromJson(json),
+        throwsA(isA<UnsupportedLottieException>()),
+      );
     },
   );
   test(

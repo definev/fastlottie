@@ -190,26 +190,11 @@ Future<FastLottieNetworkFetchResult> _fetchOnce(
       }
       bytes = builder.takeBytes();
     } else {
-      resetTimeout('data');
-      final buffer = await response.arrayBuffer().toDart;
-      if (aborted || cancelToken.isCancelled) {
-        throw const FastLottieNetworkCancelledException();
-      }
-      if (timedOut) {
-        throw FastLottieNetworkException(
-          originalUri,
-          'Timed out waiting for response $timeoutPhase',
-          statusCode: status,
-        );
-      }
-      bytes = buffer.toDart.asUint8List();
-      if (bytes.length > maximumBytes) {
-        throw FastLottieNetworkException(
-          originalUri,
-          'Downloaded payload exceeds $maximumBytes bytes',
-          statusCode: status,
-        );
-      }
+      throw FastLottieNetworkException(
+        originalUri,
+        'Response body stream unavailable',
+        statusCode: status,
+      );
     }
 
     if (aborted || cancelToken.isCancelled) {

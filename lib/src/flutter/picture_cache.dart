@@ -16,8 +16,7 @@ class FastLottiePictureCache {
     this.maximumCompositions = 24,
     this.maximumCommands = 8 * 1000 * 1000,
     this.bypassOversizedLoops = true,
-  }) : assert(maximumCompositions >= 0),
-       assert(maximumCommands >= 0) {
+  }) {
     RangeError.checkNotNegative(maximumCompositions, 'maximumCompositions');
     RangeError.checkNotNegative(maximumCommands, 'maximumCommands');
   }

@@ -254,28 +254,4 @@ class PolyPath {
     }
   }
 
-  void appendReversed(PolyPath src) {
-    final srcContours = src.contourCount;
-    if (srcContours == 0 || src.vertexCount == 0) return;
-    ensureVertexCapacity(vertexCount + src.vertexCount);
-    ensureContourCapacity(contourCount + srcContours);
-    final dstX = vx, dstY = vy;
-    final srcX = src.vx, srcY = src.vy;
-    final srcStarts = src.contourStart, srcEnds = src.contourEnd;
-    final srcClosed = src.contourClosed;
-    for (var k = 0; k < srcContours; k++) {
-      final start = srcStarts[k];
-      final end = srcEnds[k];
-      if (end <= start) continue;
-      beginContour(srcClosed[k] == 1);
-      var dstIdx = vertexCount;
-      for (var i = end - 1; i >= start; i--) {
-        dstX[dstIdx] = srcX[i];
-        dstY[dstIdx] = srcY[i];
-        dstIdx++;
-      }
-      vertexCount = dstIdx;
-      endContour();
-    }
-  }
 }

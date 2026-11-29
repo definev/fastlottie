@@ -207,14 +207,11 @@ void _clearU32Fast(Uint32List dst, int count) {
 }
 
 _WasmExports? _kernels;
-bool _hasCompositeMatte = false;
-bool _hasDenseRasterSolid = false;
 int _wasmKernelCalls = 0;
 int _wasmCopiedBytes = 0;
 
 bool get isSimdSupported => _allowWasmKernels && _kernels != null;
 bool get isNativeGradientSupported => isSimdSupported;
-bool get isNativeAdvancedBlendSupported => isSimdSupported;
 bool get isNativeCancelSupported => false;
 void nativeCancelSlotStore(int slot, int token) {}
 bool nativeCancelSlotClaim(int slot) => false;
@@ -236,10 +233,12 @@ Future<void> initializeWasmKernels(Uint8List bytes) async {
     'fastlottie_blend_solid_v2',
     'fastlottie_inner_shadow',
     'fastlottie_gradient_spans_v2',
+    'fastlottie_composite_matte',
     'fl_dense_new',
     'fl_dense_free',
     'fl_dense_trim',
     'fl_dense_raster',
+    'fl_dense_raster_solid',
   ]) {
     if (!exports.getProperty<JSAny?>(name.toJS).typeofEquals('function')) {
       throw StateError('Missing FastLottie Wasm function: $name');
@@ -251,12 +250,6 @@ Future<void> initializeWasmKernels(Uint8List bytes) async {
     throw StateError('FastLottie Wasm memory is empty');
   }
 
-  _hasCompositeMatte = exports
-      .getProperty<JSAny?>('fastlottie_composite_matte'.toJS)
-      .typeofEquals('function');
-  _hasDenseRasterSolid = exports
-      .getProperty<JSAny?>('fl_dense_raster_solid'.toJS)
-      .typeofEquals('function');
   _kernels = exports;
 }
 
@@ -445,13 +438,9 @@ bool nativeBlendRect(
       offset + (height - 1) * stride + width > dst._count) {
     return false;
   }
-  try {
-    _wasmKernelCalls++;
-    _kernels!.blendRect(d, offset, stride, s, width, height, mode);
-    return true;
-  } catch (_) {
-    return false;
-  }
+  _wasmKernelCalls++;
+  _kernels!.blendRect(d, offset, stride, s, width, height, mode);
+  return true;
 }
 
 bool nativeBlendSolid(
@@ -474,23 +463,19 @@ bool nativeBlendSolid(
     return false;
   }
   if (count == 0) return true;
-  try {
-    _wasmKernelCalls++;
-    _kernels!.blendSolid(
-      d,
-      dst._count,
-      originX,
-      originY,
-      stride,
-      s,
-      count,
-      color,
-      mode,
-    );
-    return true;
-  } catch (_) {
-    return false;
-  }
+  _wasmKernelCalls++;
+  _kernels!.blendSolid(
+    d,
+    dst._count,
+    originX,
+    originY,
+    stride,
+    s,
+    count,
+    color,
+    mode,
+  );
+  return true;
 }
 
 bool nativeInnerShadow(
@@ -529,30 +514,26 @@ bool nativeInnerShadow(
       offset + (h - 1) * stride + w > dst._count) {
     return false;
   }
-  try {
-    _wasmKernelCalls++;
-    _kernels!.innerShadow(
-      d,
-      offset,
-      stride,
-      s,
-      sw,
-      sh,
-      x0,
-      y0,
-      w,
-      h,
-      stepX,
-      stepY,
-      wx,
-      wy,
-      tint,
-      opacity,
-    );
-    return true;
-  } catch (_) {
-    return false;
-  }
+  _wasmKernelCalls++;
+  _kernels!.innerShadow(
+    d,
+    offset,
+    stride,
+    s,
+    sw,
+    sh,
+    x0,
+    y0,
+    w,
+    h,
+    stepX,
+    stepY,
+    wx,
+    wy,
+    tint,
+    opacity,
+  );
+  return true;
 }
 
 bool nativeGradientSpans(
@@ -629,7 +610,7 @@ bool nativeCompositeMatte(
   bool dstOut,
   bool luma,
 ) {
-  if (!_allowWasmKernels || !_hasCompositeMatte) return false;
+  if (!_allowWasmKernels) return false;
   final d = dst.ptr, l = layer.ptr, m = matte.ptr;
   if (d == null ||
       l == null ||
@@ -649,27 +630,23 @@ bool nativeCompositeMatte(
       (boxX - dstOriginX) +
       width;
   if (firstOff < 0 || lastEnd > dst._count) return false;
-  try {
-    _wasmKernelCalls++;
-    _kernels!.compositeMatte(
-      d,
-      dst._count,
-      dstOriginX,
-      dstOriginY,
-      dstStride,
-      l,
-      m,
-      width,
-      height,
-      boxX,
-      boxY,
-      dstOut ? 1 : 0,
-      luma ? 1 : 0,
-    );
-    return true;
-  } catch (_) {
-    return false;
-  }
+  _wasmKernelCalls++;
+  _kernels!.compositeMatte(
+    d,
+    dst._count,
+    dstOriginX,
+    dstOriginY,
+    dstStride,
+    l,
+    m,
+    width,
+    height,
+    boxX,
+    boxY,
+    dstOut ? 1 : 0,
+    luma ? 1 : 0,
+  );
+  return true;
 }
 
 class NativeCoverageWorkspace {
@@ -680,13 +657,8 @@ class NativeCoverageWorkspace {
 
   static NativeCoverageWorkspace? tryCreate() {
     if (!_allowWasmKernels || !isSimdSupported) return null;
-    try {
-      final state = _kernels!.denseNew();
-      if (state != 0) {
-        return NativeCoverageWorkspace._(state);
-      }
-    } catch (_) {}
-    return null;
+    final state = _kernels!.denseNew();
+    return state != 0 ? NativeCoverageWorkspace._(state) : null;
   }
 
   static NativeCoverageWorkspace? acquire() {
@@ -786,9 +758,8 @@ class NativeCoverageWorkspace {
     int y0,
     int x1,
     int y1,
-    NativeSpansBuffer out, {
-    bool borrowGeometry = true,
-  }) {
+    NativeSpansBuffer out,
+  ) {
     if (nv < 2 ||
         nc <= 0 ||
         nv > vx.length ||
@@ -858,8 +829,7 @@ class NativeCoverageWorkspace {
     int stride,
     int color,
   ) {
-    if (!_hasDenseRasterSolid ||
-        nv < 2 ||
+    if (nv < 2 ||
         nc <= 0 ||
         nv > vx.length ||
         nv > vy.length ||

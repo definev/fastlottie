@@ -939,18 +939,10 @@ class _MergePathSource implements _PathSource {
       return _cached!;
     }
     _last = frame;
-    if (sources.isEmpty) {
-      return _cached = Path();
-    }
-    if (sources.length == 1) {
-      final p = sources[0].path(frame);
-      if (mode == 1 || mode == 2 || mode == 5) {
-        return _cached = p;
-      }
-      final op = mode == 3
-          ? PathOperation.reverseDifference
-          : PathOperation.intersect;
-      return _cached = Path.combine(op, p, Path());
+    if (sources.length < 2) {
+      return _cached = sources.length == 1 && (mode == 1 || mode == 2 || mode == 5)
+          ? sources[0].path(frame)
+          : Path();
     }
 
     if (mode == 1) {

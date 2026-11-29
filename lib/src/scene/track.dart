@@ -309,11 +309,8 @@ class Track {
         output[i] = _lerpFloat32(values[a + i], values[b + i], tv.x);
       }
     } else if (gamma) {
+      final clampedP = t.isNaN ? 0.0 : t.clamp(0.0, 1.0);
       for (var i = 0; i < len; i++) {
-        final p = easeCount > 1 && !linear
-            ? data.ease(easeOffset + 4 * (i % easeCount), fraction)
-            : t;
-        final clampedP = p.isNaN ? 0.0 : p.clamp(0.0, 1.0);
         final aLin = srgbToLinear(values[a + i]);
         final bLin = srgbToLinear(values[b + i]);
         output[i] = linearToSrgb(aLin + (bLin - aLin) * clampedP);

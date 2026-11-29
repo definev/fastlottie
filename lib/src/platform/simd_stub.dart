@@ -101,7 +101,6 @@ bool nativeCompositeMatte(
 ) => false;
 
 bool get isNativeGradientSupported => false;
-bool get isNativeAdvancedBlendSupported => false;
 bool get isNativeCancelSupported => false;
 void nativeCancelSlotStore(int slot, int token) {}
 bool nativeCancelSlotClaim(int slot) => false;
@@ -170,9 +169,8 @@ abstract class NativeCoverageWorkspace {
     int y0,
     int x1,
     int y1,
-    NativeSpansBuffer out, {
-    bool borrowGeometry = true,
-  });
+    NativeSpansBuffer out,
+  );
   int rasterSolid(
     Float64List vx,
     Float64List vy,

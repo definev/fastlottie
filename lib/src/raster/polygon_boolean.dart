@@ -21,7 +21,7 @@ class PolygonBooleanScratch {
   Float64List _endRank = Float64List(256);
   Int8List _dir = Int8List(256);
   Uint8List _isSubj = Uint8List(256);
-  Int32List _order = Int32List(256);
+  final _order = <int>[];
   final _active = <int>[];
   final _splitT = <List<double>>[];
 
@@ -42,14 +42,6 @@ class PolygonBooleanScratch {
   final _xAct = <int>[];
   final _yAct = <int>[];
   final _edgeMap = <int, List<int>>{};
-  final _vOrder = <int>[];
-  final _postEdgeOrder = <int>[];
-  final _postActive = <int>[];
-  final _postSplits = <int, List<int>>{};
-  final _tmpEu = <int>[];
-  final _tmpEv = <int>[];
-  final _tmpEwSubj = <int>[];
-  final _tmpEwClip = <int>[];
 
   // Directed kept half-edges for ring chaining.
   final _hu = <int>[];
@@ -82,10 +74,10 @@ class PolygonBooleanScratch {
     _endRank = Float64List(cap)..setRange(0, _endRank.length, _endRank);
     _dir = Int8List(cap)..setRange(0, _dir.length, _dir);
     _isSubj = Uint8List(cap)..setRange(0, _isSubj.length, _isSubj);
-    _order = Int32List(cap)..setRange(0, _order.length, _order);
   }
 
   void trimIfOversized({bool aggressive = false}) {
+    _order.clear();
     _active.clear();
     _vxList.clear();
     _vyList.clear();
@@ -102,14 +94,6 @@ class PolygonBooleanScratch {
     _xAct.clear();
     _yAct.clear();
     _edgeMap.clear();
-    _vOrder.clear();
-    _postEdgeOrder.clear();
-    _postActive.clear();
-    _postSplits.clear();
-    _tmpEu.clear();
-    _tmpEv.clear();
-    _tmpEwSubj.clear();
-    _tmpEwClip.clear();
     _hu.clear();
     _hv.clear();
     _hVisited.clear();
@@ -133,7 +117,6 @@ class PolygonBooleanScratch {
       _endRank = Float64List(256);
       _dir = Int8List(256);
       _isSubj = Uint8List(256);
-      _order = Int32List(256);
       _splitT.clear();
     } else {
       for (final list in _splitT) {
@@ -236,23 +219,14 @@ bool _solvePlanarBoolean(
 ) {
   var edgeCount = 0;
   var rankCursor = 0.0;
+  s._order.clear();
 
   bool addPoly(PolyPath poly, int isSubj) {
-    const maxCoord = PolygonBooleanScratch._maxCoord;
     for (var k = 0; k < poly.contourCount; k++) {
       final start = poly.contourStart[k];
       final end = poly.contourEnd[k];
       final len = end - start;
       if (len < 3) continue;
-      for (var i = start; i < end; i++) {
-        final x = poly.vx[i], y = poly.vy[i];
-        if (!x.isFinite ||
-            !y.isFinite ||
-            x.abs() > maxCoord ||
-            y.abs() > maxCoord) {
-          return false;
-        }
-      }
       final firstEdge = edgeCount;
       final contourBase = rankCursor;
       var localSeq = 0;
@@ -290,7 +264,7 @@ bool _solvePlanarBoolean(
         } else {
           s._splitT[edgeCount].clear();
         }
-        s._order[edgeCount] = edgeCount;
+        s._order.add(edgeCount);
         edgeCount++;
       }
       if (edgeCount > firstEdge) {
@@ -308,10 +282,13 @@ bool _solvePlanarBoolean(
 
   // Step 1: Sort input segments by canonical minX and sweep active X intervals
   // to collect every pairwise intersection and collinear/T-junction split.
-  // In-place sort avoids allocating an Int32List view (keeping Int32List
-  // monomorphic in dart2wasm TFA).
   final order = s._order;
-  _sortEdgeOrder(order, s._ax, s._ay, edgeCount);
+  order.sort((a, b) {
+    final c = s._ax[a].compareTo(s._ax[b]);
+    if (c != 0) return c;
+    final cy = s._ay[a].compareTo(s._ay[b]);
+    return cy != 0 ? cy : a.compareTo(b);
+  });
 
   final active = s._active..clear();
   const proxEps = PolygonBooleanScratch._splitProximityEps;
@@ -547,22 +524,6 @@ bool _solvePlanarBoolean(
         return false;
       }
     }
-  }
-
-  // Step 2b: Post-snap vertex-on-edge splitting ensures snapped vertices never
-  // sit unsplit on the interior of another elementary edge before Step 3.
-  if (eu.isNotEmpty &&
-      !_splitPostSnapVertices(
-        vxList,
-        vyList,
-        eu,
-        ev,
-        ewSubj,
-        ewClip,
-        edgeMap,
-        s,
-      )) {
-    return false;
   }
 
   // Step 3: Classify each elementary edge via midpoint vertical/horizontal raycast.
@@ -892,168 +853,6 @@ int _hashGridPair(int gx, int gy) {
   return (_mul32Hash(ax, 73856093) ^ _mul32Hash(ay, 19349663)) & 0x7fffffff;
 }
 
-bool _splitPostSnapVertices(
-  List<double> vxList,
-  List<double> vyList,
-  List<int> eu,
-  List<int> ev,
-  List<int> ewSubj,
-  List<int> ewClip,
-  Map<int, List<int>> edgeMap,
-  PolygonBooleanScratch s,
-) {
-  const snap = PolygonBooleanScratch._snapEps;
-  const snapSq = snap * snap;
-  final kCount = eu.length;
-  final postEdgeOrder = s._postEdgeOrder..clear();
-  for (var e = 0; e < kCount; e++) {
-    if (ewSubj[e] != 0 || ewClip[e] != 0) {
-      postEdgeOrder.add(e);
-    }
-  }
-  if (postEdgeOrder.isEmpty) return true;
-  postEdgeOrder.sort((a, b) => vxList[eu[a]].compareTo(vxList[eu[b]]));
-
-  final vCount = vxList.length;
-  final vOrder = s._vOrder..clear();
-  for (var v = 0; v < vCount; v++) {
-    vOrder.add(v);
-  }
-  vOrder.sort((a, b) => vxList[a].compareTo(vxList[b]));
-
-  final postActive = s._postActive..clear();
-  final postSplits = s._postSplits..clear();
-  var eTail = 0;
-  final eLen = postEdgeOrder.length;
-  for (var vi = 0; vi < vCount; vi++) {
-    final w = vOrder[vi];
-    final wx = vxList[w], wy = vyList[w];
-    while (eTail < eLen) {
-      final cand = postEdgeOrder[eTail];
-      if (vxList[eu[cand]] > wx + snap) break;
-      postActive.add(cand);
-      eTail++;
-    }
-    var write = 0;
-    for (var ai = 0; ai < postActive.length; ai++) {
-      final e = postActive[ai];
-      final u = eu[e], v = ev[e];
-      final vx = vxList[v];
-      if (vx < wx - snap) continue;
-      postActive[write++] = e;
-      if (w == u || w == v) continue;
-      final uy = vyList[u], vy = vyList[v];
-      final minY = uy < vy ? uy : vy;
-      final maxY = uy > vy ? uy : vy;
-      if (wy < minY - snap || wy > maxY + snap) continue;
-      final ux = vxList[u];
-      final dx = vx - ux, dy = vy - uy;
-      final lenSq = dx * dx + dy * dy;
-      if (lenSq <= 1e-24) continue;
-      final dot = (wx - ux) * dx + (wy - uy) * dy;
-      if (dot <= 0.0 || dot >= lenSq) continue;
-      final cross = (wx - ux) * dy - (wy - uy) * dx;
-      if (cross * cross <= snapSq * lenSq) {
-        (postSplits[e] ??= <int>[]).add(w);
-      }
-    }
-    postActive.length = write;
-  }
-
-  if (postSplits.isEmpty) return true;
-
-  final tmpEu = s._tmpEu
-    ..clear()
-    ..addAll(eu);
-  final tmpEv = s._tmpEv
-    ..clear()
-    ..addAll(ev);
-  final tmpSubj = s._tmpEwSubj
-    ..clear()
-    ..addAll(ewSubj);
-  final tmpClip = s._tmpEwClip
-    ..clear()
-    ..addAll(ewClip);
-  eu.clear();
-  ev.clear();
-  ewSubj.clear();
-  ewClip.clear();
-  edgeMap.clear();
-
-  for (var e = 0; e < kCount; e++) {
-    final ws = tmpSubj[e], wc = tmpClip[e];
-    if (ws == 0 && wc == 0) continue;
-    final u = tmpEu[e], v = tmpEv[e];
-    final verts = postSplits[e];
-    if (verts == null) {
-      if (!_addElementarySegmentWeights(
-        u,
-        v,
-        ws,
-        wc,
-        vxList,
-        vyList,
-        eu,
-        ev,
-        ewSubj,
-        ewClip,
-        edgeMap,
-      )) {
-        return false;
-      }
-      continue;
-    }
-    final ux = vxList[u], uy = vyList[u];
-    final dx = vxList[v] - ux, dy = vyList[v] - uy;
-    if (verts.length > 1) {
-      verts.sort((a, b) {
-        final da = (vxList[a] - ux) * dx + (vyList[a] - uy) * dy;
-        final db = (vxList[b] - ux) * dx + (vyList[b] - uy) * dy;
-        return da.compareTo(db);
-      });
-    }
-    var prev = u;
-    for (var i = 0; i < verts.length; i++) {
-      final mid = verts[i];
-      if (mid == prev || mid == v) continue;
-      if (!_addElementarySegmentWeights(
-        prev,
-        mid,
-        ws,
-        wc,
-        vxList,
-        vyList,
-        eu,
-        ev,
-        ewSubj,
-        ewClip,
-        edgeMap,
-      )) {
-        return false;
-      }
-      prev = mid;
-    }
-    if (prev != v) {
-      if (!_addElementarySegmentWeights(
-        prev,
-        v,
-        ws,
-        wc,
-        vxList,
-        vyList,
-        eu,
-        ev,
-        ewSubj,
-        ewClip,
-        edgeMap,
-      )) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 bool _addElementarySegment(
   int a,
   int b,
@@ -1165,144 +964,4 @@ void _emitCanonicalRingSlice(
     emitted++;
   }
   out.endContour();
-}
-
-/// Allocation-free in-place introsort (quicksort + insertion sort + heapsort
-/// fallback) on `order[0 .. count)` ordered by `(ax[i], ay[i], i)`.
-/// Avoids `Int32List.sublistView` so `Int32List` stays monomorphic on dart2wasm.
-void _sortEdgeOrder(
-  Int32List order,
-  Float64List ax,
-  Float64List ay,
-  int count,
-) {
-  if (count <= 1) return;
-  var depthLimit = 0;
-  for (var n = count; n > 1; n >>>= 1) {
-    depthLimit += 2;
-  }
-  _introsortEdgeOrder(order, ax, ay, 0, count - 1, depthLimit);
-}
-
-@pragma('vm:prefer-inline')
-bool _edgeOrderLess(int a, int b, Float64List ax, Float64List ay) {
-  final axA = ax[a], axB = ax[b];
-  if (axA != axB) return axA < axB;
-  final ayA = ay[a], ayB = ay[b];
-  if (ayA != ayB) return ayA < ayB;
-  return a < b;
-}
-
-void _insertionSortEdgeOrder(
-  Int32List order,
-  Float64List ax,
-  Float64List ay,
-  int lo,
-  int hi,
-) {
-  for (var i = lo + 1; i <= hi; i++) {
-    final key = order[i];
-    var j = i - 1;
-    while (j >= lo && _edgeOrderLess(key, order[j], ax, ay)) {
-      order[j + 1] = order[j];
-      j--;
-    }
-    order[j + 1] = key;
-  }
-}
-
-void _heapsortEdgeOrder(
-  Int32List order,
-  Float64List ax,
-  Float64List ay,
-  int lo,
-  int hi,
-) {
-  final len = hi - lo + 1;
-  void siftDown(int root, int end) {
-    var r = root;
-    while (true) {
-      final child = (r << 1) + 1;
-      if (child > end) break;
-      var swap = r;
-      if (_edgeOrderLess(order[lo + swap], order[lo + child], ax, ay)) {
-        swap = child;
-      }
-      if (child + 1 <= end &&
-          _edgeOrderLess(order[lo + swap], order[lo + child + 1], ax, ay)) {
-        swap = child + 1;
-      }
-      if (swap == r) break;
-      final tmp = order[lo + r];
-      order[lo + r] = order[lo + swap];
-      order[lo + swap] = tmp;
-      r = swap;
-    }
-  }
-
-  for (var start = (len - 2) >> 1; start >= 0; start--) {
-    siftDown(start, len - 1);
-  }
-  for (var end = len - 1; end > 0; end--) {
-    final tmp = order[lo + end];
-    order[lo + end] = order[lo];
-    order[lo] = tmp;
-    siftDown(0, end - 1);
-  }
-}
-
-void _introsortEdgeOrder(
-  Int32List order,
-  Float64List ax,
-  Float64List ay,
-  int lo,
-  int hi,
-  int depthLimit,
-) {
-  while (hi - lo > 16) {
-    if (depthLimit == 0) {
-      _heapsortEdgeOrder(order, ax, ay, lo, hi);
-      return;
-    }
-    depthLimit--;
-    final mid = lo + ((hi - lo) >> 1);
-    if (_edgeOrderLess(order[mid], order[lo], ax, ay)) {
-      final t = order[lo];
-      order[lo] = order[mid];
-      order[mid] = t;
-    }
-    if (_edgeOrderLess(order[hi], order[lo], ax, ay)) {
-      final t = order[lo];
-      order[lo] = order[hi];
-      order[hi] = t;
-    }
-    if (_edgeOrderLess(order[hi], order[mid], ax, ay)) {
-      final t = order[mid];
-      order[mid] = order[hi];
-      order[hi] = t;
-    }
-    final pivot = order[mid];
-    var i = lo - 1;
-    var j = hi + 1;
-    while (true) {
-      do {
-        i++;
-      } while (_edgeOrderLess(order[i], pivot, ax, ay));
-      do {
-        j--;
-      } while (_edgeOrderLess(pivot, order[j], ax, ay));
-      if (i >= j) break;
-      final t = order[i];
-      order[i] = order[j];
-      order[j] = t;
-    }
-    if (j - lo < hi - j) {
-      _introsortEdgeOrder(order, ax, ay, lo, j, depthLimit);
-      lo = j + 1;
-    } else {
-      _introsortEdgeOrder(order, ax, ay, j + 1, hi, depthLimit);
-      hi = j;
-    }
-  }
-  _insertionSortEdgeOrder(order, ax, ay, lo, hi);
 }

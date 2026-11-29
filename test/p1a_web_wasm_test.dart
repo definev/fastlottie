@@ -325,7 +325,7 @@ void main() {
       Lz4Codec.shrinkWasmScratch();
     });
 
-    test('Snapshot decode, Track unroll4, and BitstreamStore keep exact pixel parity', () {
+    test('Fork warm, Track unroll4, and BitstreamStore keep exact pixel parity', () {
       for (final name in const [
         'icon.json',
         'features.json',
@@ -341,8 +341,7 @@ void main() {
           bytes,
           const FastLottieOptions(useSimd: false),
         );
-        final snap = simdScene.snapshot(simdScene.contentKey, bytes.length);
-        final restored = RasterScene.restoreSnapshot(snap, warm: true).scene;
+        final restored = simdScene.fork(warm: true);
 
         const w = 128, h = 128;
         final ws1 = RasterWorkspace(initialHeight: h, preferNative: false);

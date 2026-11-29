@@ -154,7 +154,7 @@ class FastLottieBytes extends _FastLottieSource {
     AssetBundle bundle,
     FastLottieCancelToken token,
   ) => FastLottieComposition.fromBytesAsync(
-    Uint8List.fromList(bytes),
+    bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
     options: options,
   );
 

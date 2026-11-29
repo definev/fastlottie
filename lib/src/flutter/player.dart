@@ -317,9 +317,7 @@ class FastLottiePlayer extends ChangeNotifier {
         picture.dispose();
       }
       _pictures.clear();
-      if (_pictures.isEmpty) {
-        _sceneState = null;
-      }
+      _sceneState = null;
       if (!_disposed) {
         notifyListeners();
       }
@@ -472,10 +470,8 @@ class FastLottiePlayer extends ChangeNotifier {
             target,
             shared._paintForScale(scale, filterQuality),
           );
-          if (_pictures.isEmpty) {
-            _sceneState = null;
-            composition.discardPreparedScene();
-          }
+          _sceneState = null;
+          composition.discardPreparedScene();
           return;
         } catch (error) {
           shared._onDrawImageError(this, error);

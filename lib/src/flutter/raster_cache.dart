@@ -371,6 +371,12 @@ class FastLottieRasterCache {
     _lastError = error;
   }
 
+  @visibleForTesting
+  /// Injects a deterministic worker error for [contentKey] in unit tests.
+  set debugFailContentKey(String? contentKey) {
+    _coordinator.workerPool.debugFailContentKey = contentKey;
+  }
+
   Object? _lastError;
 
   /// The most recent raster pipeline error observed by any entry, if any.
