@@ -24,6 +24,27 @@ Rect? _unionRect(Rect? a, Rect? b) {
   );
 }
 
+@pragma('vm:prefer-inline')
+double _clampPercent(double value) {
+  if (value.isNaN || value <= 0.0) return 0.0;
+  if (value >= 100.0) return 100.0;
+  return value;
+}
+
+@pragma('vm:prefer-inline')
+int _clampOpacityPercent(double value) {
+  if (value.isNaN || value <= 0.0) return 0;
+  if (value >= 100.0) return 100;
+  return value.round();
+}
+
+@pragma('vm:prefer-inline')
+int _clampUnitByte(double value) {
+  if (value.isNaN || value <= 0.0) return 0;
+  if (value >= 1.0) return 255;
+  return (value * 255.0).round();
+}
+
 class _Transform {
   _Transform(
     this.anchor,
@@ -232,11 +253,10 @@ class _FillEffect {
 
   int argb(double frame) {
     final rgb = color.at(frame);
-    int byte(double value) => (value.clamp(0.0, 1.0) * 255).round();
-    return (byte(opacity.scalar(frame)) << 24) |
-        (byte(rgb[0]) << 16) |
-        (byte(rgb[1]) << 8) |
-        byte(rgb[2]);
+    return (_clampUnitByte(opacity.scalar(frame)) << 24) |
+        (_clampUnitByte(rgb[0]) << 16) |
+        (_clampUnitByte(rgb[1]) << 8) |
+        _clampUnitByte(rgb[2]);
   }
 }
 
@@ -451,14 +471,16 @@ class _Layer {
       !hidden && (group != null || child != null) && frame >= ip && frame < op;
 
   int layerAlpha(double frame, int parentAlpha) =>
-      (parentAlpha * transform.opacity.scalar(frame).round() / 100)
+      (parentAlpha * _clampOpacityPercent(transform.opacity.scalar(frame)) / 100)
           .toInt()
           .clamp(0, 255);
 
   int singleMaskAlpha(double frame) {
     final ms = masks;
     if (ms != null && ms.length == 1 && ms[0].clipsToPathAlone) {
-      return (ms[0].opacity.scalar(frame) * 255 / 100).round().clamp(0, 255);
+      return (_clampPercent(ms[0].opacity.scalar(frame)) * 255 / 100)
+          .round()
+          .clamp(0, 255);
     }
     return 255;
   }
@@ -577,7 +599,7 @@ class _Layer {
     for (var i = 0; i < list.length; i++) {
       final m = list[i];
       if (m.mode == 'n') continue;
-      if (m.opacity.scalar(frame).round().clamp(0, 100) < 100) return true;
+      if (_clampOpacityPercent(m.opacity.scalar(frame)) < 100) return true;
     }
     return false;
   }
@@ -599,10 +621,9 @@ class _Layer {
     for (var i = 0; i < list.length; i++) {
       final m = list[i];
       if (m.mode == 'n') continue;
-      final mAlpha = (m.opacity.scalar(frame) * 255 / 100).round().clamp(
-        0,
-        255,
-      );
+      final mAlpha = (_clampPercent(m.opacity.scalar(frame)) * 255 / 100)
+          .round()
+          .clamp(0, 255);
       final p = m.path(frame);
       if (!started && m.mode == 's') {
         canvas.drawRect(bounds, opaqueWhite);
@@ -848,7 +869,7 @@ class _Group implements _PathSource, _Draw {
     if (isStatic && !_lastDrawBoundsFrame.isNaN) return _cachedDrawBounds;
     if (_lastDrawBoundsFrame == frame) return _cachedDrawBounds;
     _lastDrawBoundsFrame = frame;
-    if (transform.opacity.scalar(frame).round() <= 0) {
+    if (_clampOpacityPercent(transform.opacity.scalar(frame)) <= 0) {
       return _cachedDrawBounds = null;
     }
     Rect? acc;
@@ -861,7 +882,7 @@ class _Group implements _PathSource, _Draw {
 
   @override
   void draw(Canvas canvas, double frame, int alpha) {
-    alpha = (alpha * transform.opacity.scalar(frame).round() / 100)
+    alpha = (alpha * _clampOpacityPercent(transform.opacity.scalar(frame)) / 100)
         .round()
         .clamp(0, 255);
     if (alpha == 0) return;
@@ -1323,9 +1344,12 @@ class _PolyStarGeometry extends _Geometry {
     final or = outerRadius.scalar(frame);
     final os = outerRoundness.scalar(frame);
     final rawPts = points.scalar(frame);
+    final boundedPts = rawPts.isFinite
+        ? rawPts.clamp(1.0, 1024.0)
+        : (rawPts > 0 ? 1024.0 : 1.0);
 
     if (isStar) {
-      final pts = math.max(1.0, rawPts);
+      final pts = boundedPts;
       final ir = innerRadius?.scalar(frame) ?? 0.0;
       final isR = innerRoundness?.scalar(frame) ?? 0.0;
       var currentAngle = (rot - 90.0) * math.pi / 180.0;
@@ -1428,7 +1452,7 @@ class _PolyStarGeometry extends _Geometry {
       }
       close();
     } else {
-      final pts = math.max(1, rawPts.floor());
+      final pts = boundedPts.floor();
       var currentAngle = (rot - 90.0) * math.pi / 180.0;
       var anglePerPoint = 2.0 * math.pi / pts;
       if (reverse) anglePerPoint *= -1.0;
@@ -1568,7 +1592,7 @@ class _Style implements _Draw {
 
   @override
   Rect? drawBounds(double frame) {
-    if (opacity.scalar(frame).round() <= 0) return null;
+    if (_clampOpacityPercent(opacity.scalar(frame)) <= 0) return null;
     double pad = 0;
     if (stroke) {
       final w = width.scalar(frame);
@@ -1597,14 +1621,13 @@ class _Style implements _Draw {
   @override
   void draw(Canvas canvas, double frame, int alpha) {
     final c = color.at(frame);
-    final a = (alpha * opacity.scalar(frame).round() / 100).round().clamp(
-      0,
-      255,
-    );
+    final a = (alpha * _clampOpacityPercent(opacity.scalar(frame)) / 100)
+        .round()
+        .clamp(0, 255);
     if (a == 0) return;
-    final r = (c[0] * 255).round().clamp(0, 255);
-    final g = (c[1] * 255).round().clamp(0, 255);
-    final b = (c[2] * 255).round().clamp(0, 255);
+    final r = _clampUnitByte(c[0]);
+    final g = _clampUnitByte(c[1]);
+    final b = _clampUnitByte(c[2]);
     final argb = (a << 24) | (r << 16) | (g << 8) | b;
     if (_lastArgb != argb) {
       _lastArgb = argb;

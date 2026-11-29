@@ -1054,4 +1054,334 @@ void main() {
       expect(comp.size, const ui.Size(256, 256));
     });
   });
+
+  group('Extreme finite easing and float32 packing bounds', () {
+    Map<String, dynamic> extremeTrack(num start, num end, double easeY) => {
+      'a': 1,
+      'k': [
+        {
+          't': 0,
+          's': [start],
+          'o': {
+            'x': [0.5],
+            'y': [easeY],
+          },
+          'i': {
+            'x': [0.5],
+            'y': [easeY],
+          },
+        },
+        {
+          't': 60,
+          's': [end],
+        },
+      ],
+    };
+
+    test(
+      'opacity 50->75 with finite easing Y=1e40 (and -1e40, 1e308) renders without throwing on Canvas and Tier B',
+      () async {
+        for (final (easeY, expectedCenterAlpha) in [
+          (1e40, 255),
+          (1e308, 255),
+          (-1e40, 0),
+        ]) {
+          final doc = _docWithLayers([
+            _shapeLayer(
+              1,
+              [
+                rectangle(128, 128, 128, 128),
+                fill([1, 0, 0]),
+              ],
+              ks: {
+                'a': constant([0, 0]),
+                'p': constant([0, 0]),
+                's': constant([100, 100]),
+                'r': constant(0),
+                'o': extremeTrack(50, 75, easeY),
+              },
+            ),
+          ]);
+          final comp = FastLottieComposition.fromBytes(
+            Uint8List.fromList(utf8.encode(jsonEncode(doc))),
+          );
+          final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+          addTearDown(player.dispose);
+
+          final canvasRgba = await render(
+            (c) => player.draw(
+              c,
+              const ui.Rect.fromLTWH(0, 0, 256, 256),
+              0.5,
+              useFrameRate: false,
+            ),
+          );
+          final canvasCenter = (128 * 256 + 128) * 4;
+          expect(
+            canvasRgba[canvasCenter + 3],
+            expectedCenterAlpha,
+            reason: 'Canvas alpha for easeY=$easeY',
+          );
+
+          final swCenter = (32 * 64 + 32) * 4;
+          for (final useNative in [false, true]) {
+            final session = FastLottieSoftwareSession(
+              comp,
+              pixelWidth: 64,
+              pixelHeight: 64,
+              preferNative: useNative,
+            );
+            final Uint8List sw;
+            try {
+              session.renderFrame(30);
+              sw = Uint8List.fromList(Uint8List.sublistView(session.pixels));
+            } finally {
+              session.dispose();
+            }
+            expect(
+              sw[swCenter + 3],
+              expectedCenterAlpha,
+              reason: 'SW(native=$useNative) alpha for easeY=$easeY',
+            );
+          }
+        }
+      },
+    );
+
+    test(
+      'extreme easing on group/style/mask opacity, color, gradient stops, transform, and polystar stays finite',
+      () async {
+        final doc = _docWithLayers([
+          {
+            ..._shapeLayer(
+              1,
+              [
+                {
+                  'ty': 'gr',
+                  'it': [
+                    {
+                      'ty': 'sr',
+                      'sy': 1,
+                      'pt': extremeTrack(5, 8, 1e40),
+                      'p': constant([128, 128]),
+                      'r': constant(0),
+                      'ir': constant(20),
+                      'is': constant(0),
+                      'or': constant(60),
+                      'os': constant(0),
+                    },
+                    {
+                      'ty': 'fl',
+                      'c': {
+                        'a': 1,
+                        'k': [
+                          {
+                            't': 0,
+                            's': [0.2, 0.4, 0.6],
+                            'o': {
+                              'x': [0.5],
+                              'y': [1e40],
+                            },
+                            'i': {
+                              'x': [0.5],
+                              'y': [1e40],
+                            },
+                          },
+                          {
+                            't': 60,
+                            's': [0.8, 0.9, 1.0],
+                          },
+                        ],
+                      },
+                      'o': extremeTrack(40, 80, 1e40),
+                      'r': 1,
+                    },
+                    {
+                      'ty': 'gf',
+                      'o': extremeTrack(30, 90, 1e40),
+                      'r': 1,
+                      't': 1,
+                      's': constant([0, 0]),
+                      'e': constant([256, 256]),
+                      'g': {
+                        'p': 2,
+                        'k': {
+                          'a': 1,
+                          'k': [
+                            {
+                              't': 0,
+                              's': [0, 1, 0, 0, 1, 0, 0, 1, 0, 0.2, 1, 0.8],
+                              'o': {
+                                'x': [0.5],
+                                'y': [1e40],
+                              },
+                              'i': {
+                                'x': [0.5],
+                                'y': [1e40],
+                              },
+                            },
+                            {
+                              't': 60,
+                              's': [0, 0, 1, 0, 1, 1, 1, 0, 0, 0.9, 1, 1.0],
+                            },
+                          ],
+                        },
+                      },
+                    },
+                    {
+                      'ty': 'tr',
+                      'p': constant([0, 0]),
+                      'a': constant([0, 0]),
+                      's': {
+                        'a': 1,
+                        'k': [
+                          {
+                            't': 0,
+                            's': [100, 100],
+                            'o': {
+                              'x': [0.5, 0.5],
+                              'y': [1e40, 1e40],
+                            },
+                            'i': {
+                              'x': [0.5, 0.5],
+                              'y': [1e40, 1e40],
+                            },
+                          },
+                          {
+                            't': 60,
+                            's': [120, 120],
+                          },
+                        ],
+                      },
+                      'r': constant(0),
+                      'o': extremeTrack(50, 75, 1e40),
+                    },
+                  ],
+                },
+              ],
+            ),
+            'hasMask': true,
+            'masksProperties': [
+              {
+                'inv': false,
+                'mode': 'a',
+                'o': extremeTrack(50, 80, 1e40),
+                'pt': {
+                  'a': 0,
+                  'k': {
+                    'c': true,
+                    'v': [
+                      [0, 0],
+                      [256, 0],
+                      [256, 256],
+                      [0, 256],
+                    ],
+                    'i': [
+                      [0, 0],
+                      [0, 0],
+                      [0, 0],
+                      [0, 0],
+                    ],
+                    'o': [
+                      [0, 0],
+                      [0, 0],
+                      [0, 0],
+                      [0, 0],
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        ]);
+
+        final comp = FastLottieComposition.fromBytes(
+          Uint8List.fromList(utf8.encode(jsonEncode(doc))),
+        );
+        final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+        addTearDown(player.dispose);
+
+        final canvas = await render(
+          (c) => player.draw(
+            c,
+            const ui.Rect.fromLTWH(0, 0, 256, 256),
+            0.5,
+            useFrameRate: false,
+          ),
+        );
+        expect(canvas.length, 256 * 256 * 4);
+        final sw = debugRenderSoftwareFrame(
+          comp,
+          30,
+          pixelWidth: 64,
+          pixelHeight: 64,
+        );
+        expect(sw.length, 64 * 64 * 4);
+      },
+    );
+
+    test(
+      'compile rejects float64 track values that overflow Float32List packing',
+      () {
+        final overflowOpacity = _docWithLayers([
+          _shapeLayer(
+            1,
+            [
+              rectangle(128, 128, 64, 64),
+              fill([1, 0, 0]),
+            ],
+            ks: {
+              'a': constant([0, 0]),
+              'p': constant([0, 0]),
+              's': constant([100, 100]),
+              'r': constant(0),
+              'o': constant(1e40),
+            },
+          ),
+        ]);
+        expect(
+          () => FastLottieComposition.fromBytes(
+            Uint8List.fromList(utf8.encode(jsonEncode(overflowOpacity))),
+          ),
+          throwsA(isA<UnsupportedLottieException>()),
+        );
+
+        final overflowPackedBezier = _docWithLayers([
+          _shapeLayer(1, [
+            {
+              'ty': 'sh',
+              'ks': {
+                'a': 0,
+                'k': {
+                  'c': true,
+                  'v': [
+                    [1e40, 0],
+                    [10, 0],
+                    [10, 10],
+                  ],
+                  'i': [
+                    [0, 0],
+                    [0, 0],
+                    [0, 0],
+                  ],
+                  'o': [
+                    [0, 0],
+                    [0, 0],
+                    [0, 0],
+                  ],
+                },
+              },
+            },
+            fill([1, 0, 0]),
+          ]),
+        ]);
+        expect(
+          () => FastLottieComposition.fromBytes(
+            Uint8List.fromList(utf8.encode(jsonEncode(overflowPackedBezier))),
+          ),
+          throwsA(isA<UnsupportedLottieException>()),
+        );
+      },
+    );
+  });
 }

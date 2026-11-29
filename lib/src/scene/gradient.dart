@@ -162,10 +162,10 @@ class _GradientSpec {
         }
         _scratchOffsets[merged] = p;
         _scratchArgb[merged] =
-            ((af * 255).round().clamp(0, 255) << 24) |
-            ((rf * 255).round().clamp(0, 255) << 16) |
-            ((gf * 255).round().clamp(0, 255) << 8) |
-            (bf * 255).round().clamp(0, 255);
+            (_clampUnitByte(af) << 24) |
+            (_clampUnitByte(rf) << 16) |
+            (_clampUnitByte(gf) << 8) |
+            _clampUnitByte(bf);
         merged++;
       }
     }

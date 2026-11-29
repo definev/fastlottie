@@ -43,6 +43,21 @@ const _useNativeBezier = bool.fromEnvironment(
   defaultValue: true,
 );
 
+/// Monotonic version of FastLottie's software rasterization and scene
+/// evaluation pixel semantics, independent of the `.flcache` container format
+/// version ([BitstreamStore.version]).
+///
+/// Bump this whenever a renderer or evaluator change can alter output pixels
+/// for the same compiled scene (`contentKey`), so persisted `.flcache` files
+/// written by older releases are invalidated on upgrade instead of serving
+/// stale frames.
+///
+/// History:
+/// - 1: Legacy FLC1 v2 software rasterizer (clamped cubic-bezier easing t).
+/// - 2: Unbounded cubic-bezier anticipation/overshoot easing and isolated
+///      precomp blend backdrops.
+const int rasterSemanticsVersion = 2;
+
 typedef _SnapshotMetadata = ({
   double width,
   double height,

@@ -116,6 +116,18 @@ class _Compiler {
     return value.toDouble();
   }
 
+  double float32Number(dynamic value, _JsonPath path, [Object? segment]) {
+    final v = number(value, path, segment);
+    if (v.abs() > Track.maxFiniteFloat32) {
+      fail(switch (segment) {
+        int i => path.index(i),
+        String field => path.field(field),
+        _ => path,
+      }, 'Number exceeds float32 range');
+    }
+    return v;
+  }
+
   @pragma('vm:prefer-inline')
   int? _asInt(dynamic value) => value is int ? value : _asIntSlow(value);
 
@@ -919,12 +931,23 @@ class _Compiler {
         for (var n = 0; n < count; n++) {
           final p = n * 2;
           final index = offset + n * 6;
-          data[index] = vxy[p];
-          data[index + 1] = vxy[p + 1];
-          data[index + 2] = ixy[p];
-          data[index + 3] = ixy[p + 1];
-          data[index + 4] = oxy[p];
-          data[index + 5] = oxy[p + 1];
+          final vx = vxy[p], vy = vxy[p + 1];
+          final ix = ixy[p], iy = ixy[p + 1];
+          final ox = oxy[p], oy = oxy[p + 1];
+          if (!vx.isFinite ||
+              !vy.isFinite ||
+              !ix.isFinite ||
+              !iy.isFinite ||
+              !ox.isFinite ||
+              !oy.isFinite) {
+            fail(at, 'Number exceeds float32 range');
+          }
+          data[index] = vx;
+          data[index + 1] = vy;
+          data[index + 2] = ix;
+          data[index + 3] = iy;
+          data[index + 4] = ox;
+          data[index + 5] = oy;
         }
         return data;
       }
@@ -941,8 +964,8 @@ class _Compiler {
         if (item is! List || item.length != 2) {
           fail(at, 'Expected 2D path point');
         }
-        data[index] = number(item[0], at);
-        data[index + 1] = number(item[1], at);
+        data[index] = float32Number(item[0], at);
+        data[index + 1] = float32Number(item[1], at);
       }
 
       for (var n = 0; n < v.length; n++) {
@@ -1355,9 +1378,9 @@ class _Compiler {
         }
         final values = _trackValues(at, output, raw.length, width);
         for (var i = 0; i < raw.length; i++) {
-          var value = number(raw[i], at);
+          var value = float32Number(raw[i], at, i);
           if (i < count * 4 && i % 4 != 0) {
-            final v = (value * 255).round().clamp(0, 255) / 255;
+            final v = _clampUnitByte(value) / 255;
             value = v <= .04045
                 ? v / 12.92
                 : math.pow((v + .055) / 1.055, 2.4).toDouble();
@@ -1445,14 +1468,14 @@ class _Compiler {
         fail(path, 'Expected $dimensions components');
       }
       for (var i = 0; i < dimensions; i++) {
-        data[offset + i] = number(raw[i], path, i);
+        data[offset + i] = float32Number(raw[i], path, i);
       }
       if (dimensions == 2 && raw.length > 2 && number(raw[2], path) != z) {
         fail(path, 'Non-planar component');
       }
     } else {
       if (dimensions != 1) fail(path, 'Expected $dimensions components');
-      data[offset] = number(raw, path, 0);
+      data[offset] = float32Number(raw, path, 0);
     }
     return data;
   }
@@ -1647,7 +1670,7 @@ class _Compiler {
     if (dimensions != 2 && value.any((n) => n != 0)) {
       fail(at.field(name), 'Spatial tangent on non-position');
     }
-    final x = number(value[0], at), y = number(value[1], at);
+    final x = float32Number(value[0], at), y = float32Number(value[1], at);
     if (output != null) {
       output[offset] = x;
       output[offset + 1] = y;

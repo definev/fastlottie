@@ -3,10 +3,14 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:fastlottie/fastlottie.dart';
+import 'package:fastlottie/src/cache/bitstream_cache.dart';
+import 'package:fastlottie/src/raster/raster_core.dart'
+    show rasterSemanticsVersion;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fastlottie_test.dart' show fixture, render;
+import 'path_ops_test.dart' show constant, fill, rectangle;
 
 void _record(
   FastLottiePlayer player,
@@ -527,6 +531,179 @@ void main() {
       expect(cache.lastError, isNull);
       expect(cache.entries, 3);
       expect(cache.vectorRasterizedFrames, greaterThanOrEqualTo(3));
+    },
+  );
+
+  testWidgets(
+    'invalidates legacy FLC1 v2 disk cache on upgrade instead of serving stale overshoot frames',
+    (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('fastlottie_upg_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      // Exact overshoot/anticipation fixture whose pixels changed between the
+      // legacy clamped-easing renderer (FLC1 v2) and the current renderer.
+      final doc = {
+        'v': '5.5.0',
+        'fr': 60,
+        'ip': 0,
+        'op': 60,
+        'w': 256,
+        'h': 256,
+        'layers': [
+          {
+            'ind': 1,
+            'ty': 4,
+            'ip': 0,
+            'op': 60,
+            'st': 0,
+            'ks': {
+              'a': constant([0, 0]),
+              'p': constant([128, 128]),
+              's': {
+                'a': 1,
+                'k': [
+                  {
+                    't': 0,
+                    's': [50, 50, 100],
+                    'o': {
+                      'x': [0.5, 0.5],
+                      'y': [-1.5, -1.5],
+                    },
+                    'i': {
+                      'x': [0.5, 0.5],
+                      'y': [2.5, 2.5],
+                    },
+                  },
+                  {
+                    't': 60,
+                    's': [100, 100, 100],
+                  },
+                ],
+              },
+              'r': constant(0),
+              'o': constant(100),
+            },
+            'shapes': [
+              rectangle(0, 0, 50, 50),
+              fill([1, 0, 0]),
+            ],
+          },
+        ],
+      };
+
+      final comp = FastLottieComposition.fromJson(doc);
+      const size = 256;
+      const frameCount = 60;
+      const frameBytes = size * size * 4;
+      final entryKey = formatBitstreamEntryKey(
+        comp.contentKey,
+        size,
+        size,
+        frameCount,
+      );
+
+      // Write a valid legacy FLC1 v2 file (32-byte header, version=2) seeding
+      // frame 12 with opaque red everywhere (simulating old clamped alpha=255
+      // at x=138) and frame 48 with transparent pixels (simulating old alpha=0
+      // at x=155).
+      const legacyHeaderSize = 32;
+      const slotSize = 16;
+      const payloadStart = legacyHeaderSize + frameCount * slotSize;
+      final staleF12 = Uint8List(frameBytes);
+      for (var i = 0; i < frameBytes; i += 4) {
+        staleF12[i + 2] = 255; // R
+        staleF12[i + 3] = 255; // A
+      }
+      final staleF48 = Uint8List(frameBytes); // All transparent.
+      final crc12 = BitstreamStore.crc31(staleF12, 0, frameBytes);
+      final crc48 = BitstreamStore.crc31(staleF48, 0, frameBytes);
+
+      final legacyFile = Uint8List(payloadStart + frameBytes * 2);
+      final hbd = ByteData.sublistView(legacyFile);
+      hbd.setUint32(0, BitstreamStore.magic, Endian.little);
+      hbd.setUint32(4, 2, Endian.little); // Legacy FLC1 version 2.
+      hbd.setInt32(8, size, Endian.little);
+      hbd.setInt32(12, size, Endian.little);
+      hbd.setInt32(16, frameCount, Endian.little);
+      hbd.setUint32(20, 0, Endian.little);
+      hbd.setUint32(24, 2, Endian.little);
+      hbd.setUint32(28, frameBytes, Endian.little);
+
+      final off12 = payloadStart;
+      final off48 = payloadStart + frameBytes;
+      hbd.setUint64(legacyHeaderSize + 12 * slotSize, off12, Endian.little);
+      hbd.setUint32(
+        legacyHeaderSize + 12 * slotSize + 8,
+        frameBytes,
+        Endian.little,
+      );
+      hbd.setUint32(
+        legacyHeaderSize + 12 * slotSize + 12,
+        (1 << 31) | (crc12 & 0x7FFFFFFF),
+        Endian.little,
+      );
+      hbd.setUint64(legacyHeaderSize + 48 * slotSize, off48, Endian.little);
+      hbd.setUint32(
+        legacyHeaderSize + 48 * slotSize + 8,
+        frameBytes,
+        Endian.little,
+      );
+      hbd.setUint32(
+        legacyHeaderSize + 48 * slotSize + 12,
+        (1 << 31) | (crc48 & 0x7FFFFFFF),
+        Endian.little,
+      );
+      legacyFile.setRange(off12, off12 + frameBytes, staleF12);
+      legacyFile.setRange(off48, off48 + frameBytes, staleF48);
+
+      final cacheFile = File('${tempDir.path}/$entryKey.flcache');
+      cacheFile.writeAsBytesSync(legacyFile);
+
+      final cache = FastLottieRasterCache(
+        diskCacheDirectory: tempDir.path,
+        framesPerStrip: 1,
+        workerCount: 1,
+        allowUiVectorFallback: false,
+      );
+      final player = FastLottiePlayer(comp, rasterCache: cache);
+      addTearDown(() {
+        player.dispose();
+        cache.dispose();
+      });
+
+      Future<Uint8List> drawFrame(int frameIndex) async {
+        final progress = frameIndex / frameCount;
+        _record(player, progress, size: size.toDouble());
+        await _drainPingPong(tester, cache);
+        return (await tester.runAsync(
+          () => render(
+            (canvas) => player.draw(
+              canvas,
+              const ui.Rect.fromLTWH(0, 0, 256, 256),
+              progress,
+            ),
+          ),
+        ))!;
+      }
+
+      // Frame 12 must render anticipation (alpha=0 at x=138, y=128), NOT stale 255.
+      final px12 = await drawFrame(12);
+      expect(px12[(128 * size + 128) * 4 + 3], 255);
+      expect(px12[(128 * size + 138) * 4 + 3], 0);
+
+      // Frame 48 must render overshoot (alpha=255 at x=155, y=128), NOT stale 0.
+      final px48 = await drawFrame(48);
+      expect(px48[(128 * size + 155) * 4 + 3], 255);
+      expect(px48[(128 * size + 168) * 4 + 3], 0);
+
+      // Verify the on-disk file was rebuilt in-place as FLC1 v3 with the
+      // current rasterSemanticsVersion.
+      expect(cache.vectorRasterizedFrames, greaterThanOrEqualTo(2));
+      final rebuilt = ByteData.sublistView(cacheFile.readAsBytesSync());
+      expect(rebuilt.getUint32(4, Endian.little), BitstreamStore.version);
+      expect(rebuilt.getUint32(32, Endian.little), rasterSemanticsVersion);
     },
   );
 }

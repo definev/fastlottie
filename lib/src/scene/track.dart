@@ -17,7 +17,7 @@ class Keyframes {
     this.easing,
     this.tangents,
     bool simd,
-  ) : simdValues = simd && !_isWeb && width >= 32
+  ) : simdValues = simd && !_isWeb && width >= 32 && _valuesSimdSafe(values)
           ? values.buffer.asFloat32x4List(
               values.offsetInBytes,
               values.length ~/ 4,
@@ -26,6 +26,14 @@ class Keyframes {
       _spatial = tangents == null || width < 2
           ? null
           : List<_SpatialCurve?>.filled(times.length, null);
+
+  static bool _valuesSimdSafe(Float32List values) {
+    for (var i = 0; i < values.length; i++) {
+      final v = values[i];
+      if (!v.isFinite || v.abs() > 1e18) return false;
+    }
+    return true;
+  }
 
   static final _SpatialCurve _noSpatial = _SpatialCurve._none();
 
@@ -93,11 +101,37 @@ class Keyframes {
       final candidate = slope.abs() > 1e-7 ? t - error / slope : -1.0;
       t = candidate > lo && candidate < hi ? candidate : (lo + hi) * .5;
     }
-    return bezier(t, y1, y2);
+    // Evaluate y(t) in Bernstein form rather than Horner monomials: for
+    // t in [0, 1], each basis weight is non-negative and their sum is <= 1,
+    // so finite Float64 control points (even 1e308) cannot overflow or cancel
+    // into NaN.
+    final mt = 1.0 - t;
+    return 3.0 * mt * mt * t * y1 + 3.0 * mt * t * t * y2 + t * t * t;
   }
 }
 
 class Track {
+  /// Largest finite IEEE 754 binary32 value. Track storage and sampling clamp
+  /// extrapolated values into `[-maxFiniteFloat32, maxFiniteFloat32]` so
+  /// `Float32List` outputs never overflow to `Infinity` or `NaN`.
+  static const double maxFiniteFloat32 = 3.4028234663852886e+38;
+
+  @pragma('vm:prefer-inline')
+  static double _clampFloat32(double value) {
+    if (value > maxFiniteFloat32) return maxFiniteFloat32;
+    if (value < -maxFiniteFloat32) return -maxFiniteFloat32;
+    return value.isNaN ? 0.0 : value;
+  }
+
+  @pragma('vm:prefer-inline')
+  static double _lerpFloat32(double start, double end, double t) {
+    if (start == end) return start;
+    final value = start + (end - start) * t;
+    if (value > maxFiniteFloat32) return maxFiniteFloat32;
+    if (value < -maxFiniteFloat32) return -maxFiniteFloat32;
+    return value.isNaN ? start : value;
+  }
+
   static final Float32List _emptyOutput = Float32List(0);
   static final Track zero = Track.constantValues(Float32List.fromList([0.0]));
   static final Track one = Track.constantValues(Float32List.fromList([1.0]));
@@ -256,8 +290,14 @@ class Track {
     final t = linear ? fraction : data.ease(easeOffset, fraction);
     final spatial = data._spatialAt(key);
     if (spatial != null) {
-      spatial.sample(t.clamp(0.0, 1.0), output);
-    } else if (simd && !_isWeb && len >= 32 && easeCount <= 1) {
+      spatial.sample(t.isNaN ? 0.0 : t.clamp(0.0, 1.0), output);
+    } else if (simd &&
+        !_isWeb &&
+        len >= 32 &&
+        easeCount <= 1 &&
+        data.simdValues != null &&
+        t.isFinite &&
+        t.abs() <= 1e6) {
       final tv = Float32x4.splat(t);
       final vectors = data.simdValues!;
       final av = a ~/ 4, bv = b ~/ 4;
@@ -266,42 +306,37 @@ class Track {
         ov[i] = vectors[av + i] + (vectors[bv + i] - vectors[av + i]) * tv;
       }
       for (var i = ov.length * 4; i < len; i++) {
-        output[i] = values[a + i] + (values[b + i] - values[a + i]) * tv.x;
+        output[i] = _lerpFloat32(values[a + i], values[b + i], tv.x);
       }
     } else if (gamma) {
       for (var i = 0; i < len; i++) {
         final p = easeCount > 1 && !linear
             ? data.ease(easeOffset + 4 * (i % easeCount), fraction)
             : t;
+        final clampedP = p.isNaN ? 0.0 : p.clamp(0.0, 1.0);
         final aLin = srgbToLinear(values[a + i]);
         final bLin = srgbToLinear(values[b + i]);
-        output[i] = linearToSrgb(aLin + (bLin - aLin) * p.clamp(0.0, 1.0));
+        output[i] = linearToSrgb(aLin + (bLin - aLin) * clampedP);
       }
     } else if (easeCount <= 1 || linear) {
       var i = 0, ai = a, bi = b;
       final len4 = len - 3;
       while (i < len4) {
-        final s0 = values[ai], e0 = values[bi];
-        output[i] = s0 == e0 ? s0 : s0 + (e0 - s0) * t;
-        final s1 = values[ai + 1], e1 = values[bi + 1];
-        output[i + 1] = s1 == e1 ? s1 : s1 + (e1 - s1) * t;
-        final s2 = values[ai + 2], e2 = values[bi + 2];
-        output[i + 2] = s2 == e2 ? s2 : s2 + (e2 - s2) * t;
-        final s3 = values[ai + 3], e3 = values[bi + 3];
-        output[i + 3] = s3 == e3 ? s3 : s3 + (e3 - s3) * t;
+        output[i] = _lerpFloat32(values[ai], values[bi], t);
+        output[i + 1] = _lerpFloat32(values[ai + 1], values[bi + 1], t);
+        output[i + 2] = _lerpFloat32(values[ai + 2], values[bi + 2], t);
+        output[i + 3] = _lerpFloat32(values[ai + 3], values[bi + 3], t);
         i += 4;
         ai += 4;
         bi += 4;
       }
       for (; i < len; i++, ai++, bi++) {
-        final start = values[ai], end = values[bi];
-        output[i] = start == end ? start : start + (end - start) * t;
+        output[i] = _lerpFloat32(values[ai], values[bi], t);
       }
     } else {
       for (var i = 0; i < len; i++) {
         final p = data.ease(easeOffset + 4 * (i % easeCount), fraction);
-        final start = values[a + i], end = values[b + i];
-        output[i] = start == end ? start : start + (end - start) * p;
+        output[i] = _lerpFloat32(values[a + i], values[b + i], p);
       }
     }
     return output;
@@ -318,10 +353,10 @@ class _SpatialCurve {
     : points = Float32List.fromList([
         values[a],
         values[a + 1],
-        values[a] + tangents[t],
-        values[a + 1] + tangents[t + 1],
-        values[b] + tangents[t + 2],
-        values[b + 1] + tangents[t + 3],
+        Track._clampFloat32(values[a] + tangents[t]),
+        Track._clampFloat32(values[a + 1] + tangents[t + 1]),
+        Track._clampFloat32(values[b] + tangents[t + 2]),
+        Track._clampFloat32(values[b + 1] + tangents[t + 3]),
         values[b],
         values[b + 1],
       ]),
@@ -330,8 +365,9 @@ class _SpatialCurve {
     for (var i = 1; i < lengths.length; i++) {
       final t = i / (lengths.length - 1);
       final nx = _coordinate(t, 0), ny = _coordinate(t, 1);
-      lengths[i] =
-          lengths[i - 1] + math.sqrt((nx - x) * (nx - x) + (ny - y) * (ny - y));
+      final dx = nx - x, dy = ny - y;
+      final seg = math.sqrt(dx * dx + dy * dy);
+      lengths[i] = Track._clampFloat32(lengths[i - 1] + (seg.isFinite ? seg : 0.0));
       x = nx;
       y = ny;
     }
@@ -340,10 +376,12 @@ class _SpatialCurve {
   final Float32List lengths;
   double _coordinate(double t, int axis) {
     final u = 1 - t;
-    return u * u * u * points[axis] +
-        3 * u * u * t * points[2 + axis] +
-        3 * u * t * t * points[4 + axis] +
-        t * t * t * points[6 + axis];
+    return Track._clampFloat32(
+      u * u * u * points[axis] +
+          3 * u * u * t * points[2 + axis] +
+          3 * u * t * t * points[4 + axis] +
+          t * t * t * points[6 + axis],
+    );
   }
 
   void sample(double fraction, Float32List output) {
