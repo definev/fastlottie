@@ -4,7 +4,7 @@
 // `tool/benchmark_web_targets.mjs` in Node (v26+ or --experimental-wasm-exnref).
 //
 // Deliberately links scene snapshots, RasterWorkspace, NativePixelBuffer,
-// BitstreamStore, Lz4Codec, TilePlaybackPage, and MergePaths so TFA sees the
+// BitstreamStore, Lz4Codec, and MergePaths so TFA sees the
 // same typed-data class hierarchy as a real Flutter Web Wasm application.
 import 'dart:convert';
 import 'dart:js_interop';
@@ -12,7 +12,6 @@ import 'dart:typed_data';
 
 import 'package:fastlottie/src/cache/bitstream_cache.dart';
 import 'package:fastlottie/src/cache/lz4.dart';
-import 'package:fastlottie/src/cache/tile_playback.dart';
 import 'package:fastlottie/src/platform/simd_stub.dart'
     if (dart.library.ffi) 'package:fastlottie/src/platform/simd_io.dart'
     if (dart.library.js_interop) 'package:fastlottie/src/platform/simd_wasm.dart';
@@ -100,7 +99,6 @@ void main() {
   final monoBytes = Uint8List(byteCount);
   final store = BitstreamStore(maximumRamBytes: 16 * 1024 * 1024);
   final lz4 = Lz4Scratch();
-  final cursor = TilePlaybackCursor();
 
   // Keep NativePixelBuffer.slice reachable so TFA mirrors a real app.
   final activeBuf = pixels.slice(0, pxCount);
@@ -155,38 +153,6 @@ void main() {
     //    monomorphic worker byte path.
     renderSceneSoftware(scene, lastFrame, activeBuf, width, height, ws);
     _unpackU32ToU8(activeBuf.typedList, pxCount, monoBytes);
-
-    // Warm cache + verify TilePlaybackPage links into TFA.
-    for (var f = 0; f < 4; f++) {
-      store.storeFrame(
-        entryKey: 'tp_$name',
-        width: width,
-        height: height,
-        totalFrames: 4,
-        poster: false,
-        frameIndex: f,
-        srcBgra: monoBytes,
-        scratch: lz4,
-      );
-    }
-    store.preparePlaybackPage(
-      entryKey: 'tp_$name',
-      width: width,
-      height: height,
-      totalFrames: 4,
-      frameIndex: 0,
-    );
-    store.tryReadFrame(
-      entryKey: 'tp_$name',
-      width: width,
-      height: height,
-      totalFrames: 4,
-      poster: false,
-      frameIndex: 0,
-      dstBgra: monoBytes,
-      cursor: cursor,
-    );
-    store.evictEntryRam('tp_$name');
 
     // Measure storeFrame (including Uint32 -> Uint8 unpack).
     var compressedBytes = 0;

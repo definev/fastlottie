@@ -417,4 +417,254 @@ void main() {
       }
     },
   );
+
+  test(
+    'Direct vector mode isolates non-normal blend modes over opaque backgrounds',
+    () async {
+      const rect = ui.Rect.fromLTWH(0, 0, 256, 256);
+
+      Future<List<int>> compositeTransparentOverWhite(
+        void Function(ui.Canvas) draw,
+      ) async {
+        final recorder = ui.PictureRecorder();
+        draw(ui.Canvas(recorder));
+        final picture = recorder.endRecording();
+        final image = await picture.toImage(256, 256);
+        picture.dispose();
+        try {
+          return await render((canvas) {
+            canvas.drawRect(
+              rect,
+              ui.Paint()..color = const ui.Color(0xFFFFFFFF),
+            );
+            canvas.drawImage(image, ui.Offset.zero, ui.Paint());
+          });
+        } finally {
+          image.dispose();
+        }
+      }
+
+      Future<List<int>> drawOverWhite(void Function(ui.Canvas) draw) =>
+          render((canvas) {
+            canvas.drawRect(
+              rect,
+              ui.Paint()..color = const ui.Color(0xFFFFFFFF),
+            );
+            draw(canvas);
+          });
+
+      // Party Popper (emoji_u1f389.tgs) has a bottom layer with bm: 10
+      // (difference); without composition-level saveLayer isolation, drawing
+      // onto an opaque white card inverts the golden cone to bright blue.
+      final bmStickers = [
+        '$tgsCorpusPath/NotoEmoji/emoji_u1f389.tgs',
+        '$tgsCorpusPath/NotoEmoji/emoji_u1f393.tgs',
+        '$tgsCorpusPath/NotoEmoji/emoji_u1f3c1.tgs',
+        '$tgsCorpusPath/NotoEmoji/emoji_u1f3f3_fe0f.tgs',
+        '$tgsCorpusPath/NotoEmoji/emoji_u1f3f4.tgs',
+        '$tgsCorpusPath/NotoEmoji/emoji_u1f426_200d_1f525.tgs',
+        '$tgsCorpusPath/NotoEmoji/emoji_u26ce.tgs',
+      ];
+
+      final sharedPictures = FastLottiePictureCache(
+        maximumCommands: 1 << 28,
+        bypassOversizedLoops: false,
+      );
+      addTearDown(sharedPictures.dispose);
+
+      for (final path in bmStickers) {
+        final comp = FastLottieComposition.fromBytes(
+          File(path).readAsBytesSync(),
+        );
+        final uncached = FastLottiePlayer(comp, cache: FastLottieCache.none);
+        final cached = FastLottiePlayer(
+          comp,
+          cache: FastLottieCache.unbounded,
+          pictureCache: sharedPictures,
+        );
+        addTearDown(() {
+          uncached.dispose();
+          cached.dispose();
+        });
+
+        for (final progress in [0.0, 0.5]) {
+          final expected = await compositeTransparentOverWhite(
+            (c) => uncached.draw(c, rect, progress, useFrameRate: false),
+          );
+          final actualUncached = await drawOverWhite(
+            (c) => uncached.draw(c, rect, progress, useFrameRate: false),
+          );
+          // Warm pictureCache first, then verify cached replay too.
+          await drawOverWhite(
+            (c) => cached.draw(c, rect, progress, useFrameRate: false),
+          );
+          final actualCached = await drawOverWhite(
+            (c) => cached.draw(c, rect, progress, useFrameRate: false),
+          );
+
+          var badUncached = 0;
+          var badCached = 0;
+          for (var i = 0; i < expected.length; i += 4) {
+            for (var c = 0; c < 3; c++) {
+              if ((actualUncached[i + c] - expected[i + c]).abs() > 8) {
+                badUncached++;
+                break;
+              }
+            }
+            for (var c = 0; c < 3; c++) {
+              if ((actualCached[i + c] - expected[i + c]).abs() > 8) {
+                badCached++;
+                break;
+              }
+            }
+          }
+          expect(
+            badUncached,
+            0,
+            reason: '$path at p=$progress leaked blend mode to white canvas',
+          );
+          expect(
+            badCached,
+            0,
+            reason:
+                '$path at p=$progress leaked cached picture blend mode to white canvas',
+          );
+
+          if (path.endsWith('emoji_u1f389.tgs') && progress == 0.0) {
+            var warmConePixels = 0;
+            var invertedBluePixels = 0;
+            for (var i = 0; i < actualUncached.length; i += 4) {
+              final r = actualUncached[i];
+              final g = actualUncached[i + 1];
+              final b = actualUncached[i + 2];
+              if (r > 220 && g > 150 && b < 40) warmConePixels++;
+              if (b > 220 && r < 40 && g < 100) invertedBluePixels++;
+            }
+            expect(warmConePixels, greaterThan(5000));
+            expect(invertedBluePixels, 0);
+          }
+        }
+      }
+
+      // Synthetic single-layer difference composition (no tgs dependency).
+      final synthetic = FastLottieComposition.fromJson({
+        'v': '5.5.0',
+        'fr': 60,
+        'ip': 0,
+        'op': 60,
+        'w': 256,
+        'h': 256,
+        'layers': [
+          shapeLayer(
+            index: 1,
+            bm: 10,
+            color: [1.0, 0.75, 0.0],
+            x: 128,
+            y: 128,
+            w: 128,
+            h: 128,
+          ),
+        ],
+      });
+      final player = FastLottiePlayer(synthetic, cache: FastLottieCache.none);
+      addTearDown(player.dispose);
+      final expected = await compositeTransparentOverWhite(
+        (c) => player.draw(c, rect, 0, useFrameRate: false),
+      );
+      final actual = await drawOverWhite(
+        (c) => player.draw(c, rect, 0, useFrameRate: false),
+      );
+      for (var i = 0; i < expected.length; i += 4) {
+        expect((actual[i] - expected[i]).abs(), lessThanOrEqualTo(4));
+        expect((actual[i + 1] - expected[i + 1]).abs(), lessThanOrEqualTo(4));
+        expect((actual[i + 2] - expected[i + 2]).abs(), lessThanOrEqualTo(4));
+      }
+    },
+  );
+
+  test(
+    'Matte layer with non-normal blendMode renders consistently across frames',
+    () async {
+      const rect = ui.Rect.fromLTWH(0, 0, 256, 256);
+      final matteLayer = shapeLayer(
+        index: 1,
+        bm: 0,
+        color: [1.0, 1.0, 1.0],
+        x: 128,
+        y: 128,
+        w: 80,
+        h: 80,
+      )..['td'] = 1;
+      final blendedMaskedLayer = shapeLayer(
+        index: 2,
+        bm: 10, // difference
+        color: [1.0, 0.0, 0.0],
+        x: 128,
+        y: 128,
+        w: 160,
+        h: 160,
+      )..['tt'] = 1;
+      final backdropLayer = shapeLayer(
+        index: 3,
+        bm: 0,
+        color: [0.0, 1.0, 0.0],
+        x: 128,
+        y: 128,
+        w: 200,
+        h: 200,
+      );
+
+      final comp = FastLottieComposition.fromJson({
+        'v': '5.5.0',
+        'fr': 60,
+        'ip': 0,
+        'op': 60,
+        'w': 256,
+        'h': 256,
+        'layers': [matteLayer, blendedMaskedLayer, backdropLayer],
+      });
+      final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      addTearDown(player.dispose);
+
+      Future<List<int>> drawWhite(double progress) => render((canvas) {
+        canvas.drawRect(rect, ui.Paint()..color = const ui.Color(0xFFFFFFFF));
+        player.draw(canvas, rect, progress, useFrameRate: false);
+      });
+
+      final f0First = await drawWhite(0.0);
+      final f15 = await drawWhite(0.25);
+      final f0Repeat = await drawWhite(0.0);
+
+      // Frame 0 and subsequent frames must stay identical (no contentPaint mutation).
+      expect(f15, f0First);
+      expect(f0Repeat, f0First);
+
+      // Inside matte: red difference green = yellow (255, 255, 0).
+      final center = (128 * 256 + 128) * 4;
+      expect(f0First[center], 255);
+      expect(f0First[center + 1], 255);
+      expect(f0First[center + 2], 0);
+      expect(f0First[center + 3], 255);
+
+      // Outside matte inside green backdrop: pure green (0, 255, 0).
+      final outer = (128 * 256 + 60) * 4;
+      expect(f0First[outer], 0);
+      expect(f0First[outer + 1], 255);
+      expect(f0First[outer + 2], 0);
+      expect(f0First[outer + 3], 255);
+
+      // Software rasterizer agrees on center & outer pixels.
+      final sw = debugRenderSoftwareFrame(
+        comp,
+        0,
+        pixelWidth: 256,
+        pixelHeight: 256,
+      );
+      // BGRA on little-endian macOS -> B=0, G=255, R=255, A=255 at center.
+      expect(sw[center + 3], 255);
+      expect(sw[center + 1], 255);
+      expect(sw[center + 2], 255);
+      expect(sw[center], 0);
+    },
+  );
 }

@@ -242,6 +242,14 @@ class Track {
     final fraction = dt <= 0
         ? 0.0
         : ((frame - times[key]) / dt).clamp(0.0, 1.0);
+    if (fraction <= 0.0) {
+      output.setRange(0, len, values, a);
+      return output;
+    }
+    if (fraction >= 1.0) {
+      output.setRange(0, len, values, b);
+      return output;
+    }
     final easeOffset = data.easeOffset(key);
     final easeCount = flags >> 4;
     final linear = flags & Keyframes.linearFlag != 0;
@@ -250,21 +258,15 @@ class Track {
     if (spatial != null) {
       spatial.sample(t.clamp(0.0, 1.0), output);
     } else if (simd && !_isWeb && len >= 32 && easeCount <= 1) {
-      if (t <= 0.0) {
-        output.setRange(0, len, values, a);
-      } else if (t >= 1.0) {
-        output.setRange(0, len, values, b);
-      } else {
-        final tv = Float32x4.splat(t);
-        final vectors = data.simdValues!;
-        final av = a ~/ 4, bv = b ~/ 4;
-        final ov = _outputSimd ??= output.buffer.asFloat32x4List(0, len ~/ 4);
-        for (var i = 0; i < ov.length; i++) {
-          ov[i] = vectors[av + i] + (vectors[bv + i] - vectors[av + i]) * tv;
-        }
-        for (var i = ov.length * 4; i < len; i++) {
-          output[i] = values[a + i] + (values[b + i] - values[a + i]) * tv.x;
-        }
+      final tv = Float32x4.splat(t);
+      final vectors = data.simdValues!;
+      final av = a ~/ 4, bv = b ~/ 4;
+      final ov = _outputSimd ??= output.buffer.asFloat32x4List(0, len ~/ 4);
+      for (var i = 0; i < ov.length; i++) {
+        ov[i] = vectors[av + i] + (vectors[bv + i] - vectors[av + i]) * tv;
+      }
+      for (var i = ov.length * 4; i < len; i++) {
+        output[i] = values[a + i] + (values[b + i] - values[a + i]) * tv.x;
       }
     } else if (gamma) {
       for (var i = 0; i < len; i++) {
@@ -276,40 +278,30 @@ class Track {
         output[i] = linearToSrgb(aLin + (bLin - aLin) * p.clamp(0.0, 1.0));
       }
     } else if (easeCount <= 1 || linear) {
-      if (t <= 0.0) {
-        output.setRange(0, len, values, a);
-      } else if (t >= 1.0) {
-        output.setRange(0, len, values, b);
-      } else {
-        var i = 0, ai = a, bi = b;
-        final len4 = len - 3;
-        while (i < len4) {
-          final s0 = values[ai], e0 = values[bi];
-          output[i] = s0 == e0 ? s0 : s0 + (e0 - s0) * t;
-          final s1 = values[ai + 1], e1 = values[bi + 1];
-          output[i + 1] = s1 == e1 ? s1 : s1 + (e1 - s1) * t;
-          final s2 = values[ai + 2], e2 = values[bi + 2];
-          output[i + 2] = s2 == e2 ? s2 : s2 + (e2 - s2) * t;
-          final s3 = values[ai + 3], e3 = values[bi + 3];
-          output[i + 3] = s3 == e3 ? s3 : s3 + (e3 - s3) * t;
-          i += 4;
-          ai += 4;
-          bi += 4;
-        }
-        for (; i < len; i++, ai++, bi++) {
-          final start = values[ai], end = values[bi];
-          output[i] = start == end ? start : start + (end - start) * t;
-        }
+      var i = 0, ai = a, bi = b;
+      final len4 = len - 3;
+      while (i < len4) {
+        final s0 = values[ai], e0 = values[bi];
+        output[i] = s0 == e0 ? s0 : s0 + (e0 - s0) * t;
+        final s1 = values[ai + 1], e1 = values[bi + 1];
+        output[i + 1] = s1 == e1 ? s1 : s1 + (e1 - s1) * t;
+        final s2 = values[ai + 2], e2 = values[bi + 2];
+        output[i + 2] = s2 == e2 ? s2 : s2 + (e2 - s2) * t;
+        final s3 = values[ai + 3], e3 = values[bi + 3];
+        output[i + 3] = s3 == e3 ? s3 : s3 + (e3 - s3) * t;
+        i += 4;
+        ai += 4;
+        bi += 4;
+      }
+      for (; i < len; i++, ai++, bi++) {
+        final start = values[ai], end = values[bi];
+        output[i] = start == end ? start : start + (end - start) * t;
       }
     } else {
       for (var i = 0; i < len; i++) {
         final p = data.ease(easeOffset + 4 * (i % easeCount), fraction);
         final start = values[a + i], end = values[b + i];
-        output[i] = p <= 0.0
-            ? start
-            : (p >= 1.0
-                  ? end
-                  : (start == end ? start : start + (end - start) * p));
+        output[i] = start == end ? start : start + (end - start) * p;
       }
     }
     return output;

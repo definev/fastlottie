@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:fastlottie/src/cache/bitstream_cache.dart';
 import 'package:fastlottie/src/cache/lz4.dart';
-import 'package:fastlottie/src/cache/tile_playback.dart';
 import 'package:fastlottie/src/platform/simd_stub.dart'
     if (dart.library.ffi) 'package:fastlottie/src/platform/simd_io.dart'
     if (dart.library.js_interop) 'package:fastlottie/src/platform/simd_wasm.dart'
@@ -326,7 +325,7 @@ void main() {
       Lz4Codec.shrinkWasmScratch();
     });
 
-    test('Snapshot decode, Track unroll4, and TilePlaybackPage keep exact pixel parity', () {
+    test('Snapshot decode, Track unroll4, and BitstreamStore keep exact pixel parity', () {
       for (final name in const [
         'icon.json',
         'features.json',
@@ -359,7 +358,7 @@ void main() {
           reason: '$name snapshot vs scalar parity',
         );
 
-        // Exercise BitstreamStore + TilePlaybackPage roundtrip.
+        // Exercise BitstreamStore roundtrip.
         final store = BitstreamStore(maximumRamBytes: 4 * 1024 * 1024);
         final lz4 = Lz4Scratch();
         final rawBytes = Uint8List.fromList(
@@ -377,15 +376,7 @@ void main() {
             scratch: lz4,
           );
         }
-        store.preparePlaybackPage(
-          entryKey: name,
-          width: w,
-          height: h,
-          totalFrames: 4,
-          frameIndex: 0,
-        );
         final decoded = Uint8List(w * h * 4);
-        final cursor = TilePlaybackCursor();
         expect(
           store.tryReadFrame(
             entryKey: name,
@@ -395,11 +386,10 @@ void main() {
             poster: false,
             frameIndex: 2,
             dstBgra: decoded,
-            cursor: cursor,
           ),
           isTrue,
         );
-        expect(decoded, orderedEquals(rawBytes), reason: '$name tile playback');
+        expect(decoded, orderedEquals(rawBytes), reason: '$name bitstream cache');
         store.shrinkScratch();
         store.dispose();
         px1.dispose();

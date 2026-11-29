@@ -80,9 +80,9 @@ final cache = FastLottieRasterCache(
 
 Enabled by default. For each cached frame payload, the worker computes a JS-safe
 64-bit content fingerprint `(fpHi, fpLo)` combining its CRC31 with an
-independent 32-bit multiplicative hash of the stored payload (cached in RAM and
-tile pages). For multi-frame strips, the worker folds its $K$ per-slot
-fingerprints in $O(K)$ without rescanning the uncompressed BGRA buffer.
+independent 32-bit multiplicative hash of the stored payload (cached in RAM).
+For multi-frame strips, the worker folds its $K$ per-slot fingerprints in $O(K)$
+without rescanning the uncompressed BGRA buffer.
 
 On the UI isolate, the coordinator retains only the last `(fpHi, fpLo)` pair and
 a non-owning reference to each entry's active front/back `ui.Image` (no pixel

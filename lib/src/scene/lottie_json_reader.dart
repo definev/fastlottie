@@ -359,13 +359,18 @@ final class _LottieUtf8JsonParser {
         p++;
       }
       if (p == expStart) return null;
+      final value = double.tryParse(String.fromCharCodes(b, start, p));
+      if (value == null || !value.isFinite) return null;
       _pos = p;
-      return double.tryParse(String.fromCharCodes(b, start, p));
+      return value;
+    }
+    if (overflow) {
+      final value = double.tryParse(String.fromCharCodes(b, start, p));
+      if (value == null || !value.isFinite) return null;
+      _pos = p;
+      return value;
     }
     _pos = p;
-    if (overflow) {
-      return double.tryParse(String.fromCharCodes(b, start, p));
-    }
     final value = fracDigits == 0
         ? mantissa.toDouble()
         : mantissa / _pow10[fracDigits];
@@ -442,7 +447,20 @@ final class _LottieUtf8JsonParser {
     }
     if (overflow) {
       final str = String.fromCharCodes(b, start, p);
-      return isFloat ? double.parse(str) : int.parse(str);
+      if (isFloat) {
+        final value = double.parse(str);
+        if (!value.isFinite) {
+          throw FormatException('Non-finite JSON number at $start');
+        }
+        return value;
+      }
+      final parsedInt = int.tryParse(str);
+      if (parsedInt != null) return parsedInt;
+      final parsedDouble = double.parse(str);
+      if (!parsedDouble.isFinite) {
+        throw FormatException('Non-finite JSON number at $start');
+      }
+      return parsedDouble;
     }
     final value = fracDigits == 0
         ? intVal.toDouble()

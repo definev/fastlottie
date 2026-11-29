@@ -3,9 +3,9 @@
 > **30-second summary:**  
 > `fastlottie` achieves smooth, low-overhead playback by splitting work into **two independent phases**:
 > 1. **Compile-Once Static Compilation:** Decodes `.json`/`.tgs` on a background isolate into a pure-Dart object graph (zero `dart:ui` dependencies), packs keyframes into columnar `TypedData`, and computes a deterministic 128-bit `contentKey`.
-> 2. **Off-UI Raster & Caching Pipeline:** Instead of rebuilding `ui.Path` objects and drawing complex vectors on the Flutter UI thread every frame, widgets default to offloading rasterization to a **Worker Pool** (assisted by **Native C / WebAssembly kernels**), compressing frames with **LZ4 / 16×16 tiles**, persisting them to disk (`.flcache`), and uploading vertical multi-frame **Mini-Strips** to the GPU so the UI thread only executes a single `canvas.drawImageRect`.
+> 2. **Off-UI Raster & Caching Pipeline:** Instead of rebuilding `ui.Path` objects and drawing complex vectors on the Flutter UI thread every frame, widgets default to offloading rasterization to a **Worker Pool** (assisted by **Native C / WebAssembly kernels**), compressing frames with **LZ4**, persisting them to disk (`.flcache`), and uploading vertical multi-frame **Mini-Strips** to the GPU so the UI thread only executes a single `canvas.drawImageRect`.
 
-Related documentation: [Native raster & warm playback](native-playback.md) · [Data layout & SIMD](data-layout.md) · [Playback optimization experiments](playback-experiments.md) · [Supported Lottie operations](supported-ops.md).
+Related documentation: [Native raster playback](native-playback.md) · [Data layout & SIMD](data-layout.md) · [Playback optimization experiments](playback-experiments.md) · [Supported Lottie operations](supported-ops.md).
 
 ---
 
@@ -45,7 +45,7 @@ flowchart TB
 
     subgraph Workers["5. Sharded Worker Pool & Native/Wasm Kernels"]
         POOL["worker_pool.dart: RasterWorkerPool\nNative: 2..4 Isolates (weighted least-loaded) | Web: 1..2 Web Workers\nProactive scene push when cold, max 24 scenes/shard"]
-        STORE["bitstream_cache.dart + tile_playback.dart + lz4.dart\nL1 RAM: LZ4 _ramLru + TilePlaybackPage (16x16 tiles)\nL2 Disk: .flcache (FLC1 v2, self-healing CRC31)"]
+        STORE["bitstream_cache.dart + lz4.dart\nL1 RAM: LZ4 _ramLru\nL2 Disk: .flcache (FLC1 v2, self-healing CRC31)"]
         RAST["software_scene.dart + native/*.c / fastlottie_simd.wasm\nAdaptive Bézier flattening (Fused Fill) -> PolyPath (SoA)\n24.8 fixed-point scanline (up to 262,144 native cells)\nSWAR / NEON / SSE2 / Wasm SIMD128 Premultiplied BGRA8888"]
         TIER2 <-->|"Mini-Strip BGRA8888\nTransferableTypedData + 64-bit dedup"| POOL
         POOL --> STORE
@@ -63,7 +63,7 @@ When [`FastLottiePlayer.draw`](../lib/src/flutter/player.dart) is called, FastLo
 | Tier | When Selected | How It Works | Trade-offs |
 | :--- | :--- | :--- | :--- |
 | **Tier A: Prewarmed GPU Frames** | `await player.prepareRaster(...)` has completed and `useFrameRate: true` | Pre-renders all source frames into `List<ui.Image>` on the GPU (1 frame if `isStatic`); each draw calls `canvas.drawImageRect`. | Lowest possible per-frame UI cost, at the expense of startup preparation time and VRAM (`32 MiB` default per player). |
-| **Tier B: Shared Mini-Strip Ping-Pong (Default)** | `usePipeline: true` (via shared `DefaultRasterCacheScope`) or a custom `rasterCache` + `useFrameRate: true` | Background workers software-rasterize $K$-frame vertical strips (**Mini-Strips**), store them in LZ4/tile caches, and maintain double-buffered `ui.Image` handles shared across identical widgets. | Best balance for lists, sticker grids, and chat feeds: very light UI thread, no scroll jank, hard VRAM cap (`32 MiB` default across the whole cache). |
+| **Tier B: Shared Mini-Strip Ping-Pong (Default)** | `usePipeline: true` (via shared `DefaultRasterCacheScope`) or a custom `rasterCache` + `useFrameRate: true` | Background workers software-rasterize $K$-frame vertical strips (**Mini-Strips**), store them in LZ4 RAM/disk caches, and maintain double-buffered `ui.Image` handles shared across identical widgets. | Best balance for lists, sticker grids, and chat feeds: very light UI thread, no scroll jank, hard VRAM cap (`32 MiB` default across the whole cache). |
 | **Tier C: Direct Vector Canvas & `ui.Picture` LRU** | `usePipeline: false`, `useFrameRate: false` (subframe interpolation), or cold miss with `allowUiVectorFallback: true` | Draws vectors directly onto `ui.Canvas`; when `rasterCache` is null and `useFrameRate: true`, caches up to `120` `ui.Picture` frames / `100,000` commands (or shares a `FastLottiePictureCache`). | Resolution-independent vector sharpness and subframe support, but heavier UI/GPU load when many complex animations run simultaneously. |
 
 ### Cache Miss Policy on Tier B (Preventing Scroll Jank)
@@ -90,7 +90,7 @@ sequenceDiagram
     participant Coord as _RasterCoordinator
     participant Pool as RasterWorkerPool (Host)
     participant Worker as Worker (Isolate / Web)
-    participant Store as BitstreamStore (RAM/Tile/Disk)
+    participant Store as BitstreamStore (LZ4 RAM/Disk)
     participant RLE as Software + Native/Wasm Raster
 
     Ticker->>Repaint: tick() (60Hz / 90Hz / 120Hz)
@@ -122,7 +122,7 @@ sequenceDiagram
 
     loop For each slot j in strip [0 .. count - 1]
         Worker->>Store: tryReadFrame(entryKey, srcIdx)
-        alt Hit TilePlaybackPage / RAM LZ4 / Disk .flcache (FLC1 v2)
+        alt Hit RAM LZ4 / Disk .flcache (FLC1 v2)
             Store-->>Worker: Decompress into BGRA8888 slice (sublistView)
         else Miss
             Worker->>RLE: renderSceneSoftware(scene, scnFrame, slot)
@@ -143,9 +143,6 @@ sequenceDiagram
         Coord->>Coord: _onImageDecoded() -> update buffers & _notifyUsers()
     else New image
         Coord->>Coord: ui.decodeImageFromPixels() -> _onImageDecoded() -> _notifyUsers()
-    end
-    opt Warm page (2..4 frames <= 65,536 px) hit on worker
-        Worker->>Store: preparePlaybackPage() (runs after sending reply!)
     end
 ```
 
@@ -228,17 +225,16 @@ Implemented in [`raster_cache.dart`](../lib/src/flutter/raster_cache.dart) and [
   - **Latest-Desire-Wins & Per-Shard Limits:** Each entry has at most `1` `inFlight` job and `1` `pending` slot (newer requests overwrite `pending`). On native platforms, each shard admits `1` job for cold entries without a front buffer (so scrolled-away requests stay cancellable on the host) and `2` jobs once a front buffer exists to feed lookahead.
   - **Zero-Host-RAM Duplicate Upload Skipping (`deduplicateImageUploads: true` by default):** Workers combine CRC31 with an independent 32-bit multiplicative hash on each compressed frame payload into a JS-safe 64-bit `(fpHi, fpLo)` fingerprint, folding $K$ slots in $O(K)$ without rescanning uncompressed BGRA pixels. The UI isolate retains only `(fpHi, fpLo)` and a non-owning reference to front/back `ui.Image` (**0 bytes of pixel RAM on host**); on a dimension + fingerprint match (~$2^{-64}$ collision probability), the host clones `image.clone()` and skips `ui.decodeImageFromPixels`. Setting `deduplicateImageUploads: false` disables worker fingerprinting as well.
 
-### 4.5. Worker Pool, 3-Tier Storage (Tiles + LZ4 RAM + `.flcache`) & Self-Healing
+### 4.5. Worker Pool, 2-Tier Storage (LZ4 RAM + `.flcache`) & Self-Healing
 
 - **Sharding & Scene Management (`lib/src/worker/worker_pool.dart`, `raster_worker.dart`):**
   - Native pools spawn `2..4` persistent isolates (based on `Platform.numberOfProcessors`, overridable `1..8`) routed by `FNV-1a(entryKey) % workerCount`. Web pools spawn `1..2` Web Workers (`hardwareConcurrency >= 4 ? 2 : 1`).
   - Because every request for a given `entryKey` always routes to the exact same shard, **each `.flcache` file has a single exclusive reader/writer worker**, completely eliminating file locking.
   - **Proactive Scene Registration:** If `entryKey` is absent from `_diskLru` (or disk cache is disabled) and not yet registered on the target shard, the host bundles `opRegisterScene` with the first request to eliminate a `repSceneMissing` round-trip. Each shard retains up to `maxWorkerScenes = 24` scenes and calls `releaseSceneIfCached()` to drop the scene and workspace caches as soon as `BitstreamStore.hasAllFrames()` becomes `true`.
 - **Canonical Cache Key (`formatBitstreamEntryKey`):** Keys use `${contentKey}_${width}x${height}_f$sourceFrameCount` (source frame count, `1` if static), so `poster`, `24 FPS`, `30 FPS`, `60 FPS`, `framesPerStrip: 1`, and `framesPerStrip: null` at the same physical size share 100% of compressed RAM and `.flcache` disk storage.
-- **L1 RAM — Compressed LRU + `TilePlaybackPage` (`bitstream_cache.dart`, `tile_playback.dart`):**
+- **L1 RAM — Compressed LRU (`bitstream_cache.dart`):**
   - Total compressed RAM budget defaults to `maximumCompressedMemoryBytes = 32 MiB`, divided evenly across worker shards.
   - `_ramLru` retains LZ4-compressed frames (or raw bytes when incompressible).
-  - For warm pages (`2..4` resident frames in `_ramLru`, up to $256 \times 256$ = `65,536` pixels/frame), after replying to the UI isolate, the worker attempts to build a `TilePlaybackPage`: partitioning frames into **16×16 pixel tiles** and deduplicating identical tiles (accepted only when changed tiles $\le 1/3$ and size fits within $\min(\text{ramLimit}/8, 2 \times \text{originalBytes})$). Both `_ramLru` and `_tilePages` share a unified `_ramClock` LRU, and `TilePlaybackCursor` allows single-frame workers to skip unchanged tiles in persistent output buffers.
 - **L2 Disk — `.flcache` (`FLC1` v2) & Self-Healing (`bitstream_cache.dart`, `lz4.dart`, `native/fastlottie_cache.c`):**
   - **File Layout (`<entryKey>.flcache`):**
     - *32-byte Header (Little-Endian):* `magic = 0x464C4331 ('FLC1')`, **`version = 2`**, `width`, `height`, `frameCount`, `flags` (`bit 0 = Completed`, `bit 1 = Poster`), `writtenCount`, `uncompressedFrameBytes`.
@@ -304,14 +300,13 @@ Implemented in [`raster_cache.dart`](../lib/src/flutter/raster_cache.dart) and [
 | `lib/src/worker/worker_messages.dart` | Internal opcodes and Dart records exchanged between pool and workers. |
 | `lib/src/worker/raster_browser.dart` / `web_worker_url.dart` / `stub.dart` | Web Worker lifecycle, cross-origin CDN `importScripts` Blob shim, Wasm asset loading, and inline fallback when workers fail or are disabled. |
 | `lib/src/worker/raster_web_protocol.dart` | Wire-format codec encoding Dart records into positional arrays with `Transferable ArrayBuffer`. |
-| `lib/src/cache/bitstream_cache.dart` | `BitstreamStore`: compressed RAM LRU, `TilePlaybackPage`, `.flcache` (`FLC1` v2) disk store, self-healing CRC31. |
-| `lib/src/cache/tile_playback.dart` | `TilePlaybackPage`, `TilePlaybackCursor`: 16×16 tile deduplication across 2–4 warm frames in RAM. |
+| `lib/src/cache/bitstream_cache.dart` | `BitstreamStore`: compressed RAM LRU, `.flcache` (`FLC1` v2) disk store, self-healing CRC31. |
 | `lib/src/cache/lz4.dart` | `Lz4Codec`, `Lz4Scratch`: allocation-free pure-Dart LZ4 codec (`offset == 4` fast path). |
 | `lib/src/cache/cache_codec_io.dart` / `stub.dart` | Leaf FFI bindings to native C LZ4 encoder/decoder and ARM64 CRC32 (`<= 256 KiB`). |
 | `lib/src/cache/snapshot_envelope.dart` | `packCompiledSnapshot` / `unpackCompiledSnapshot`: LZ4 envelope for `_SceneSnapshot`. |
 | `lib/src/platform/simd_io.dart` / `wasm.dart` / `web.dart` / `stub.dart` | Bindings for `NativeCoverageWorkspace`, `NativePixelBuffer`, `NativeSpansBuffer`, and C/Wasm blend/gradient/matte kernels. |
 | `lib/src/platform/geometry_kernel_io.dart` / `stub.dart` | Leaf FFI bindings for `flattenBezierNative` and `expandStrokeNative`. |
-| `lib/src/platform/c_library.dart`, `wasm_builder.dart` & `hook/*.dart` | Dart Native Assets hooks (`build.dart`, `link.dart`) compiling C kernels with `-O3` and Wasm data assets. |
+| `hook/c_library.dart` & `hook/*.dart` | Dart Native Assets hooks (`build.dart`, `link.dart`) compiling C kernels with `-O3`. |
 | `lib/src/platform/isolate_io.dart` / `stub.dart` | Worker isolate communication via `SendPort`/`ReceivePort` + `TransferableTypedData`. |
 | `lib/src/platform/platform_io.dart` / `stub.dart` | `PlatformFileHandle` (synchronous `RandomAccessFile`) and `PlatformDiskFs`. |
 | `lib/src/platform/raster_flutter_canvas.dart` / `no_canvas.dart` | Conditional import bridge decoupling `dart:ui` from `raster_core.dart`. |
@@ -338,4 +333,4 @@ Latest experiments and notes are documented in [Playback experiments](playback-e
 | **#9** | **2nd-Order + `Float32x4` Radial Gradients & Integer Luma Mattes** | Algorithmic / SIMD | **Implemented** | Second-order forward differences with `Float32x4.sqrt()` (4 px/step) and 16.16 `_invAlphaLut` + integer BT.601 without divisions. |
 | **#10** | **Perceptual Screen-Size FPS Scaling** | Thermal / Battery | Proposed | Automatically scale down sampling FPS when rendered screen area is very small. |
 | **#11** | **Owner-Controlled Visibility (`FastLottiePlaybackScope`)** | Thermal / Battery | **Implemented (owner-supplied)** | Owners propagate `active` / `prewarm` / `hidden` on viewport/occlusion changes (no per-tick `RenderBox` scan); `hidden` stops internal tickers and releases cache leases. |
-| **#12** | **Tile Playback & Inter-Frame RAM Deduplication** | Resource / RAM | **Implemented (16×16 tiles)** | `TilePlaybackPage` deduplicates 16×16 px tiles across 2–4 warm frames ($\le 65,536$ px/frame) instead of sequential delta-XOR replay, supporting direct random seeks within a page. |
+| **#12** | **Tile Playback & Inter-Frame RAM Deduplication** | Resource / RAM | **Removed (Pre-Phase 2)** | Superseded by Mini-Strip + LZ4 L1 RAM LRU (`BitstreamStore`) and planned Phase 2 sparse/tile compaction. |

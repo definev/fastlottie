@@ -133,6 +133,60 @@ abstract final class Lz4Codec {
   static int _hash4(int v) =>
       ((v * 2654435761) & 0xFFFFFFFF) >>> (32 - _hashLog);
 
+  /// Internal monomorphic-dst `U8List` compressor for dart2wasm callers whose
+  /// [dst] is guaranteed to be a concrete `Uint8List(n)` (e.g.
+  /// [Lz4Scratch.outputBuffer]). [src] is copied into [_wasmSrcScratch] so
+  /// caller-provided slices or lists cannot make [_compressIntoWasmMono]
+  /// polymorphic.
+  static int compressIntoWasmMonoDst(
+    Uint8List src,
+    int srcLength,
+    Uint8List dst,
+    Int32List hashTable, {
+    int abortAtLength = -1,
+  }) {
+    if (srcLength < 0 || srcLength > src.length) {
+      throw RangeError.range(srcLength, 0, src.length, 'srcLength');
+    }
+    if (srcLength == 0) return 0;
+    final maxAbort = abortAtLength >= 0 ? abortAtLength : dst.length;
+    var sBuf = _wasmSrcScratch;
+    if (sBuf.length < srcLength) {
+      sBuf = _wasmSrcScratch = Uint8List(srcLength);
+    }
+    sBuf.setRange(0, srcLength, src, 0);
+    return _compressIntoWasmMono(
+      sBuf,
+      srcLength,
+      dst,
+      dst.length,
+      hashTable,
+      maxAbort,
+    );
+  }
+
+  /// Internal monomorphic `U8List` decompressor for dart2wasm callers whose
+  /// [src] and [dst] are guaranteed to be concrete `Uint8List(n)` buffers
+  /// starting at offset 0 (never views).
+  static int decompressIntoWasmMono(
+    Uint8List src,
+    int srcLength,
+    Uint8List dst,
+    int dstLength,
+  ) {
+    if (srcLength < 0 ||
+        srcLength > src.length ||
+        dstLength < 0 ||
+        dstLength > dst.length) {
+      throw RangeError('Invalid LZ4 slice bounds');
+    }
+    if (srcLength == 0) {
+      if (dstLength != 0) throw const FormatException('Empty LZ4 block');
+      return 0;
+    }
+    return _decompressIntoWasmMono(src, srcLength, dst, dstLength);
+  }
+
   /// Compresses [src] `[0..srcLength)` into [dst].
   ///
   /// Returns compressed byte length (`>= 1`), or `-1` if output reaches

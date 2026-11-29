@@ -30,7 +30,7 @@ void main() {
         table,
       );
 
-  test('64-bit frame fingerprints stay consistent across store, RAM, tile, and disk', () {
+  test('64-bit frame fingerprints stay consistent across store, RAM, and disk', () {
     const width = 48, height = 48, totalFrames = 4;
     const frameBytes = width * height * 4;
     final rng = Random(30);
@@ -86,33 +86,6 @@ void main() {
 
     // RAM hits must match stored fingerprints.
     final dst = Uint8List(frameBytes);
-    for (var i = 0; i < totalFrames; i++) {
-      expect(
-        store.tryReadFrame(
-          entryKey: 'fp_clip',
-          width: width,
-          height: height,
-          totalFrames: totalFrames,
-          poster: false,
-          frameIndex: i,
-          dstBgra: dst,
-        ),
-        isTrue,
-      );
-      expect((store.lastFrameFpHi, store.lastFrameFpLo), storedFps[i]);
-    }
-
-    // TilePlaybackPage promotion must preserve exact 64-bit fingerprints.
-    expect(
-      store.preparePlaybackPage(
-        entryKey: 'fp_clip',
-        width: width,
-        height: height,
-        totalFrames: totalFrames,
-        frameIndex: 0,
-      ),
-      isTrue,
-    );
     for (var i = 0; i < totalFrames; i++) {
       expect(
         store.tryReadFrame(

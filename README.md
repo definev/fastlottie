@@ -28,7 +28,7 @@ Most Lottie players re-evaluate vector trees on the UI thread or wrap native vie
 
 - **Compile once, off the UI thread** — Parses `.json` and gzip-compressed `.tgs` directly from UTF-8 bytes into an immutable columnar `TypedData` scene graph with `Float32x4` SIMD interpolation. Multiple widgets share one compiled composition without re-parsing.
 - **Off-UI C / Wasm raster pipeline** — Persistent background isolates (with C/NEON/SSE2 kernels via Dart Native Assets) and Web Workers (with bundled C Wasm kernels) rasterize frames into double-buffered **Mini-Strips**. The Flutter UI thread only draws a cached texture (`canvas.drawImageRect`).
-- **Automatic deduplication & bounded memory** — Identical animations share raster buffers and GPU textures automatically. Frames are compressed with LZ4 + 16×16 tile deduplication in bounded RAM and optional `.flcache` disk storage, and duplicate GPU uploads are skipped using a 64-bit content fingerprint with zero host pixel RAM.
+- **Automatic deduplication & bounded memory** — Identical animations share raster buffers and GPU textures automatically. Frames are compressed with LZ4 in bounded RAM and optional `.flcache` disk storage, and duplicate GPU uploads are skipped using a 64-bit content fingerprint with zero host pixel RAM.
 - **Zero PlatformView tax** — Renders directly into Flutter's own compositing pipeline at 90–120 Hz. No `AndroidView`, no `UiKitView`, no extra native setup.
 - **Coalesced playback & accessibility** — Repeating `FastLottie` widgets share a single vsync `Ticker`, skip redundant repaints on high-refresh displays, and respect system reduced-motion settings automatically.
 - **Fail-fast diagnostics** — Features outside the supported 2D subset throw `UnsupportedLottieException` with the exact JSON path instead of silently misrendering.
@@ -308,7 +308,7 @@ On Web, `FastLottieRasterCache` automatically starts dedicated Web Workers (**2*
 
 - Same-origin worker assets launch directly; cross-origin CDN worker assets automatically boot through a same-origin `importScripts` Blob shim (subject to browser CSP `worker-src blob:`), falling back inline if Web Workers are blocked or unavailable.
 - For direct main-thread software rendering in JavaScript builds, call `await ensureSimdReady();` after `WidgetsFlutterBinding.ensureInitialized()` to load the C Wasm kernels. Flutter `--wasm` keeps inline rasterization in Dart memory by default (pass `enableOnDartWasm: true` only to opt in; browser worker acceleration works independently).
-- Web builds use the bundled C Wasm kernels by default. To compile custom kernels in a build hook, set `hooks.user_defines.fastlottie.zig` in your app's `pubspec.yaml` to the Zig executable path.
+- Web builds use the bundled C Wasm kernels by default. Maintainers can regenerate `lib/src/wasm/fastlottie_simd.wasm` using Zig by running `dart run tool/build_wasm.dart`.
 - For production Web deploys with long-lived asset caching, build with `flutter build web --web-content-hash` so Flutter automatically content-hashes `fastlottie_worker.js` and `fastlottie_simd.wasm`.
 
 Maintainers can test live Web Worker changes without modifying the committed bundle via `node tool/test_web_worker.cjs` (which compiles into a temp directory by default; pass `--bundled` to test the committed asset), and rebuild or verify the committed bundle for release with `dart run tool/build_web_worker.dart [--check]`. Use the same Dart SDK used to generate the bundle for a byte-for-byte comparison. The current bundle was built with Dart `3.15.0-95.0.dev`.
@@ -344,7 +344,7 @@ See [Supported Features](doc/supported-ops.md) for the complete specification.
 - [Shared Raster Cache & LoD](doc/lod-cache.md) — Memory budgets, `resolutionScale`, and `maximumFrameRate`
 - [Full-Loop Raster Preparation & DPR](doc/dpr-raster.md) — Memory math and usage guide for `prepareRaster`
 - [Playback Tuning & Visibility](doc/playback-experiments.md) — Progressive startup, 64-bit upload deduplication, and `FastLottiePlaybackScope`
-- [Native Raster & Warm Playback](doc/native-playback.md) — Native C/SIMD kernels and 16×16 tile playback
+- [Native Raster Playback](doc/native-playback.md) — Native C/SIMD kernels and worker playback
 - [Data Layout & SIMD](doc/data-layout.md) — Columnar `TypedData` tracks and `Float32x4` interpolation
 - [Minimal Example](example/README.md) — Smallest runnable Flutter integration
 

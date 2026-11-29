@@ -973,4 +973,85 @@ void main() {
       );
     });
   });
+
+  group('PR #9 B5 parser & cross-platform integer checks', () {
+    test('accepts >64-bit JSON integers in meta and rejects non-finite floats', () {
+      final validJson = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            ...scene([
+              rectangle(64, 64, 32, 32),
+              fill([1, 0, 0]),
+            ]),
+            'meta': {'a': 'test'},
+          }).replaceFirst('"a":"test"', '"id":99999999999999999999'),
+        ),
+      );
+      expect(FastLottieComposition.fromBytes(validJson).size, const ui.Size(256, 256));
+
+      final badTopFloat = Uint8List.fromList(
+        utf8.encode('{"w":1e400,"h":256,"fr":30,"ip":0,"op":10,"layers":[]}'),
+      );
+      expect(() => parseLottieJsonBytes(badTopFloat), throwsFormatException);
+
+      final badArrayFloat = Uint8List.fromList(
+        utf8.encode('{"k":[1e400,0]}'),
+      );
+      expect(() => parseLottieJsonBytes(badArrayFloat), throwsFormatException);
+
+      final badMegaInt = Uint8List.fromList(
+        utf8.encode('{"big":${'9' * 400}}'),
+      );
+      expect(() => parseLottieJsonBytes(badMegaInt), throwsFormatException);
+    });
+
+    test('compiler accepts integral doubles on integer-typed fields', () {
+      final doc = _docWithLayers([
+        {
+          'ty': 4.0,
+          'ind': 2.0,
+          'parent': 1.0,
+          'bm': 0.0,
+          'tt': 0.0,
+          'ip': 0.0,
+          'op': 60.0,
+          'st': 0.0,
+          'ks': {},
+          'shapes': [
+            {
+              'ty': 'gr',
+              'bm': 0.0,
+              'it': [
+                rectangle(64, 64, 40, 40),
+                rectangle(80, 64, 40, 40),
+                {'ty': 'mm', 'mm': 2.0},
+                {
+                  'ty': 'gs',
+                  'lc': 2.0,
+                  'lj': 3.0,
+                  't': 1.0,
+                  'w': constant(4),
+                  'o': constant(100),
+                  's': constant([0, 0]),
+                  'e': constant([100, 0]),
+                  'g': {
+                    'p': 2.0,
+                    'k': constant([0, 1, 0, 0, 1, 0, 0, 1]),
+                  },
+                },
+                {'ty': 'tr'},
+              ],
+            },
+          ],
+        },
+        _shapeLayer(1, [
+          rectangle(10, 10, 10, 10),
+          fill([0, 1, 0]),
+        ])..['ind'] = 1.0,
+      ]);
+      final jsonBytes = Uint8List.fromList(utf8.encode(jsonEncode(doc)));
+      final comp = FastLottieComposition.fromBytes(jsonBytes);
+      expect(comp.size, const ui.Size(256, 256));
+    });
+  });
 }

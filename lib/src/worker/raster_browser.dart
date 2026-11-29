@@ -3,7 +3,6 @@ import 'dart:developer' as developer;
 import 'dart:js_interop';
 import 'dart:ui_web' as ui_web;
 
-import 'package:flutter/services.dart';
 import 'package:web/web.dart' as web;
 
 import '../platform/isolate_stub.dart';
@@ -59,14 +58,11 @@ WorkerHandle? startBrowserRasterWorker(String name) {
       assetUri(webWorkerAsset),
       name,
     );
-    return _BrowserRasterWorker(worker, () async {
-      final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
-      return assetUri(
-        manifest.listAssets().contains(generatedWasmAsset)
-            ? generatedWasmAsset
-            : bundledWasmAsset,
-      ).toString();
-    }, blobUrl);
+    return _BrowserRasterWorker(
+      worker,
+      () async => assetUri(bundledWasmAsset).toString(),
+      blobUrl,
+    );
   } catch (error, stack) {
     _logFallback(error, stack);
     return null;
