@@ -111,7 +111,7 @@ abstract class _FastLottieWidget extends StatefulWidget {
     this.resolutionScale,
     this.maximumFrameRate,
     this.usePipeline = true,
-    this.repaintBoundary = true,
+    this.repaintBoundary = false,
     this.semanticLabel,
     this.excludeFromSemantics = false,
   });
@@ -237,7 +237,7 @@ class FastLottie extends _FastLottieWidget {
     double? resolutionScale,
     double? maximumFrameRate,
     bool usePipeline = true,
-    bool repaintBoundary = true,
+    bool repaintBoundary = false,
     String? semanticLabel,
     bool excludeFromSemantics = false,
     WidgetBuilder? placeholderBuilder,
@@ -955,7 +955,7 @@ class FastLottieView extends StatefulWidget {
     this.fit = BoxFit.contain,
     this.alignment = Alignment.center,
     this.useFrameRate = true,
-    this.repaintBoundary = true,
+    this.repaintBoundary = false,
     this.semanticLabel,
     this.excludeFromSemantics = false,
   });

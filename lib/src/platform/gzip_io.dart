@@ -2,14 +2,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 final class _InflateAccum {
-  _InflateAccum(this.maximumBytes, int expectedIsize)
-    : out = expectedIsize > 0 && expectedIsize <= maximumBytes
-          ? Uint8List(expectedIsize)
-          : null;
+  _InflateAccum(this.maximumBytes, this.expectedIsize);
 
   final int maximumBytes;
-  Uint8List? out;
-  BytesBuilder? fallback;
+  final int expectedIsize;
+  Uint8List? _first;
+  Uint8List? _out;
+  BytesBuilder? _fallback;
   int length = 0;
 
   void drain(RawZLibFilter filter, {required bool flush}) {
@@ -20,24 +19,47 @@ final class _InflateAccum {
       if (length + n > maximumBytes) {
         throw const FormatException('GZip payload exceeds decode budget');
       }
-      final pre = out;
-      if (pre != null && length + n <= pre.length) {
-        pre.setRange(length, length + n, chunk);
+      final chunkBytes = chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
+      if (length == 0 && _out == null && _fallback == null) {
+        _first = chunkBytes;
       } else {
-        final fb = fallback ??= BytesBuilder(copy: false);
-        if (pre != null) {
-          if (length > 0) fb.add(Uint8List.sublistView(pre, 0, length));
-          out = null;
+        if (_out == null && _fallback == null) {
+          final first = _first;
+          _first = null;
+          final firstLen = first?.length ?? 0;
+          if (expectedIsize > 0 &&
+              expectedIsize <= maximumBytes &&
+              firstLen + n <= expectedIsize) {
+            final buf = _out = Uint8List(expectedIsize);
+            if (first != null && firstLen > 0) {
+              buf.setRange(0, firstLen, first);
+            }
+          } else {
+            final fb = _fallback = BytesBuilder(copy: false);
+            if (first != null && firstLen > 0) fb.add(first);
+          }
         }
-        fb.add(chunk);
+        final pre = _out;
+        if (pre != null && length + n <= pre.length) {
+          pre.setRange(length, length + n, chunkBytes);
+        } else {
+          final fb = _fallback ??= BytesBuilder(copy: false);
+          if (pre != null) {
+            if (length > 0) fb.add(Uint8List.sublistView(pre, 0, length));
+            _out = null;
+          }
+          fb.add(chunkBytes);
+        }
       }
       length += n;
     }
   }
 
   Uint8List takeBytes() {
-    if (fallback != null) return fallback!.takeBytes();
-    final pre = out;
+    final first = _first;
+    if (first != null) return first;
+    if (_fallback != null) return _fallback!.takeBytes();
+    final pre = _out;
     if (pre == null) return Uint8List(0);
     return length == pre.length ? pre : Uint8List.sublistView(pre, 0, length);
   }

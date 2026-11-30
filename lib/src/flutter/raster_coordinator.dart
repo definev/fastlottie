@@ -36,7 +36,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
   final _telemetryClock = Stopwatch()..start();
   int skippedImageUploads = 0;
 
-  static const int _maxConcurrentDecodes = 3;
+  static const int _maxConcurrentDecodes = 12;
   int _activeDecodes = 0;
 
   void onEntryPinned(_RasterEntry entry) {

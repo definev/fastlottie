@@ -733,7 +733,7 @@ void main() {
             of: find.byType(FastLottie),
             matching: find.byType(RepaintBoundary),
           ),
-          findsOneWidget,
+          findsNothing,
         );
 
         await tester.pumpWidget(
@@ -743,9 +743,17 @@ void main() {
               width: 48,
               height: 48,
               usePipeline: false,
+              repaintBoundary: true,
               excludeFromSemantics: true,
             ),
           ),
+        );
+        expect(
+          find.descendant(
+            of: find.byType(FastLottie),
+            matching: find.byType(RepaintBoundary),
+          ),
+          findsOneWidget,
         );
         expect(
           find.descendant(
@@ -774,7 +782,7 @@ void main() {
             of: find.byType(FastLottieView),
             matching: find.byType(RepaintBoundary),
           ),
-          findsOneWidget,
+          findsNothing,
         );
 
         await tester.pumpWidget(const SizedBox.shrink());

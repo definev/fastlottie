@@ -804,46 +804,64 @@ static inline uint8x16_t fl_neon_blend_screen_4(
 }
 #endif
 
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+static inline
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+void fl_blend_rect_neon_loop(
+    uint32_t *dst, int32_t dst_offset, int32_t dst_stride,
+    const uint32_t *src, int32_t width, int32_t height,
+    const int mode, const int has_alpha, uint32_t alpha255
+) {
+    const uint8_t indices[16] = {3,3,3,3, 7,7,7,7, 11,11,11,11, 15,15,15,15};
+    const uint8x16_t alpha_indices = vld1q_u8(indices);
+    const uint16x8_t bias = vdupq_n_u16(128);
+    const uint8x8_t alpha8 = vdup_n_u8((uint8_t)alpha255);
+    for (int y = 0; y < height; ++y) {
+        uint32_t *d = dst + dst_offset + (int64_t)y * dst_stride;
+        const uint32_t *s = src + (int64_t)y * width;
+        int x = 0;
+        for (; x <= width - 4; x += 4) {
+            uint8x16_t a = vreinterpretq_u8_u32(vld1q_u32(s + x));
+            if (has_alpha) a = fl_neon_scale255(a, alpha8, bias);
+            const uint8x16_t b = vreinterpretq_u8_u32(vld1q_u32(d + x));
+            const uint8x16_t out = mode == 0
+                ? fl_neon_blend_src_over_4(a, b, alpha_indices, bias)
+                : (mode == 1
+                    ? fl_neon_blend_mul_4(a, b, alpha_indices, bias)
+                    : fl_neon_blend_screen_4(a, b, bias));
+            vst1q_u32(d + x, vreinterpretq_u32_u8(out));
+        }
+        for (; x < width; ++x) {
+            uint32_t sp = s[x];
+            if (sp == 0) continue;
+            if (has_alpha) {
+                sp = scale_premul_255(sp, alpha255);
+                if (sp == 0) continue;
+            }
+            d[x] = mode == 0
+                ? blend_src_over(sp, d[x])
+                : blend_pixel(sp, d[x], mode);
+        }
+    }
+}
+#endif
+
 static void fl_blend_rect_core(
     uint32_t *dst, int32_t dst_offset, int32_t dst_stride,
     const uint32_t *src, int32_t width, int32_t height,
     int32_t mode, uint32_t alpha255
 ) {
 #if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-    if (mode == 0 || mode == 1 || mode == 2) {
-        const uint8_t indices[16] = {3,3,3,3, 7,7,7,7, 11,11,11,11, 15,15,15,15};
-        const uint8x16_t alpha_indices = vld1q_u8(indices);
-        const uint16x8_t bias = vdupq_n_u16(128);
-        const int has_alpha = alpha255 < 255;
-        const uint8x8_t alpha8 = vdup_n_u8((uint8_t)alpha255);
-        for (int y = 0; y < height; ++y) {
-            uint32_t *d = dst + dst_offset + (int64_t)y * dst_stride;
-            const uint32_t *s = src + (int64_t)y * width;
-            int x = 0;
-            for (; x <= width - 4; x += 4) {
-                uint8x16_t a = vreinterpretq_u8_u32(vld1q_u32(s + x));
-                if (has_alpha) a = fl_neon_scale255(a, alpha8, bias);
-                const uint8x16_t b = vreinterpretq_u8_u32(vld1q_u32(d + x));
-                const uint8x16_t out = mode == 0
-                    ? fl_neon_blend_src_over_4(a, b, alpha_indices, bias)
-                    : (mode == 1
-                        ? fl_neon_blend_mul_4(a, b, alpha_indices, bias)
-                        : fl_neon_blend_screen_4(a, b, bias));
-                vst1q_u32(d + x, vreinterpretq_u32_u8(out));
-            }
-            for (; x < width; ++x) {
-                uint32_t sp = s[x];
-                if (sp == 0) continue;
-                if (has_alpha) {
-                    sp = scale_premul_255(sp, alpha255);
-                    if (sp == 0) continue;
-                }
-                d[x] = mode == 0
-                    ? blend_src_over(sp, d[x])
-                    : blend_pixel(sp, d[x], mode);
-            }
-        }
-        return;
+    if (alpha255 < 255) {
+        if (mode == 0) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 0, 1, alpha255); return; }
+        if (mode == 1) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 1, 1, alpha255); return; }
+        if (mode == 2) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 2, 1, alpha255); return; }
+    } else {
+        if (mode == 0) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 0, 0, 255); return; }
+        if (mode == 1) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 1, 0, 255); return; }
+        if (mode == 2) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 2, 0, 255); return; }
     }
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
     if (mode == 2 && alpha255 >= 255) {
