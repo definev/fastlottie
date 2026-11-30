@@ -848,23 +848,21 @@ void fl_blend_rect_neon_loop(
 }
 #endif
 
-static void fl_blend_rect_core(
+static inline
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+void fl_blend_rect_core(
     uint32_t *dst, int32_t dst_offset, int32_t dst_stride,
     const uint32_t *src, int32_t width, int32_t height,
-    int32_t mode, uint32_t alpha255
+    int32_t mode, const int has_alpha, uint32_t alpha255
 ) {
 #if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-    if (alpha255 < 255) {
-        if (mode == 0) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 0, 1, alpha255); return; }
-        if (mode == 1) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 1, 1, alpha255); return; }
-        if (mode == 2) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 2, 1, alpha255); return; }
-    } else {
-        if (mode == 0) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 0, 0, 255); return; }
-        if (mode == 1) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 1, 0, 255); return; }
-        if (mode == 2) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 2, 0, 255); return; }
-    }
+    if (mode == 0) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 0, has_alpha, alpha255); return; }
+    if (mode == 1) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 1, has_alpha, alpha255); return; }
+    if (mode == 2) { fl_blend_rect_neon_loop(dst, dst_offset, dst_stride, src, width, height, 2, has_alpha, alpha255); return; }
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
-    if (mode == 2 && alpha255 >= 255) {
+    if (mode == 2 && !has_alpha) {
         const uint16x8_t bias = vdupq_n_u16(128);
         for (int y = 0; y < height; ++y) {
             uint32_t *d = dst + dst_offset + (int64_t)y * dst_stride;
@@ -887,7 +885,7 @@ static void fl_blend_rect_core(
         return;
     }
 #elif defined(__wasm_simd128__)
-    if (mode == 0 && alpha255 >= 255) {
+    if (mode == 0 && !has_alpha) {
         const v128_t alpha_idx = fl_wasm_alpha_indices();
         const v128_t bias = wasm_i16x8_splat(128);
         for (int y = 0; y < height; ++y) {
@@ -906,7 +904,7 @@ static void fl_blend_rect_core(
         }
         return;
     }
-    if (mode == 1 && alpha255 >= 255) {
+    if (mode == 1 && !has_alpha) {
         const v128_t alpha_idx = fl_wasm_alpha_indices();
         const v128_t bias = wasm_i16x8_splat(128);
         for (int y = 0; y < height; ++y) {
@@ -949,7 +947,7 @@ static void fl_blend_rect_core(
         }
         return;
     }
-    if (mode == 2 && alpha255 >= 255) {
+    if (mode == 2 && !has_alpha) {
         const v128_t bias = wasm_i16x8_splat(128);
         for (int y = 0; y < height; ++y) {
             uint32_t *d = dst + dst_offset + (int64_t)y * dst_stride;
@@ -968,7 +966,6 @@ static void fl_blend_rect_core(
     }
 #endif
     uint32_t prev_src = 0, prev_dst = 0, result = 0;
-    const int has_alpha = alpha255 < 255;
     for (int y = 0; y < height; ++y) {
         uint32_t *dst_row = dst + dst_offset + (int64_t)y * dst_stride;
         const uint32_t *src_row = src + (int64_t)y * width;
@@ -997,7 +994,7 @@ FL_EXPORT void fastlottie_blend_rect(
     if (!dst || !src || width <= 0 || height <= 0 || dst_stride <= 0 || dst_offset < 0) {
         return;
     }
-    fl_blend_rect_core(dst, dst_offset, dst_stride, src, width, height, mode, 255);
+    fl_blend_rect_core(dst, dst_offset, dst_stride, src, width, height, mode, 0, 255);
 }
 
 FL_EXPORT void fastlottie_blend_rect_alpha(
@@ -1011,10 +1008,11 @@ FL_EXPORT void fastlottie_blend_rect_alpha(
     }
     const int64_t last_off = (int64_t)dst_offset + (int64_t)(height - 1) * dst_stride + width;
     if (last_off > dst_len) return;
-    fl_blend_rect_core(
-        dst, dst_offset, dst_stride, src, width, height, mode,
-        alpha255 > 255 ? 255 : alpha255
-    );
+    if (alpha255 >= 255) {
+        fl_blend_rect_core(dst, dst_offset, dst_stride, src, width, height, mode, 0, 255);
+        return;
+    }
+    fl_blend_rect_core(dst, dst_offset, dst_stride, src, width, height, mode, 1, alpha255);
 }
 
 FL_EXPORT void fastlottie_blend_solid_v2(
