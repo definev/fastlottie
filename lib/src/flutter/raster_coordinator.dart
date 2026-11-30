@@ -31,8 +31,12 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
   // accepted buffer. Reused only while `image` is still a front/back buffer;
   // independent clone handles keep normal disposal intact.
   final _duplicateFrames = <_RasterEntry, (int, int, ui.Image)>{};
-  final _decodeStarts = <_RasterEntry, int>{};
-  final _telemetryClock = Stopwatch()..start();
+  final _decodeStarts = fastlottieTelemetryEnabled
+      ? <_RasterEntry, int>{}
+      : null;
+  final _telemetryClock = fastlottieTelemetryEnabled
+      ? (Stopwatch()..start())
+      : null;
   int skippedImageUploads = 0;
 
   void onEntryPinned(_RasterEntry entry) {
@@ -678,11 +682,12 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     required int fpLo,
   }) {
     entry.retriedWorkerFailure = false;
-    cache
-      .._workerRenderMicros += renderMicros
-      .._nativeKernelCalls += kernelCalls
-      .._geometryCopyBytes += geometryCopyBytes
-      .._isolateTransferBytes += transferBytes;
+    if (fastlottieTelemetryEnabled) {
+      cache
+        .._workerRenderMicros += renderMicros
+        .._nativeKernelCalls += kernelCalls;
+    }
+    cache._isolateTransferBytes += transferBytes;
     if (_disposed || entry.retired || entry.users.isEmpty) {
       _finishJob(entry, scheduleFollowup: false);
       return;
@@ -763,7 +768,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
           previous.$1 == fpHi &&
           previous.$2 == fpLo) {
         final image = previous.$3.clone();
-        skippedImageUploads++;
+        if (fastlottieTelemetryEnabled) skippedImageUploads++;
         _onImageDecoded(
           entry,
           stripStart,
@@ -782,7 +787,9 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
         _awaitingImages.add(entry);
         _pumpPending();
       }
-      _decodeStarts[entry] = _telemetryClock.elapsedMicroseconds;
+      if (fastlottieTelemetryEnabled) {
+        _decodeStarts![entry] = _telemetryClock!.elapsedMicroseconds;
+      }
       ui.decodeImageFromPixels(
         bgraBytes,
         stripWidth,
@@ -865,11 +872,13 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     if (fromDecodeQueue && !_disposed) {
       cache._recordFrameUpload(image.width * image.height * 4);
     }
-    final decodeStartedMicros = _decodeStarts.remove(entry);
-    if (decodeStartedMicros != null) {
-      cache._recordDecodeMicros(
-        _telemetryClock.elapsedMicroseconds - decodeStartedMicros,
-      );
+    if (fastlottieTelemetryEnabled) {
+      final decodeStartedMicros = _decodeStarts!.remove(entry);
+      if (decodeStartedMicros != null) {
+        cache._recordDecodeMicros(
+          _telemetryClock!.elapsedMicroseconds - decodeStartedMicros,
+        );
+      }
     }
     if (_disposed ||
         entry.retired ||
@@ -1020,7 +1029,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
   }
 
   void _finishJob(_RasterEntry entry, {required bool scheduleFollowup}) {
-    _decodeStarts.remove(entry);
+    if (fastlottieTelemetryEnabled) _decodeStarts!.remove(entry);
     final activeShard = _inFlightShards.remove(entry);
     if (!_disposed && !_awaitingImages.remove(entry)) {
       _releaseWorker(activeShard ?? _workerShard(entry));

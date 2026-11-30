@@ -493,7 +493,7 @@ void _renderCompilerInto(
           isDstOut,
           isLuma,
         )) {
-      ws.nativeMatteComposites++;
+      if (fastlottieTelemetryEnabled) ws.nativeMatteComposites++;
       continue;
     }
     _compositeMatteDart(
@@ -2827,7 +2827,7 @@ bool _prepareStylePolygon(
         device,
         transform: (ma, mb, mc, md, mtx, mty),
       );
-      ws.fusedFillDraws++;
+      if (fastlottieTelemetryEnabled) ws.fusedFillDraws++;
       if (device.contourCount == 0) return false;
       ws._clipX0 = effClipX0;
       ws._clipY0 = effClipY0;

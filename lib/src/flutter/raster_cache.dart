@@ -323,9 +323,8 @@ class FastLottieRasterCache {
   int _vectorRasterizedFrames = 0, _compressedCacheHits = 0, _bufferSwaps = 0;
   int _workerRenderMicros = 0,
       _nativeKernelCalls = 0,
-      _geometryCopyBytes = 0,
       _isolateTransferBytes = 0;
-  final _decodeMicros = <int>[];
+  final _decodeMicros = fastlottieTelemetryEnabled ? <int>[] : const <int>[];
   int _posterWeight = 0,
       _unpinnedAnimBytes = 0,
       _unpinnedPosterBytes = 0,
@@ -424,15 +423,12 @@ class FastLottieRasterCache {
   /// Native/Wasm kernel transitions made by vector-rendered frames.
   int get nativeKernelCalls => _nativeKernelCalls;
 
-  /// Geometry bytes copied into native coverage scratch buffers.
-  int get geometryCopyBytes => _geometryCopyBytes;
-
   /// BGRA bytes transferred from raster workers to the UI isolate.
   int get isolateTransferBytes => _isolateTransferBytes;
 
   /// Rolling p95 latency of the latest 128 `decodeImageFromPixels` uploads.
   int get decodeImageP95Micros {
-    if (_decodeMicros.isEmpty) return 0;
+    if (!fastlottieTelemetryEnabled || _decodeMicros.isEmpty) return 0;
     final sorted = List<int>.from(_decodeMicros)..sort();
     return sorted[((sorted.length * 95 + 99) ~/ 100 - 1).clamp(
       0,
@@ -441,6 +437,7 @@ class FastLottieRasterCache {
   }
 
   void _recordDecodeMicros(int micros) {
+    if (!fastlottieTelemetryEnabled) return;
     if (_decodeMicros.length == 128) _decodeMicros.removeAt(0);
     _decodeMicros.add(micros);
   }
@@ -512,7 +509,7 @@ class FastLottieRasterCache {
   _RasterEntry? _acquire(FastLottiePlayer player, Size size) {
     if (_disposed) return null;
     _ensureLifecycleObserver();
-    _admissionAttempts++;
+    if (fastlottieTelemetryEnabled) _admissionAttempts++;
     final c = player.composition;
     final poster = player.rasterMode == FastLottieRasterMode.poster;
     final step = poster || c.isStatic ? 1.0 : _step(c, player.maximumFrameRate);
