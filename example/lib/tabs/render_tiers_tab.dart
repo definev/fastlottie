@@ -48,8 +48,14 @@ class _RenderTiersTabState extends State<RenderTiersTab>
             'shapes': [
               {
                 'ty': 'rc',
-                'p': {'a': 0, 'k': [32, 32]},
-                's': {'a': 0, 'k': [24, 24]},
+                'p': {
+                  'a': 0,
+                  'k': [32, 32],
+                },
+                's': {
+                  'a': 0,
+                  'k': [24, 24],
+                },
                 'r': {'a': 0, 'k': 4},
               },
               {'ty': 'zz', 'nm': 'UnsupportedCustomOp'},
@@ -94,13 +100,22 @@ class _RenderTiersTabState extends State<RenderTiersTab>
             'shapes': [
               {
                 'ty': 'rc',
-                'p': {'a': 0, 'k': [0, 0]},
-                's': {'a': 0, 'k': [28, 28]},
+                'p': {
+                  'a': 0,
+                  'k': [0, 0],
+                },
+                's': {
+                  'a': 0,
+                  'k': [28, 28],
+                },
                 'r': {'a': 0, 'k': 6},
               },
               {
                 'ty': 'fl',
-                'c': {'a': 0, 'k': [0.1, 0.55, 0.95]},
+                'c': {
+                  'a': 0,
+                  'k': [0.1, 0.55, 0.95],
+                },
                 'o': {'a': 0, 'k': 100},
                 'r': 1,
               },
@@ -175,10 +190,7 @@ class _RenderTiersTabState extends State<RenderTiersTab>
     }
   }
 
-  Future<void> _prepareTierA(
-    FastLottieComposition comp,
-    int generation,
-  ) async {
+  Future<void> _prepareTierA(FastLottieComposition comp, int generation) async {
     final prev = _preparedPlayer;
     _preparedPlayer = null;
     prev?.dispose();
@@ -308,7 +320,10 @@ class _RenderTiersTabState extends State<RenderTiersTab>
     if (_loadError != null) {
       return Padding(
         padding: const EdgeInsets.all(16),
-        child: Text(_loadError!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        child: Text(
+          _loadError!,
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
       );
     }
     if (comp == null) {
@@ -360,9 +375,10 @@ class _RenderTiersTabState extends State<RenderTiersTab>
       RenderTierSelection.sharedRaster => 'Off-UI worker Mini-Strips + LZ4',
       RenderTierSelection.directVector =>
         'Vector PictureCache: ${_pictureCache.cachedFrames} frames · ${_pictureCache.hits} hits / ${_pictureCache.misses} misses',
-      RenderTierSelection.prewarmedView => _preparedPlayer == null
-          ? 'Preparing...'
-          : 'Prepared: ${formatBytes(_preparedPlayer!.rasterBytes)} (${_preparedPlayer!.rasterSize?.width.round() ?? 0}×${_preparedPlayer!.rasterSize?.height.round() ?? 0})',
+      RenderTierSelection.prewarmedView =>
+        _preparedPlayer == null
+            ? 'Preparing...'
+            : 'Prepared: ${formatBytes(_preparedPlayer!.rasterBytes)} (${_preparedPlayer!.rasterSize?.width.round() ?? 0}×${_preparedPlayer!.rasterSize?.height.round() ?? 0})',
     };
 
     return Column(
@@ -388,7 +404,9 @@ class _RenderTiersTabState extends State<RenderTiersTab>
             ),
             Chip(
               avatar: const Icon(Icons.verified_outlined, size: 16),
-              label: Text('${_selected.source.shortAuthor} · ${_selected.source.license}'),
+              label: Text(
+                '${_selected.source.shortAuthor} · ${_selected.source.license}',
+              ),
               visualDensity: VisualDensity.compact,
             ),
           ],
@@ -497,7 +515,10 @@ class _RenderTiersTabState extends State<RenderTiersTab>
           children: [
             Row(
               children: [
-                Icon(Icons.bug_report_outlined, color: theme.colorScheme.secondary),
+                Icon(
+                  Icons.bug_report_outlined,
+                  color: theme.colorScheme.secondary,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(

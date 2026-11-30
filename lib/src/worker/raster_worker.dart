@@ -417,7 +417,8 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           }
           scenes[contentKey] = scene;
 
-          final useCanon = !poster &&
+          final useCanon =
+              !poster &&
               totalFrames > 1 &&
               (startFrame - scene.start).abs() < 1e-9 &&
               srcIdx >= 0 &&
@@ -793,7 +794,8 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           }
           scenes[contentKey] = scene;
 
-          final useCanon = !poster &&
+          final useCanon =
+              !poster &&
               totalFrames > 1 &&
               scene.hasCanonicalSourceFrames &&
               ((frame - frameIndex) - scene.start).abs() < 1e-9 &&

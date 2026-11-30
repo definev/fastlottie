@@ -373,19 +373,11 @@ abstract final class SwarBlender {
 
       // Entire span stays clamped at an endpoint: fill as a solid run.
       if (t <= 0.0 && dtx <= 0.0) {
-        fillClamped(
-          cov == 256 ? cLoBase : scalePremul(cLoBase, cov),
-          row,
-          len,
-        );
+        fillClamped(cov == 256 ? cLoBase : scalePremul(cLoBase, cov), row, len);
         continue;
       }
       if (t >= 1.0 && dtx >= 0.0) {
-        fillClamped(
-          cov == 256 ? cHiBase : scalePremul(cHiBase, cov),
-          row,
-          len,
-        );
+        fillClamped(cov == 256 ? cHiBase : scalePremul(cHiBase, cov), row, len);
         continue;
       }
 

@@ -1323,13 +1323,11 @@ class _Compiler {
               join > 3) {
             fail(p, 'Stroke cap/join');
           }
-          final color = _track(
-            m['c'],
-            p.field('c'),
-            3,
-            [0, 0, 0],
-            shareFallback: false,
-          )..gamma = true;
+          final color = _track(m['c'], p.field('c'), 3, [
+            0,
+            0,
+            0,
+          ], shareFallback: false)..gamma = true;
           final opacity = _track(m['o'], p.field('o'), 1, [100]);
           final width = !stroke && m['w'] == null
               ? Track.one
@@ -1617,9 +1615,7 @@ class _Compiler {
     // Size the columns from keyframe headers only. Each sample is decoded once,
     // straight into its final slot after the first sample establishes width.
     final last = raw.last;
-    if (last is Map<String, dynamic> &&
-        last['e'] != null &&
-        last['h'] != 1) {
+    if (last is Map<String, dynamic> && last['e'] != null && last['h'] != 1) {
       fail(path.index(raw.length - 1).field('e'), 'Missing terminal keyframe');
     }
     final count = raw.length;
@@ -1919,7 +1915,15 @@ void _collectCompilerDiffs(
       continue;
     }
     if (l.group == null && l.child == null && !l.hasChildren) continue;
-    _markVisibilityCrossing(changed, rootStart, totalFrames, bias, scale, l.ip, l.op);
+    _markVisibilityCrossing(
+      changed,
+      rootStart,
+      totalFrames,
+      bias,
+      scale,
+      l.ip,
+      l.op,
+    );
     final (actStart, actEnd) = _activeFrameRange(
       rootStart,
       totalFrames,
@@ -1996,19 +2000,55 @@ void _collectCompilerDiffs(
     }
     final fill = l.fillEffect;
     if (fill != null) {
-      _markTrackDiffs(fill.color, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      _markTrackDiffs(fill.opacity, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(
+        fill.color,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      _markTrackDiffs(
+        fill.opacity,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
     }
     final group = l.group;
     if (group != null) {
-      _markGroupDiffs(group, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markGroupDiffs(
+        group,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
     }
     final child = l.child;
     if (child != null) {
       final remap = l.timeRemap;
       if (remap != null) {
         if (!remap.isStatic) {
-          _markTrackDiffs(remap, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+          _markTrackDiffs(
+            remap,
+            changed,
+            rootStart,
+            totalFrames,
+            bias,
+            scale,
+            actStart,
+            actEnd,
+          );
         }
       } else {
         _collectCompilerDiffs(
@@ -2090,15 +2130,100 @@ void _markTransformDiffs(
   int actEnd,
 ) {
   if (t.isStatic) return;
-  _markTrackDiffs(t.anchor, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-  _markTrackDiffs(t.position, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-  _markTrackDiffs(t.scale, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-  _markTrackDiffs(t.rotation, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-  _markTrackDiffs(t.opacity, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-  if (t.x != null) _markTrackDiffs(t.x!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-  if (t.y != null) _markTrackDiffs(t.y!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-  if (t.skew != null) _markTrackDiffs(t.skew!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-  if (t.skewAxis != null) _markTrackDiffs(t.skewAxis!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  _markTrackDiffs(
+    t.anchor,
+    changed,
+    rootStart,
+    totalFrames,
+    bias,
+    scale,
+    actStart,
+    actEnd,
+  );
+  _markTrackDiffs(
+    t.position,
+    changed,
+    rootStart,
+    totalFrames,
+    bias,
+    scale,
+    actStart,
+    actEnd,
+  );
+  _markTrackDiffs(
+    t.scale,
+    changed,
+    rootStart,
+    totalFrames,
+    bias,
+    scale,
+    actStart,
+    actEnd,
+  );
+  _markTrackDiffs(
+    t.rotation,
+    changed,
+    rootStart,
+    totalFrames,
+    bias,
+    scale,
+    actStart,
+    actEnd,
+  );
+  _markTrackDiffs(
+    t.opacity,
+    changed,
+    rootStart,
+    totalFrames,
+    bias,
+    scale,
+    actStart,
+    actEnd,
+  );
+  if (t.x != null)
+    _markTrackDiffs(
+      t.x!,
+      changed,
+      rootStart,
+      totalFrames,
+      bias,
+      scale,
+      actStart,
+      actEnd,
+    );
+  if (t.y != null)
+    _markTrackDiffs(
+      t.y!,
+      changed,
+      rootStart,
+      totalFrames,
+      bias,
+      scale,
+      actStart,
+      actEnd,
+    );
+  if (t.skew != null)
+    _markTrackDiffs(
+      t.skew!,
+      changed,
+      rootStart,
+      totalFrames,
+      bias,
+      scale,
+      actStart,
+      actEnd,
+    );
+  if (t.skewAxis != null)
+    _markTrackDiffs(
+      t.skewAxis!,
+      changed,
+      rootStart,
+      totalFrames,
+      bias,
+      scale,
+      actStart,
+      actEnd,
+    );
 }
 
 void _markGroupDiffs(
@@ -2112,37 +2237,154 @@ void _markGroupDiffs(
   int actEnd,
 ) {
   if (g.isStatic) return;
-  _markTransformDiffs(g.transform, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  _markTransformDiffs(
+    g.transform,
+    changed,
+    rootStart,
+    totalFrames,
+    bias,
+    scale,
+    actStart,
+    actEnd,
+  );
   for (var i = 0; i < g.draws.length; i++) {
     final d = g.draws[i];
     if (d.isStatic) continue;
     if (d is _Group) {
-      _markGroupDiffs(d, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markGroupDiffs(
+        d,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
     } else if (d is _Style) {
-      _markTrackDiffs(d.color, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      _markTrackDiffs(d.opacity, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      _markTrackDiffs(d.width, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(
+        d.color,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      _markTrackDiffs(
+        d.opacity,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      _markTrackDiffs(
+        d.width,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
       final grad = d.gradient;
       if (grad != null && !grad.isStatic) {
-        _markTrackDiffs(grad.stops, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-        _markTrackDiffs(grad.start, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-        _markTrackDiffs(grad.end, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        _markTrackDiffs(
+          grad.stops,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
+        _markTrackDiffs(
+          grad.start,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
+        _markTrackDiffs(
+          grad.end,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
         if (grad.highlightLength != null) {
-          _markTrackDiffs(grad.highlightLength!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+          _markTrackDiffs(
+            grad.highlightLength!,
+            changed,
+            rootStart,
+            totalFrames,
+            bias,
+            scale,
+            actStart,
+            actEnd,
+          );
         }
         if (grad.highlightAngle != null) {
-          _markTrackDiffs(grad.highlightAngle!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+          _markTrackDiffs(
+            grad.highlightAngle!,
+            changed,
+            rootStart,
+            totalFrames,
+            bias,
+            scale,
+            actStart,
+            actEnd,
+          );
         }
       }
       final dash = d.dash;
       if (dash != null && !dash.isStatic) {
-        _markTrackDiffs(dash.offset, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        _markTrackDiffs(
+          dash.offset,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
         for (final iv in dash.intervals) {
-          _markTrackDiffs(iv, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+          _markTrackDiffs(
+            iv,
+            changed,
+            rootStart,
+            totalFrames,
+            bias,
+            scale,
+            actStart,
+            actEnd,
+          );
         }
       }
       for (final s in d.sources) {
-        _markPathSourceDiffs(s, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        _markPathSourceDiffs(
+          s,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
       }
     }
   }
@@ -2161,23 +2403,95 @@ void _markPathSourceDiffs(
   if (s.isStatic) return;
   switch (s) {
     case _Shape sh:
-      _markPathSourceDiffs(sh.content, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markPathSourceDiffs(
+        sh.content,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
     case _Group g:
-      _markTransformDiffs(g.transform, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTransformDiffs(
+        g.transform,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
       for (final src in g.sources) {
-        _markPathSourceDiffs(src, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        _markPathSourceDiffs(
+          src,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
       }
     case _MergePathSource m:
       for (final src in m.sources) {
-        _markPathSourceDiffs(src, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        _markPathSourceDiffs(
+          src,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
       }
     case _TrimPart t:
       final trim = t.trim;
-      _markTrackDiffs(trim.start, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      _markTrackDiffs(trim.end, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      _markTrackDiffs(trim.offset, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(
+        trim.start,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      _markTrackDiffs(
+        trim.end,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      _markTrackDiffs(
+        trim.offset,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
       for (final inp in trim.inputs) {
-        _markPathSourceDiffs(inp, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        _markPathSourceDiffs(
+          inp,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
       }
     case _BezierGeometry b:
       _markTrackDiffs(
@@ -2192,17 +2506,109 @@ void _markPathSourceDiffs(
         closuresVary: b.closures.isNotEmpty,
       );
     case _Primitive p:
-      _markTrackDiffs(p.position, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      _markTrackDiffs(p.size, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      _markTrackDiffs(p.radius, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(
+        p.position,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      _markTrackDiffs(
+        p.size,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      _markTrackDiffs(
+        p.radius,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
     case _PolyStarGeometry p:
-      _markTrackDiffs(p.points, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      _markTrackDiffs(p.position, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      _markTrackDiffs(p.rotation, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      _markTrackDiffs(p.outerRadius, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      _markTrackDiffs(p.outerRoundness, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      if (p.innerRadius != null) _markTrackDiffs(p.innerRadius!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
-      if (p.innerRoundness != null) _markTrackDiffs(p.innerRoundness!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(
+        p.points,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      _markTrackDiffs(
+        p.position,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      _markTrackDiffs(
+        p.rotation,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      _markTrackDiffs(
+        p.outerRadius,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      _markTrackDiffs(
+        p.outerRoundness,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+      if (p.innerRadius != null)
+        _markTrackDiffs(
+          p.innerRadius!,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
+      if (p.innerRoundness != null)
+        _markTrackDiffs(
+          p.innerRoundness!,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
   }
 }
 

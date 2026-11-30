@@ -435,7 +435,17 @@ bool nativeBlendRectAlpha(
   if (alpha255 >= 255) {
     _blendRect(d, offset, stride, s, width, height, mode);
   } else {
-    _blendRectAlpha(d, dstLen, offset, stride, s, width, height, mode, alpha255);
+    _blendRectAlpha(
+      d,
+      dstLen,
+      offset,
+      stride,
+      s,
+      width,
+      height,
+      mode,
+      alpha255,
+    );
   }
   if (fastlottieTelemetryEnabled) _kernelCalls++;
   return true;
@@ -462,17 +472,7 @@ bool nativeBlendSolid(
     return false;
   }
   if (count == 0) return true;
-  _blendSolid(
-    d,
-    dstLen,
-    originX,
-    originY,
-    stride,
-    s,
-    count,
-    color,
-    mode,
-  );
+  _blendSolid(d, dstLen, originX, originY, stride, s, count, color, mode);
   if (fastlottieTelemetryEnabled) _kernelCalls++;
   return true;
 }
@@ -847,7 +847,10 @@ external int _denseSolidBorrowed(
     ffi.Int32,
     ffi.Uint32,
   )
->(assetId: 'package:fastlottie/fastlottie_simd.dart', symbol: 'fl_dense_raster_solid')
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_dense_raster_solid',
+)
 external int _denseSolid(
   ffi.Pointer<ffi.Void> state,
   ffi.Pointer<ffi.Float> x,
@@ -951,7 +954,10 @@ external int _bezierFillSolidLeaf(
     ffi.Int32,
     ffi.Uint32,
   )
->(assetId: 'package:fastlottie/fastlottie_simd.dart', symbol: 'fl_bezier_fill_solid')
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_bezier_fill_solid',
+)
 external int _bezierFillSolid(
   ffi.Pointer<ffi.Void> state,
   ffi.Pointer<ffi.Float> pts,
@@ -1242,7 +1248,8 @@ class NativeCoverageWorkspace {
     }
     final dstLen = dst.typedList.length;
     final cells = (x1 - x0) * (y1 - y0);
-    if (cells > 262144 || (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
+    if (cells > 262144 ||
+        (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
       return -2;
     }
     if (cells > _peakCells) _peakCells = cells;
@@ -1370,7 +1377,8 @@ class NativeCoverageWorkspace {
     }
     final dstLen = dst.typedList.length;
     final cells = (x1 - x0) * (y1 - y0);
-    if (cells > 262144 || (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
+    if (cells > 262144 ||
+        (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
       return -2;
     }
     if (cells > _peakCells) _peakCells = cells;

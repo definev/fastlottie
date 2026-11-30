@@ -105,8 +105,8 @@ class _PlaybackScopeTabState extends State<PlaybackScopeTab> {
           return index < 8
               ? FastLottiePlayback.active
               : index < 14
-                  ? FastLottiePlayback.prewarm
-                  : FastLottiePlayback.hidden;
+              ? FastLottiePlayback.prewarm
+              : FastLottiePlayback.hidden;
         }
         final offset = _scrollController.offset;
         final viewport = _scrollController.position.viewportDimension;
@@ -149,7 +149,9 @@ class _PlaybackScopeTabState extends State<PlaybackScopeTab> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
           child: Card(
             elevation: 0,
-            color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+            color: theme.colorScheme.surfaceContainerHighest.withValues(
+              alpha: 0.6,
+            ),
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Column(
@@ -174,12 +176,30 @@ class _PlaybackScopeTabState extends State<PlaybackScopeTab> {
                     spacing: 12,
                     runSpacing: 6,
                     children: [
-                      Text('Active: $activeCount', style: theme.textTheme.labelMedium),
-                      Text('Prewarm: $prewarmCount', style: theme.textTheme.labelMedium),
-                      Text('Hidden: $hiddenCount', style: theme.textTheme.labelMedium),
-                      Text('Cache entries: ${_cache.entries}', style: theme.textTheme.labelMedium),
-                      Text('GPU: ${formatBytes(_cache.gpuBytes)}', style: theme.textTheme.labelMedium),
-                      Text('RAM: ${formatBytes(_cache.compressedRamBytes)}', style: theme.textTheme.labelMedium),
+                      Text(
+                        'Active: $activeCount',
+                        style: theme.textTheme.labelMedium,
+                      ),
+                      Text(
+                        'Prewarm: $prewarmCount',
+                        style: theme.textTheme.labelMedium,
+                      ),
+                      Text(
+                        'Hidden: $hiddenCount',
+                        style: theme.textTheme.labelMedium,
+                      ),
+                      Text(
+                        'Cache entries: ${_cache.entries}',
+                        style: theme.textTheme.labelMedium,
+                      ),
+                      Text(
+                        'GPU: ${formatBytes(_cache.gpuBytes)}',
+                        style: theme.textTheme.labelMedium,
+                      ),
+                      Text(
+                        'RAM: ${formatBytes(_cache.compressedRamBytes)}',
+                        style: theme.textTheme.labelMedium,
+                      ),
                     ],
                   ),
                 ],
@@ -194,15 +214,21 @@ class _PlaybackScopeTabState extends State<PlaybackScopeTab> {
                   controller: _scrollController,
                   itemExtent: _itemExtent,
                   itemCount: _feedLength,
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 4,
+                  ),
                   itemBuilder: (context, index) {
                     final seed = _feedSeeds[index % _feedSeeds.length];
                     final comp = _compositions[seed.id]!;
                     final policy = _policyForIndex(index);
                     final badgeColor = switch (policy) {
-                      FastLottiePlayback.active => theme.colorScheme.primaryContainer,
-                      FastLottiePlayback.prewarm => theme.colorScheme.tertiaryContainer,
-                      FastLottiePlayback.hidden => theme.colorScheme.surfaceContainerHighest,
+                      FastLottiePlayback.active =>
+                        theme.colorScheme.primaryContainer,
+                      FastLottiePlayback.prewarm =>
+                        theme.colorScheme.tertiaryContainer,
+                      FastLottiePlayback.hidden =>
+                        theme.colorScheme.surfaceContainerHighest,
                     };
 
                     return FastLottiePlaybackScope(
@@ -245,9 +271,12 @@ class _PlaybackScopeTabState extends State<PlaybackScopeTab> {
                                       '${seed.source.shortAuthor} (${seed.source.license}) · shared composition',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.bodySmall?.copyWith(
-                                        color: theme.colorScheme.onSurfaceVariant,
-                                      ),
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
                                     ),
                                   ],
                                 ),

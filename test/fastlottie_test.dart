@@ -115,17 +115,14 @@ void main() {
     'SIMD morph matches lottie',
     () async => compare(fixture('morph'), [.1, 15.5, 40, 1], simd: true),
   );
-  test(
-    'omitted terminal keyframe with end value fails fast',
-    () {
-      final json = fixture('icon');
-      json['layers'][0]['shapes'][0]['it'].last['r']['k'].removeLast();
-      expect(
-        () => FastLottieComposition.fromJson(json),
-        throwsA(isA<UnsupportedLottieException>()),
-      );
-    },
-  );
+  test('omitted terminal keyframe with end value fails fast', () {
+    final json = fixture('icon');
+    json['layers'][0]['shapes'][0]['it'].last['r']['k'].removeLast();
+    expect(
+      () => FastLottieComposition.fromJson(json),
+      throwsA(isA<UnsupportedLottieException>()),
+    );
+  });
   test(
     'hold, eased transform, animated color/opacity and split position',
     () async {

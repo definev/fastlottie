@@ -64,10 +64,7 @@ class _CreditsSheet extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       for (final source in SampleSource.values)
-                        _CreditCard(
-                          source: source,
-                          count: counts[source] ?? 0,
-                        ),
+                        _CreditCard(source: source, count: counts[source] ?? 0),
                       const SizedBox(height: 4),
                       Text(
                         'Full asset list & notices: example/assets/ATTRIBUTION.md',

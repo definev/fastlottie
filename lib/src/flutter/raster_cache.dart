@@ -915,7 +915,9 @@ class FastLottieRasterCache {
   }
 
   void _scheduleIdleDrain() {
-    if (_disposed || _idleDisposalTimer != null || _disposalHead >= _disposalQueue.length) {
+    if (_disposed ||
+        _idleDisposalTimer != null ||
+        _disposalHead >= _disposalQueue.length) {
       return;
     }
     _idleDisposalTimer = Timer(const Duration(milliseconds: 120), () {
@@ -928,10 +930,7 @@ class FastLottieRasterCache {
     });
   }
 
-  void _scheduleDisposal({
-    bool urgent = false,
-    bool allowIdleWakeup = true,
-  }) {
+  void _scheduleDisposal({bool urgent = false, bool allowIdleWakeup = true}) {
     if (_disposed || _disposalHead >= _disposalQueue.length) {
       return;
     }

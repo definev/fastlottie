@@ -18,7 +18,8 @@ class Keyframes {
     this.tangents,
     bool simd,
   ) : isFiniteSafe = _computeFiniteSafe(values, easing),
-      simdValues = simd && !_isWeb && width >= 32 && _computeFiniteSafe(values, easing)
+      simdValues =
+          simd && !_isWeb && width >= 32 && _computeFiniteSafe(values, easing)
           ? values.buffer.asFloat32x4List(
               values.offsetInBytes,
               values.length ~/ 4,
@@ -413,7 +414,9 @@ class _SpatialCurve {
       final nx = _coordinate(t, 0), ny = _coordinate(t, 1);
       final dx = nx - x, dy = ny - y;
       final seg = math.sqrt(dx * dx + dy * dy);
-      lengths[i] = Track._clampFloat32(lengths[i - 1] + (seg.isFinite ? seg : 0.0));
+      lengths[i] = Track._clampFloat32(
+        lengths[i - 1] + (seg.isFinite ? seg : 0.0),
+      );
       x = nx;
       y = ny;
     }

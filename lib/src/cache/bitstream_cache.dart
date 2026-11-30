@@ -1165,9 +1165,10 @@ class BitstreamStore {
     _oversizedEntries.remove(entryKey);
     final entry = _ramEntries.remove(entryKey);
     if (entry == null) return;
-    for (final frame in (entry.dense != null
-        ? entry.dense!.whereType<_RamFrame>()
-        : entry.sparse!.values)) {
+    for (final frame
+        in (entry.dense != null
+            ? entry.dense!.whereType<_RamFrame>()
+            : entry.sparse!.values)) {
       _lruUnlink(frame);
       if (--frame.box.refs == 0) {
         _ramBytes -= frame.box.bytes.length;
@@ -1351,7 +1352,11 @@ class BitstreamStore {
     final prevCount = entry?.cachedCount ?? 0;
     final prevBytes = entry?.ramBytes ?? 0;
     final knownTotal = entry?.totalFrames ?? totalFrames;
-    final isOversized = _wouldExceedRam(knownTotal, prevCount + 1, prevBytes + length);
+    final isOversized = _wouldExceedRam(
+      knownTotal,
+      prevCount + 1,
+      prevBytes + length,
+    );
     if (isOversized) {
       _oversizedEntries.add(entryKey);
       // Evict only oversized entries' frames; never cannibalize smaller loops
@@ -1476,7 +1481,9 @@ class BitstreamStore {
       final bytesLen = frame.box.bytes.length;
       _ramBytes -= bytesLen;
       if (entry != null) {
-        entry.ramBytes = entry.ramBytes > bytesLen ? entry.ramBytes - bytesLen : 0;
+        entry.ramBytes = entry.ramBytes > bytesLen
+            ? entry.ramBytes - bytesLen
+            : 0;
       }
     }
     if (entry != null) {
@@ -1854,7 +1861,12 @@ class BitstreamStore {
       sbd.setUint64(0, writeOffset, Endian.little);
       sbd.setUint32(8, writeLen, Endian.little);
       sbd.setUint32(12, writeMeta, Endian.little);
-      file.handle.writeAt(headerSize + toIndex * slotSize, _slotScratch, 0, slotSize);
+      file.handle.writeAt(
+        headerSize + toIndex * slotSize,
+        _slotScratch,
+        0,
+        slotSize,
+      );
       final flags =
           (file.poster ? flagPoster : 0) | (nowComplete ? flagCompleted : 0);
       final hbd = ByteData.sublistView(_headerScratch);

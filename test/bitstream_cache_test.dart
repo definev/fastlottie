@@ -214,184 +214,178 @@ void main() {
     expect(store2.recoveredCorruptions, 0);
   });
 
-  test(
-    'two BitstreamStore handles sharing a directory do not overwrite appended frames',
-    () {
-      final dir = Directory.systemTemp.createTempSync('fastlottie_dual_');
-      addTearDown(() {
-        if (dir.existsSync()) dir.deleteSync(recursive: true);
-      });
-      const entryKey = 'shared_clip';
-      const w = 16, h = 16, framesCount = 3;
-      Uint8List makeFrame(int seed) => Uint8List.fromList(
-        List.generate(w * h * 4, (i) => (seed * 37 + i * 13) & 0xFF),
-      );
-      final f0 = makeFrame(1);
-      final f1 = makeFrame(2);
-      final f2 = makeFrame(3);
-      final scratch = Lz4Scratch();
+  test('two BitstreamStore handles sharing a directory do not overwrite appended frames', () {
+    final dir = Directory.systemTemp.createTempSync('fastlottie_dual_');
+    addTearDown(() {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    const entryKey = 'shared_clip';
+    const w = 16, h = 16, framesCount = 3;
+    Uint8List makeFrame(int seed) => Uint8List.fromList(
+      List.generate(w * h * 4, (i) => (seed * 37 + i * 13) & 0xFF),
+    );
+    final f0 = makeFrame(1);
+    final f1 = makeFrame(2);
+    final f2 = makeFrame(3);
+    final scratch = Lz4Scratch();
 
-      final storeA = BitstreamStore(diskCacheDirectory: dir.path);
-      final storeB = BitstreamStore(diskCacheDirectory: dir.path);
-      try {
-        // Store A writes frame 0.
-        storeA.storeFrame(
-          entryKey: entryKey,
-          width: w,
-          height: h,
-          totalFrames: framesCount,
-          poster: false,
-          frameIndex: 0,
-          srcBgra: f0,
-          scratch: scratch,
-        );
-        // Store B opens the same .flcache handle while frame 0 is the only slot.
-        final tmp = Uint8List(w * h * 4);
-        expect(
-          storeB.tryReadFrame(
-            entryKey: entryKey,
-            width: w,
-            height: h,
-            totalFrames: framesCount,
-            poster: false,
-            frameIndex: 0,
-            dstBgra: tmp,
-          ),
-          isTrue,
-        );
-        // Store A appends frame 1, then Store B appends frame 2.
-        storeA.storeFrame(
-          entryKey: entryKey,
-          width: w,
-          height: h,
-          totalFrames: framesCount,
-          poster: false,
-          frameIndex: 1,
-          srcBgra: f1,
-          scratch: scratch,
-        );
-        storeB.storeFrame(
-          entryKey: entryKey,
-          width: w,
-          height: h,
-          totalFrames: framesCount,
-          poster: false,
-          frameIndex: 2,
-          srcBgra: f2,
-          scratch: scratch,
-        );
-      } finally {
-        storeA.dispose();
-        storeB.dispose();
-      }
-
-      // Reopen on a clean store and verify all 3 frames survived intact.
-      final storeC = BitstreamStore(diskCacheDirectory: dir.path);
-      addTearDown(storeC.dispose);
-      final expected = [f0, f1, f2];
-      for (var i = 0; i < framesCount; i++) {
-        final out = Uint8List(w * h * 4);
-        expect(
-          storeC.tryReadFrame(
-            entryKey: entryKey,
-            width: w,
-            height: h,
-            totalFrames: framesCount,
-            poster: false,
-            frameIndex: i,
-            dstBgra: out,
-          ),
-          isTrue,
-          reason: 'frame $i must remain readable after concurrent appends',
-        );
-        expect(out, expected[i]);
-      }
-      expect(storeC.recoveredCorruptions, 0);
-      expect(storeC.hasAllFrames(entryKey, framesCount), isTrue);
-    },
-  );
-
-  test(
-    'rasterVersion invalidates stale pixels independently of storage format version',
-    () {
-      final dir = Directory.systemTemp.createTempSync('fastlottie_rver_');
-      addTearDown(() {
-        if (dir.existsSync()) dir.deleteSync(recursive: true);
-      });
-      const entryKey = 'rver_clip';
-      const w = 16, h = 16;
-      final oldPixels = Uint8List(w * h * 4)..fillRange(0, w * h * 4, 0xAA);
-      final newPixels = Uint8List(w * h * 4)..fillRange(0, w * h * 4, 0x55);
-      final scratch = Lz4Scratch();
-
-      final oldStore = BitstreamStore(
-        diskCacheDirectory: dir.path,
-        rasterVersion: 1,
-      );
-      oldStore.storeFrame(
+    final storeA = BitstreamStore(diskCacheDirectory: dir.path);
+    final storeB = BitstreamStore(diskCacheDirectory: dir.path);
+    try {
+      // Store A writes frame 0.
+      storeA.storeFrame(
         entryKey: entryKey,
         width: w,
         height: h,
-        totalFrames: 2,
+        totalFrames: framesCount,
         poster: false,
         frameIndex: 0,
-        srcBgra: oldPixels,
+        srcBgra: f0,
         scratch: scratch,
       );
-      oldStore.dispose();
-
-      // Reading with a newer rasterVersion must miss and cleanly delete the
-      // stale file without incrementing recoveredCorruptions.
-      final newStore = BitstreamStore(
-        diskCacheDirectory: dir.path,
-        rasterVersion: 2,
-      );
-      addTearDown(newStore.dispose);
-      final out = Uint8List(w * h * 4);
+      // Store B opens the same .flcache handle while frame 0 is the only slot.
+      final tmp = Uint8List(w * h * 4);
       expect(
-        newStore.tryReadFrame(
+        storeB.tryReadFrame(
           entryKey: entryKey,
           width: w,
           height: h,
-          totalFrames: 2,
+          totalFrames: framesCount,
           poster: false,
           frameIndex: 0,
-          dstBgra: out,
-        ),
-        isFalse,
-      );
-      expect(newStore.recoveredCorruptions, 0);
-
-      // Rewriting under rasterVersion: 2 succeeds and persists cleanly.
-      newStore.storeFrame(
-        entryKey: entryKey,
-        width: w,
-        height: h,
-        totalFrames: 2,
-        poster: false,
-        frameIndex: 0,
-        srcBgra: newPixels,
-        scratch: scratch,
-      );
-      final reader = BitstreamStore(
-        diskCacheDirectory: dir.path,
-        rasterVersion: 2,
-      );
-      addTearDown(reader.dispose);
-      expect(
-        reader.tryReadFrame(
-          entryKey: entryKey,
-          width: w,
-          height: h,
-          totalFrames: 2,
-          poster: false,
-          frameIndex: 0,
-          dstBgra: out,
+          dstBgra: tmp,
         ),
         isTrue,
       );
-      expect(out, newPixels);
-      expect(reader.recoveredCorruptions, 0);
-    },
-  );
+      // Store A appends frame 1, then Store B appends frame 2.
+      storeA.storeFrame(
+        entryKey: entryKey,
+        width: w,
+        height: h,
+        totalFrames: framesCount,
+        poster: false,
+        frameIndex: 1,
+        srcBgra: f1,
+        scratch: scratch,
+      );
+      storeB.storeFrame(
+        entryKey: entryKey,
+        width: w,
+        height: h,
+        totalFrames: framesCount,
+        poster: false,
+        frameIndex: 2,
+        srcBgra: f2,
+        scratch: scratch,
+      );
+    } finally {
+      storeA.dispose();
+      storeB.dispose();
+    }
+
+    // Reopen on a clean store and verify all 3 frames survived intact.
+    final storeC = BitstreamStore(diskCacheDirectory: dir.path);
+    addTearDown(storeC.dispose);
+    final expected = [f0, f1, f2];
+    for (var i = 0; i < framesCount; i++) {
+      final out = Uint8List(w * h * 4);
+      expect(
+        storeC.tryReadFrame(
+          entryKey: entryKey,
+          width: w,
+          height: h,
+          totalFrames: framesCount,
+          poster: false,
+          frameIndex: i,
+          dstBgra: out,
+        ),
+        isTrue,
+        reason: 'frame $i must remain readable after concurrent appends',
+      );
+      expect(out, expected[i]);
+    }
+    expect(storeC.recoveredCorruptions, 0);
+    expect(storeC.hasAllFrames(entryKey, framesCount), isTrue);
+  });
+
+  test('rasterVersion invalidates stale pixels independently of storage format version', () {
+    final dir = Directory.systemTemp.createTempSync('fastlottie_rver_');
+    addTearDown(() {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    const entryKey = 'rver_clip';
+    const w = 16, h = 16;
+    final oldPixels = Uint8List(w * h * 4)..fillRange(0, w * h * 4, 0xAA);
+    final newPixels = Uint8List(w * h * 4)..fillRange(0, w * h * 4, 0x55);
+    final scratch = Lz4Scratch();
+
+    final oldStore = BitstreamStore(
+      diskCacheDirectory: dir.path,
+      rasterVersion: 1,
+    );
+    oldStore.storeFrame(
+      entryKey: entryKey,
+      width: w,
+      height: h,
+      totalFrames: 2,
+      poster: false,
+      frameIndex: 0,
+      srcBgra: oldPixels,
+      scratch: scratch,
+    );
+    oldStore.dispose();
+
+    // Reading with a newer rasterVersion must miss and cleanly delete the
+    // stale file without incrementing recoveredCorruptions.
+    final newStore = BitstreamStore(
+      diskCacheDirectory: dir.path,
+      rasterVersion: 2,
+    );
+    addTearDown(newStore.dispose);
+    final out = Uint8List(w * h * 4);
+    expect(
+      newStore.tryReadFrame(
+        entryKey: entryKey,
+        width: w,
+        height: h,
+        totalFrames: 2,
+        poster: false,
+        frameIndex: 0,
+        dstBgra: out,
+      ),
+      isFalse,
+    );
+    expect(newStore.recoveredCorruptions, 0);
+
+    // Rewriting under rasterVersion: 2 succeeds and persists cleanly.
+    newStore.storeFrame(
+      entryKey: entryKey,
+      width: w,
+      height: h,
+      totalFrames: 2,
+      poster: false,
+      frameIndex: 0,
+      srcBgra: newPixels,
+      scratch: scratch,
+    );
+    final reader = BitstreamStore(
+      diskCacheDirectory: dir.path,
+      rasterVersion: 2,
+    );
+    addTearDown(reader.dispose);
+    expect(
+      reader.tryReadFrame(
+        entryKey: entryKey,
+        width: w,
+        height: h,
+        totalFrames: 2,
+        poster: false,
+        frameIndex: 0,
+        dstBgra: out,
+      ),
+      isTrue,
+    );
+    expect(out, newPixels);
+    expect(reader.recoveredCorruptions, 0);
+  });
 }

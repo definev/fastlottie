@@ -51,10 +51,6 @@ Future<void> main() async {
   }
   final root = Platform.script.resolve('../');
   final output = root.resolve('lib/src/wasm/$_wasmFileName');
-  await _compileWasm(
-    zig,
-    _wasmSources.map(root.resolve).toList(),
-    output,
-  );
+  await _compileWasm(zig, _wasmSources.map(root.resolve).toList(), output);
   stdout.writeln('Generated ${output.toFilePath()}');
 }
