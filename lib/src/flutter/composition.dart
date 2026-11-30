@@ -103,11 +103,13 @@ class FastLottieComposition {
     List<int> bytes, {
     FastLottieOptions options = const FastLottieOptions(),
   }) {
-    final source = kIsWeb ? Uint8List.fromList(bytes) : null;
-    final compiler = RasterScene.compileBytes(
-      decodeLottieBytes(source ?? bytes),
-      options,
-    );
+    final utf8Bytes = decodeLottieBytes(bytes);
+    final source = kIsWeb
+        ? (identical(utf8Bytes, bytes)
+              ? Uint8List.fromList(utf8Bytes)
+              : utf8Bytes)
+        : null;
+    final compiler = RasterScene.compileBytes(utf8Bytes, options);
     return FastLottieComposition._(
       compiler.width,
       compiler.height,

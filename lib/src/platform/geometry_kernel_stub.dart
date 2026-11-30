@@ -8,8 +8,8 @@ int flattenBezierNative(
   Float32List pts,
   int count,
   bool closingCurve,
-  Float64List x,
-  Float64List y,
+  Float32List x,
+  Float32List y,
   int start,
   double flatnessSq,
   (double, double, double, double, double, double)? transform,
@@ -19,8 +19,8 @@ const nativeStrokePointLimit = 1024, nativeStrokeContourLimit = 128;
 const nativeStrokeOutputLimit = 8192;
 
 int expandStrokeNative(
-  Float64List sourceX,
-  Float64List sourceY,
+  Float32List sourceX,
+  Float32List sourceY,
   int vertices,
   Int32List starts,
   Int32List ends,
@@ -32,8 +32,8 @@ int expandStrokeNative(
   double miter,
   double flatness,
   Float64List scratch,
-  Float64List outputX,
-  Float64List outputY,
+  Float32List outputX,
+  Float32List outputY,
   Int32List outputStarts,
   Int32List outputEnds,
 ) => -2;

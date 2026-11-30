@@ -62,9 +62,52 @@ class _Compiler {
   final layers = <_Layer>[];
   var commands = 1;
   bool hasStroke = false;
+  bool hasSharedParents = false;
   late final bool isStatic = isStaticInRange(start, end);
   late final bool hasNonNormalBlend = layers.any((l) => l.usesNonNormalBlend);
   List<int>? _commandBudget;
+  int _canonicalSourceCount = -1;
+  Uint16List? _canonicalSourceFrames;
+
+  /// Returns the earliest source frame index in `0..totalFrames-1` whose
+  /// rendered pixels are guaranteed to match source frame [index], or [index]
+  /// itself when temporal folding does not apply.
+  int canonicalSourceFrame(int index, int sourceTotalFrames) {
+    if (isStatic) return 0;
+    if (index <= 0 || sourceTotalFrames <= 1 || sourceTotalFrames > 8192) {
+      return index;
+    }
+    var table = _canonicalSourceFrames;
+    if (table == null || _canonicalSourceCount != sourceTotalFrames) {
+      _canonicalSourceCount = sourceTotalFrames;
+      table = _canonicalSourceFrames = _buildCanonicalSourceFrames(
+        sourceTotalFrames,
+      );
+    }
+    return index < table.length ? table[index] : index;
+  }
+
+  Uint16List _buildCanonicalSourceFrames(int totalFrames) {
+    final changed = Uint8List(totalFrames);
+    changed[0] = 1;
+    _collectCompilerDiffs(
+      this,
+      changed,
+      start,
+      totalFrames,
+      0.0,
+      1.0,
+      0,
+      totalFrames,
+    );
+    final canonical = Uint16List(totalFrames);
+    var cur = 0;
+    for (var i = 0; i < totalFrames; i++) {
+      if (changed[i] != 0) cur = i;
+      canonical[i] = cur;
+    }
+    return canonical;
+  }
 
   bool isStaticInRange(
     double rangeStart,
@@ -162,7 +205,10 @@ class _Compiler {
     Set<String> precompStack = const {},
     Map<(String, double, double, double, double), _Compiler>? precompTemplates,
     List<int>? commandBudget,
+    bool? mayHaveExpressions,
   }) {
+    final checkExpressions =
+        mayHaveExpressions ?? lottieJsonMayHaveExpressions(json) ?? true;
     _commandBudget = commandBudget ?? <int>[1];
     check(json, _JsonPath.root, const {
       'v',
@@ -298,7 +344,7 @@ class _Compiler {
         m['masksProperties'],
         path.field('masksProperties'),
       );
-      expressions.resolveLayer(m, path);
+      if (checkExpressions) expressions.resolveLayer(m, path);
       final stretch = number(m['sr'] ?? 1, path.field('sr'));
       if (stretch == 0) {
         fail(path.field('sr'), 'Invalid zero time stretch');
@@ -337,10 +383,10 @@ class _Compiler {
         final pos = Track.constant([sw * 0.5, sh * 0.5]);
         final size = Track.constant([sw, sh]);
         final radius = Track.constant([0.0]);
-        final shape = _Shape(_Primitive(false, pos, size, radius, false));
+        final shape = _Primitive(false, pos, size, radius, false);
         final color = Track.constant([r, g, b])..gamma = true;
-        final opacity = Track.constant([100.0]);
-        final width = Track.constant([1.0]);
+        final opacity = Track.hundred;
+        final width = Track.one;
         final style = _Style(
           [shape],
           color,
@@ -401,6 +447,7 @@ class _Compiler {
               precompStack: {...precompStack, id},
               precompTemplates: precomps,
               commandBudget: _commandBudget,
+              mayHaveExpressions: checkExpressions,
             );
           precomps[precompKey] = template;
           child = template;
@@ -452,6 +499,7 @@ class _Compiler {
     // Link only after all layers exist, so forward references are valid.
     _linkMattes(list, byId, setMattes);
     _linkParents(byId, parents);
+    _pruneHiddenLayers();
   }
 
   List<_Mask>? _compileMasks(dynamic raw, _JsonPath path) {
@@ -533,12 +581,17 @@ class _Compiler {
   }
 
   void _linkParents(Map<int, _Layer> byId, Map<_Layer, int> parents) {
+    final childCounts = Map<_Layer, int>.identity();
     for (final e in parents.entries) {
       final parent = byId[e.value];
       if (parent == null) {
         fail(_JsonPath.layers, 'Missing parent ${e.value}');
       }
       e.key.parent = parent;
+      parent.hasChildren = true;
+      final nextCount = (childCounts[parent] ?? 0) + 1;
+      childCounts[parent] = nextCount;
+      if (nextCount >= 2) hasSharedParents = true;
     }
     for (final layer in layers) {
       final visited = <_Layer>{};
@@ -547,6 +600,21 @@ class _Compiler {
           fail(_JsonPath.layers, 'Cyclic parenting');
         }
       }
+    }
+  }
+
+  void _pruneHiddenLayers() {
+    for (var i = layers.length - 1; i >= 0; i--) {
+      final layer = layers[i];
+      if (layer.hidden) {
+        layer.stripHiddenContent();
+        if (!layer.hasChildren && !layer.isMatteSource) {
+          layers.removeAt(i);
+        }
+      }
+    }
+    for (var i = 0; i < layers.length; i++) {
+      layers[i].index = i;
     }
   }
 
@@ -966,7 +1034,14 @@ class _Compiler {
       return data;
     }
 
-    final track = _track(rawKs, p, -1, [], decode: decode);
+    final track = _track(
+      rawKs,
+      p,
+      -1,
+      [],
+      decode: decode,
+      canFoldEqual: () => !varies,
+    );
     final closureKeys = <(bool, bool)>[];
     final keyframes = track.keyframes;
     if (keyframes != null && varies) {
@@ -1138,12 +1213,12 @@ class _Compiler {
           final innerRadius = starType == 1
               ? (m['ir'] != null
                     ? _track(m['ir'], p.field('ir'), 1, [0])
-                    : Track.constant([0.0]))
+                    : Track.zero)
               : null;
           final innerRoundness = starType == 1
               ? (m['is'] != null
                     ? _track(m['is'], p.field('is'), 1, [0])
-                    : Track.constant([0.0]))
+                    : Track.zero)
               : null;
           _chargeCommands(12, p);
           if (!hidden) {
@@ -1246,9 +1321,17 @@ class _Compiler {
               join > 3) {
             fail(p, 'Stroke cap/join');
           }
-          final color = _track(m['c'], p.field('c'), 3, [0, 0, 0])..gamma = true;
+          final color = _track(
+            m['c'],
+            p.field('c'),
+            3,
+            [0, 0, 0],
+            shareFallback: false,
+          )..gamma = true;
           final opacity = _track(m['o'], p.field('o'), 1, [100]);
-          final width = _track(m['w'], p.field('w'), 1, [1]);
+          final width = !stroke && m['w'] == null
+              ? Track.one
+              : _track(m['w'], p.field('w'), 1, [1]);
           if (!hidden) {
             // Account for the copied source-reference list before allocating it.
             _chargeCommands(sources.length + 2, p);
@@ -1299,7 +1382,49 @@ class _Compiler {
           fail(p.field('ty'), 'Shape op $type');
       }
     }
-    return _Group(sources, draws, transform ?? _Transform.identity());
+    final group = _Group(sources, draws, transform ?? _Transform.identity());
+    if (depth == 0) _unwrapGroupShapes(group);
+    return group;
+  }
+
+  static void _unwrapGroupShapes(_Group root) {
+    final visited = Set<Object>.identity();
+    late final void Function(_PathSource s) visitSource;
+
+    void unwrapList(List<_PathSource> list) {
+      for (var i = 0; i < list.length; i++) {
+        var s = list[i];
+        if (s is _Shape) {
+          var next = s.content;
+          while (next is _Shape) {
+            next = next.content;
+          }
+          s = list[i] = next;
+        }
+        visitSource(s);
+      }
+    }
+
+    visitSource = (_PathSource s) {
+      if (!visited.add(s)) return;
+      switch (s) {
+        case _Group g:
+          unwrapList(g.sources);
+          for (final d in g.draws) {
+            if (d is _Style) {
+              unwrapList(d.sources);
+            } else if (d is _Group) {
+              visitSource(d);
+            }
+          }
+        case _MergePathSource m:
+          unwrapList(m.sources);
+        case _TrimPart t:
+          unwrapList(t.trim.inputs);
+      }
+    };
+
+    visitSource(root);
   }
 
   _Dash? _dash(dynamic value, _JsonPath path) {
@@ -1324,7 +1449,7 @@ class _Compiler {
     if (intervals.isEmpty) return null;
     // rlottie repeats the last dash when its matching gap is omitted.
     if (intervals.length.isOdd) intervals.add(intervals.last);
-    return _Dash(intervals, offset ?? Track.constant([0]));
+    return _Dash(intervals, offset ?? Track.zero);
   }
 
   _GradientSpec _gradient(Map<String, dynamic> m, _JsonPath path) {
@@ -1380,6 +1505,7 @@ class _Compiler {
     bool separateEasing = false,
     bool shareFallback = true,
     _TrackDecoder? decode,
+    bool Function()? canFoldEqual,
   }) {
     if (value == null) {
       return shareFallback
@@ -1399,12 +1525,40 @@ class _Compiler {
             raw.isNotEmpty &&
             raw.first is Map &&
             raw.first['t'] != null)) {
-      return Track.constantValues(
-        _decodeSample(raw, kPath, dimensions, z, decode, null, 0, 0),
+      final decoded = _decodeSample(
+        raw,
+        kPath,
+        dimensions,
+        z,
+        decode,
+        null,
+        0,
+        0,
       );
+      if (shareFallback && decode == null) {
+        if (decoded.length == 1) {
+          final v = decoded[0];
+          if (v == 0.0) return Track.zero;
+          if (v == 1.0) return Track.one;
+          if (v == 100.0) return Track.hundred;
+        } else if (decoded.length == 2) {
+          final x = decoded[0], y = decoded[1];
+          if (x == 0.0 && y == 0.0) return Track.zero2;
+          if (x == 100.0 && y == 100.0) return Track.hundred2;
+        }
+      }
+      return Track.constantValues(decoded);
     }
     if (raw is! List || raw.isEmpty) fail(kPath, 'Expected keyframes');
-    return _animatedTrack(raw, kPath, dimensions, z, separateEasing, decode);
+    return _animatedTrack(
+      raw,
+      kPath,
+      dimensions,
+      z,
+      separateEasing,
+      decode,
+      canFoldEqual: canFoldEqual,
+    );
   }
 
   Float32List _trackValues(
@@ -1455,8 +1609,9 @@ class _Compiler {
     int dimensions,
     double z,
     bool separateEasing,
-    _TrackDecoder? decode,
-  ) {
+    _TrackDecoder? decode, {
+    bool Function()? canFoldEqual,
+  }) {
     // Size the columns from keyframe headers only. Each sample is decoded once,
     // straight into its final slot after the first sample establishes width.
     final last = raw.last;
@@ -1468,15 +1623,15 @@ class _Compiler {
     final count = raw.length;
     final times = Float64List(count);
     final metadata = Int32List(count * 3);
-    var explicitEnds = 0, easedKeys = 0, hasTangents = false;
+    var explicitEnds = 0, easedKeys = 0;
     for (final key in raw) {
       if (key is! Map<String, dynamic>) continue;
       if (key['e'] != null) explicitEnds++;
       if (key['i'] != null && key['o'] != null && key['h'] != 1) easedKeys++;
-      hasTangents |= key['to'] != null;
     }
     final easing = Float64List(easedKeys * (separateEasing ? 8 : 4));
-    final tangents = hasTangents ? Float32List(count * 4) : null;
+    Float32List? tangents;
+    var hasNonZeroTangent = false;
     late final Float32List values;
     late final Float32List firstSample;
     late final int width, stride;
@@ -1487,9 +1642,31 @@ class _Compiler {
       final k = map(raw[i], at);
       check(k, at, const {'t', 's', 'e', 'h', 'i', 'o', 'to', 'ti', 'n'});
       final to = k['to'], ti = k['ti'];
-      if (to != null) _writeTangent(to, 'to', dimensions, at, tangents, i * 4);
+      if (to != null) {
+        if (_writeTangent(
+          to,
+          'to',
+          dimensions,
+          at,
+          tangents,
+          i * 4,
+          () => tangents ??= Float32List(count * 4),
+        )) {
+          hasNonZeroTangent = true;
+        }
+      }
       if (ti != null) {
-        _writeTangent(ti, 'ti', dimensions, at, tangents, i * 4 + 2);
+        if (_writeTangent(
+          ti,
+          'ti',
+          dimensions,
+          at,
+          tangents,
+          i * 4 + 2,
+          () => tangents ??= Float32List(count * 4),
+        )) {
+          hasNonZeroTangent = true;
+        }
       }
       if ((to == null) != (ti == null)) fail(at, 'Incomplete spatial tangents');
 
@@ -1580,6 +1757,7 @@ class _Compiler {
           separateEasing ? width : math.min(width, 1),
           components,
         );
+        final easeStart = easeIndex;
         flags |= n << 4;
         for (var j = 0; j < n; j++) {
           final x1 = _easeValue(ox, j).clamp(0.0, 1.0);
@@ -1592,11 +1770,62 @@ class _Compiler {
           easing[easeIndex++] = y2;
           if (x1 != y1 || x2 != y2) flags &= ~Keyframes.linearFlag;
         }
+        if (n > 1) {
+          var same = true;
+          for (var j = 1; j < n; j++) {
+            final base = easeStart + j * 4;
+            if (easing[base] != easing[easeStart] ||
+                easing[base + 1] != easing[easeStart + 1] ||
+                easing[base + 2] != easing[easeStart + 2] ||
+                easing[base + 3] != easing[easeStart + 3]) {
+              same = false;
+              break;
+            }
+          }
+          if (same) {
+            easeIndex = easeStart + 4;
+            flags = (flags & 0xF) | (1 << 4);
+          }
+        }
       }
       metadata[i] = flags;
     }
     if (count == 1) {
       return Track.constantValues(firstSample);
+    }
+    if (!hasNonZeroTangent) {
+      tangents = null;
+      final allowFold = canFoldEqual?.call() ?? true;
+      var anyNonHold = false;
+      for (var i = 0; i < count; i++) {
+        metadata[i] &= ~Keyframes.tangentFlag;
+        if (i < count - 1 && (metadata[i] & Keyframes.holdFlag) == 0) {
+          var eq = false;
+          if (allowFold) {
+            final a = i * stride;
+            final b = metadata[count + i];
+            eq = true;
+            for (var d = 0; d < width; d++) {
+              if (values[a + d] != values[b + d]) {
+                eq = false;
+                break;
+              }
+            }
+          }
+          if (eq) {
+            metadata[i] |= Keyframes.holdFlag;
+          } else {
+            anyNonHold = true;
+          }
+        }
+      }
+      if (!anyNonHold) {
+        easeIndex = 0;
+        for (var i = 0; i < count; i++) {
+          metadata[i] &= 0xF;
+          metadata[2 * count + i] = 0;
+        }
+      }
     }
     return Track.animated(
       Keyframes(
@@ -1615,13 +1844,14 @@ class _Compiler {
     );
   }
 
-  void _writeTangent(
+  bool _writeTangent(
     dynamic value,
     String name,
     int dimensions,
     _JsonPath at,
     Float32List? output,
     int offset,
+    Float32List Function() ensureOutput,
   ) {
     if (value is! List || value.length < 2) {
       fail(at.field(name), 'Invalid spatial tangent');
@@ -1630,10 +1860,11 @@ class _Compiler {
       fail(at.field(name), 'Spatial tangent on non-position');
     }
     final x = float32Number(value[0], at), y = float32Number(value[1], at);
-    if (output != null) {
-      output[offset] = x;
-      output[offset + 1] = y;
-    }
+    if (x == 0.0 && y == 0.0) return false;
+    final dst = output ?? ensureOutput();
+    dst[offset] = x;
+    dst[offset + 1] = y;
+    return true;
   }
 
   // Easing controls are either scalars or JSON lists. Validate all components,
@@ -1654,4 +1885,391 @@ class _Compiler {
   double _easeValue(dynamic value, int index) =>
       ((value is List ? value[value.length == 1 ? 0 : index] : value) as num)
           .toDouble();
+}
+
+void _collectCompilerDiffs(
+  _Compiler comp,
+  Uint8List changed,
+  double rootStart,
+  int totalFrames,
+  double bias,
+  double scale,
+  int clipStart,
+  int clipEnd,
+) {
+  if (clipStart >= clipEnd) return;
+  final layers = comp.layers;
+  for (var i = 0; i < layers.length; i++) {
+    final l = layers[i];
+    if (l.hidden) {
+      if (l.hasChildren) {
+        _markTransformDiffs(
+          l.transform,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          0,
+          totalFrames,
+        );
+      }
+      continue;
+    }
+    if (l.group == null && l.child == null && !l.hasChildren) continue;
+    _markVisibilityCrossing(changed, rootStart, totalFrames, bias, scale, l.ip, l.op);
+    final (actStart, actEnd) = _activeFrameRange(
+      rootStart,
+      totalFrames,
+      bias,
+      scale,
+      l.ip,
+      l.op,
+      clipStart,
+      clipEnd,
+    );
+    if (l.hasChildren) {
+      _markTransformDiffs(
+        l.transform,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        0,
+        totalFrames,
+      );
+    } else if (actStart < actEnd) {
+      _markTransformDiffs(
+        l.transform,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+      );
+    }
+    if (actStart >= actEnd) continue;
+    final masks = l.masks;
+    if (masks != null) {
+      for (var m = 0; m < masks.length; m++) {
+        final mask = masks[m];
+        if (mask.mode == 'n') continue;
+        _markTrackDiffs(
+          mask.geometry.track,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
+        _markTrackDiffs(
+          mask.opacity,
+          changed,
+          rootStart,
+          totalFrames,
+          bias,
+          scale,
+          actStart,
+          actEnd,
+        );
+        final exp = mask.expand;
+        if (exp != null) {
+          _markTrackDiffs(
+            exp,
+            changed,
+            rootStart,
+            totalFrames,
+            bias,
+            scale,
+            actStart,
+            actEnd,
+          );
+        }
+      }
+    }
+    final fill = l.fillEffect;
+    if (fill != null) {
+      _markTrackDiffs(fill.color, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(fill.opacity, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+    }
+    final group = l.group;
+    if (group != null) {
+      _markGroupDiffs(group, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+    }
+    final child = l.child;
+    if (child != null) {
+      final remap = l.timeRemap;
+      if (remap != null) {
+        if (!remap.isStatic) {
+          _markTrackDiffs(remap, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        }
+      } else {
+        _collectCompilerDiffs(
+          child,
+          changed,
+          rootStart,
+          totalFrames,
+          bias + l.offset * scale,
+          scale * l.stretch,
+          actStart,
+          actEnd,
+        );
+      }
+    }
+  }
+}
+
+void _markVisibilityCrossing(
+  Uint8List changed,
+  double rootStart,
+  int totalFrames,
+  double bias,
+  double scale,
+  double ip,
+  double op,
+) {
+  bool visibleAt(int k) {
+    final u = (rootStart + k - bias) / scale;
+    return u >= ip && u < op;
+  }
+
+  for (final boundary in [ip, op]) {
+    final approx = (bias + boundary * scale - rootStart).round();
+    final lo = math.max(1, approx - 1);
+    final hi = math.min(totalFrames - 1, approx + 1);
+    for (var k = lo; k <= hi; k++) {
+      if (visibleAt(k - 1) != visibleAt(k)) changed[k] = 1;
+    }
+  }
+}
+
+(int, int) _activeFrameRange(
+  double rootStart,
+  int totalFrames,
+  double bias,
+  double scale,
+  double ip,
+  double op,
+  int clipStart,
+  int clipEnd,
+) {
+  double compTime(int k) => (rootStart + k - bias) / scale;
+  final a = bias + ip * scale - rootStart;
+  final b = bias + op * scale - rootStart;
+  var lo = math.max(clipStart, math.min(a, b).floor() - 1);
+  var hi = math.min(clipEnd, math.max(a, b).ceil() + 2);
+  if (lo >= hi) return (clipStart, clipStart);
+  while (lo < hi) {
+    final u = compTime(lo);
+    if (u >= ip && u < op) break;
+    lo++;
+  }
+  while (hi > lo) {
+    final u = compTime(hi - 1);
+    if (u >= ip && u < op) break;
+    hi--;
+  }
+  return (lo, hi);
+}
+
+void _markTransformDiffs(
+  _Transform t,
+  Uint8List changed,
+  double rootStart,
+  int totalFrames,
+  double bias,
+  double scale,
+  int actStart,
+  int actEnd,
+) {
+  if (t.isStatic) return;
+  _markTrackDiffs(t.anchor, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  _markTrackDiffs(t.position, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  _markTrackDiffs(t.scale, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  _markTrackDiffs(t.rotation, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  _markTrackDiffs(t.opacity, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  if (t.x != null) _markTrackDiffs(t.x!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  if (t.y != null) _markTrackDiffs(t.y!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  if (t.skew != null) _markTrackDiffs(t.skew!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  if (t.skewAxis != null) _markTrackDiffs(t.skewAxis!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+}
+
+void _markGroupDiffs(
+  _Group g,
+  Uint8List changed,
+  double rootStart,
+  int totalFrames,
+  double bias,
+  double scale,
+  int actStart,
+  int actEnd,
+) {
+  if (g.isStatic) return;
+  _markTransformDiffs(g.transform, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  for (var i = 0; i < g.draws.length; i++) {
+    final d = g.draws[i];
+    if (d.isStatic) continue;
+    if (d is _Group) {
+      _markGroupDiffs(d, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+    } else if (d is _Style) {
+      _markTrackDiffs(d.color, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(d.opacity, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(d.width, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      final grad = d.gradient;
+      if (grad != null && !grad.isStatic) {
+        _markTrackDiffs(grad.stops, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        _markTrackDiffs(grad.start, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        _markTrackDiffs(grad.end, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        if (grad.highlightLength != null) {
+          _markTrackDiffs(grad.highlightLength!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        }
+        if (grad.highlightAngle != null) {
+          _markTrackDiffs(grad.highlightAngle!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        }
+      }
+      final dash = d.dash;
+      if (dash != null && !dash.isStatic) {
+        _markTrackDiffs(dash.offset, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        for (final iv in dash.intervals) {
+          _markTrackDiffs(iv, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+        }
+      }
+      for (final s in d.sources) {
+        _markPathSourceDiffs(s, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      }
+    }
+  }
+}
+
+void _markPathSourceDiffs(
+  _PathSource s,
+  Uint8List changed,
+  double rootStart,
+  int totalFrames,
+  double bias,
+  double scale,
+  int actStart,
+  int actEnd,
+) {
+  if (s.isStatic) return;
+  switch (s) {
+    case _Shape sh:
+      _markPathSourceDiffs(sh.content, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+    case _Group g:
+      _markTransformDiffs(g.transform, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      for (final src in g.sources) {
+        _markPathSourceDiffs(src, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      }
+    case _MergePathSource m:
+      for (final src in m.sources) {
+        _markPathSourceDiffs(src, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      }
+    case _TrimPart t:
+      final trim = t.trim;
+      _markTrackDiffs(trim.start, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(trim.end, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(trim.offset, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      for (final inp in trim.inputs) {
+        _markPathSourceDiffs(inp, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      }
+    case _BezierGeometry b:
+      _markTrackDiffs(
+        b.track,
+        changed,
+        rootStart,
+        totalFrames,
+        bias,
+        scale,
+        actStart,
+        actEnd,
+        closuresVary: b.closures.isNotEmpty,
+      );
+    case _Primitive p:
+      _markTrackDiffs(p.position, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(p.size, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(p.radius, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+    case _PolyStarGeometry p:
+      _markTrackDiffs(p.points, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(p.position, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(p.rotation, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(p.outerRadius, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      _markTrackDiffs(p.outerRoundness, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      if (p.innerRadius != null) _markTrackDiffs(p.innerRadius!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+      if (p.innerRoundness != null) _markTrackDiffs(p.innerRoundness!, changed, rootStart, totalFrames, bias, scale, actStart, actEnd);
+  }
+}
+
+void _markTrackDiffs(
+  Track track,
+  Uint8List changed,
+  double rootStart,
+  int totalFrames,
+  double bias,
+  double scale,
+  int actStart,
+  int actEnd, {
+  bool closuresVary = false,
+}) {
+  final kf = track.keyframes;
+  if (kf == null) return;
+  final cnt = kf.count;
+  final times = kf.times;
+  final loBound = math.max(1, actStart);
+  final hiBound = math.min(totalFrames, actEnd);
+  if (loBound >= hiBound) return;
+  double compTime(int k) => (rootStart + k - bias) / scale;
+
+  void markThreshold(double tVal) {
+    final approx = (bias + tVal * scale - rootStart).round();
+    final k0 = math.max(loBound, approx - 1);
+    final k1 = math.min(hiBound - 1, approx + 1);
+    for (var k = k0; k <= k1; k++) {
+      if ((compTime(k - 1) < tVal) != (compTime(k) < tVal)) {
+        changed[k] = 1;
+      }
+    }
+  }
+
+  if (closuresVary && cnt > 0) {
+    markThreshold(times[0]);
+  }
+
+  final tangent = kf.tangents;
+  for (var m = 0; m < cnt - 1; m++) {
+    final t0 = times[m], t1 = times[m + 1];
+    if (m > 0) markThreshold(t0);
+    markThreshold(t1);
+    if (kf.isHold(m)) continue;
+    var differs = tangent != null;
+    if (!differs) {
+      final a = m * kf.stride;
+      final b = kf.endOffset(m);
+      final w = kf.width;
+      for (var d = 0; d < w; d++) {
+        if (kf.values[a + d] != kf.values[b + d]) {
+          differs = true;
+          break;
+        }
+      }
+    }
+    if (!differs) continue;
+    final p0 = bias + t0 * scale - rootStart;
+    final p1 = bias + t1 * scale - rootStart;
+    var sLo = math.max(loBound, math.min(p0, p1).floor() - 1);
+    var sHi = math.min(hiBound, math.max(p0, p1).ceil() + 2);
+    for (var k = sLo; k < sHi; k++) {
+      final uPrev = compTime(k - 1);
+      final uCur = compTime(k);
+      final uMin = uPrev < uCur ? uPrev : uCur;
+      final uMax = uPrev > uCur ? uPrev : uCur;
+      if (uMin < t1 && uMax > t0) {
+        changed[k] = 1;
+      }
+    }
+  }
 }

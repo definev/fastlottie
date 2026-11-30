@@ -11,7 +11,7 @@ bool? decodeCacheFrameNative(
   Uint32List table,
 ) => null;
 
-({int length, int crc})? encodeCacheFrameNative(
+({int length, int crc, int fpHi, int fpLo})? encodeCacheFrameNative(
   Uint8List src,
   int length,
   Uint8List dst,

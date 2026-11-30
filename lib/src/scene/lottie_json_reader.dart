@@ -16,23 +16,65 @@ final class PackedPointList {
 /// document string, interns common Lottie field names, packs Bezier `v`/`i`/`o`
 /// `[[x, y], ...]` arrays into flat [PackedPointList] slabs, and packs flat
 /// numeric arrays into unboxed `Float32List` / `Float64List` views.
-Map<String, dynamic> parseLottieJsonBytes(Uint8List bytes) {
-  final parser = _LottieUtf8JsonParser(bytes);
+final Expando<bool> _lottieExprHint = Expando<bool>('lottieExprHint');
+
+/// Returns cached hint from [parseLottieJsonBytes] on whether [root] may
+/// contain string expressions (`"x": "..."`), or null if unknown.
+bool? lottieJsonMayHaveExpressions(Map<String, dynamic> root) =>
+    _lottieExprHint[root];
+
+bool _scanBytesForStringExpression(Uint8List b) {
+  final n = b.length;
+  for (var i = 0; i + 4 < n; i++) {
+    if (b[i] != 0x22) continue; // '"'
+    var j = i + 1;
+    // Conservatively bail out on unicode escapes (\u0078 etc.) inside keys.
+    if (j + 1 < n && b[j] == 0x5C) return true;
+    if (b[j] == 0x78 && j + 1 < n && b[j + 1] == 0x22) {
+      j += 2;
+      while (j < n &&
+          (b[j] == 0x20 || b[j] == 0x09 || b[j] == 0x0A || b[j] == 0x0D)) {
+        j++;
+      }
+      if (j < n && b[j] == 0x3A) {
+        j++;
+        while (j < n &&
+            (b[j] == 0x20 || b[j] == 0x09 || b[j] == 0x0A || b[j] == 0x0D)) {
+          j++;
+        }
+        if (j < n && b[j] == 0x22) return true;
+      }
+    }
+  }
+  return false;
+}
+
+Map<String, dynamic> parseLottieJsonBytes(
+  Uint8List bytes, {
+  bool skipUnusedNames = false,
+}) {
+  final mayExpr = _scanBytesForStringExpression(bytes);
+  final parser = _LottieUtf8JsonParser(
+    bytes,
+    skipNames: skipUnusedNames && !mayExpr,
+  );
   final root = parser.parseRoot();
   if (root is! Map<String, dynamic>) {
     throw const FormatException('Expected JSON object at root');
   }
+  _lottieExprHint[root] = mayExpr;
   return root;
 }
 
 final class _LottieUtf8JsonParser {
-  _LottieUtf8JsonParser(this._b) : _len = _b.length;
+  _LottieUtf8JsonParser(this._b, {this.skipNames = false}) : _len = _b.length;
 
   static const int _maxDepth = 256;
   static const double _maxFloat32 = 3.4028234663852886e+38;
 
   final Uint8List _b;
   final int _len;
+  final bool skipNames;
   int _pos = 0;
   int _depth = 0;
 
@@ -92,7 +134,16 @@ final class _LottieUtf8JsonParser {
     final c = _b[_pos];
     if (c == 0x7B) return _parseObject(); // '{'
     if (c == 0x5B) return _parseArray(parentKey); // '['
-    if (c == 0x22) return _parseString(intern: false); // '"'
+    if (c == 0x22) {
+      if (skipNames && parentKey == 'nm') {
+        _skipStringValue();
+        return '';
+      }
+      if (parentKey == 'ty' || parentKey == 'mode') {
+        return _parseString(intern: true, internValues: true);
+      }
+      return _parseString(intern: false);
+    }
     if (c == 0x74) return _parseTrue(); // 't'
     if (c == 0x66) return _parseFalse(); // 'f'
     if (c == 0x6E) return _parseNull(); // 'n'
@@ -285,7 +336,7 @@ final class _LottieUtf8JsonParser {
       }
       if (sep == 0x5D) {
         _pos++;
-        if (preferFloat32 && count >= 4) {
+        if (preferFloat32) {
           var allFloat32 = true;
           for (var i = 0; i < count; i++) {
             if (buf64[i].abs() > _maxFloat32) {
@@ -478,7 +529,31 @@ final class _LottieUtf8JsonParser {
     return neg ? -value : value;
   }
 
-  String _parseString({required bool intern}) {
+  void _skipStringValue() {
+    final b = _b;
+    final len = _len;
+    _pos++; // '"'
+    final start = _pos;
+    var p = start;
+    while (p < len) {
+      final c = b[p];
+      if (c == 0x22) {
+        _pos = p + 1;
+        return;
+      }
+      if (c == 0x5C) {
+        _parseEscapedString(start - 1);
+        return;
+      }
+      if (c < 0x20) {
+        throw FormatException('Unescaped control character in string at $p');
+      }
+      p++;
+    }
+    throw FormatException('Unterminated string at $start');
+  }
+
+  String _parseString({required bool intern, bool internValues = false}) {
     final b = _b;
     final len = _len;
     _pos++; // '"'
@@ -492,7 +567,9 @@ final class _LottieUtf8JsonParser {
         final strLen = p - start;
         if (strLen == 0) return '';
         if (intern && ascii) {
-          final hit = _internKey(b, start, strLen);
+          final hit = internValues
+              ? _internValue(b, start, strLen)
+              : _internKey(b, start, strLen);
           if (hit != null) return hit;
         }
         if (ascii) {
@@ -512,6 +589,41 @@ final class _LottieUtf8JsonParser {
       p++;
     }
     throw FormatException('Unterminated string at $start');
+  }
+
+  static String? _internValue(Uint8List b, int s, int len) {
+    if (len == 1) {
+      return switch (b[s]) {
+        0x61 => 'a',
+        0x73 => 's',
+        0x69 => 'i',
+        0x6E => 'n',
+        0x66 => 'f',
+        0x64 => 'd',
+        _ => null,
+      };
+    }
+    if (len == 2) {
+      final pair = (b[s] << 8) | b[s + 1];
+      return switch (pair) {
+        0x666C => 'fl',
+        0x7374 => 'st',
+        0x6766 => 'gf',
+        0x6773 => 'gs',
+        0x7368 => 'sh',
+        0x7263 => 'rc',
+        0x656C => 'el',
+        0x7372 => 'sr',
+        0x6772 => 'gr',
+        0x7472 => 'tr',
+        0x746D => 'tm',
+        0x7270 => 'rp',
+        0x6D6D => 'mm',
+        0x7264 => 'rd',
+        _ => null,
+      };
+    }
+    return null;
   }
 
   String _parseEscapedString(int quoteStart) {

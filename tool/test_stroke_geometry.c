@@ -5,11 +5,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-extern int64_t fl_expand_stroke(const double *, const double *, int32_t,
+extern int64_t fl_expand_stroke(const float *, const float *, int32_t,
                                 const int32_t *, const int32_t *,
                                 const uint8_t *, int32_t, double, int32_t,
-                                int32_t, double, double, double *, double *,
-                                double *, int32_t, int32_t *, int32_t *,
+                                int32_t, double, double, double *, float *,
+                                float *, int32_t, int32_t *, int32_t *,
                                 int32_t);
 
 static uint32_t state = 26134;
@@ -28,17 +28,17 @@ int main(void) {
     const int n = 1 + random32() % 128;
     const int capacity = random32() % 8193;
     const int contours = random32() % 3;
-    double *sx = malloc((size_t)n * sizeof(double));
-    double *sy = malloc((size_t)n * sizeof(double));
+    float *sx = malloc((size_t)n * sizeof(float));
+    float *sy = malloc((size_t)n * sizeof(float));
     double *scratch = malloc((size_t)(n * 4 + 2) * sizeof(double));
-    double *x = malloc((size_t)(capacity + 2) * sizeof(double));
-    double *y = malloc((size_t)(capacity + 2) * sizeof(double));
+    float *x = malloc((size_t)(capacity + 2) * sizeof(float));
+    float *y = malloc((size_t)(capacity + 2) * sizeof(float));
     int32_t *starts = malloc((size_t)(contours + 2) * sizeof(int32_t));
     int32_t *ends = malloc((size_t)(contours + 2) * sizeof(int32_t));
     check(sx && sy && scratch && x && y && starts && ends);
     for (int i = 0; i < n; ++i) {
-      sx[i] = (int32_t)random32() / 1000000.0;
-      sy[i] = (int32_t)random32() / 1000000.0;
+      sx[i] = (float)((int32_t)random32() / 1000000.0);
+      sy[i] = (float)((int32_t)random32() / 1000000.0);
       if (i && sample % 3 == 0 && i % 3 == 0) {
         sx[i] = sx[i - 1];
         sy[i] = sy[i - 1];

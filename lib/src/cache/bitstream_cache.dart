@@ -24,8 +24,6 @@ String formatBitstreamEntryKey(
   bool poster = false,
 ]) => '${contentKey}_${width}x${height}_f$sourceFrameCount';
 
-typedef _RamKey = (String, int);
-
 /// Optional worker-local cache counters for experiments. A file open may come
 /// from a read or a write.
 final class BitstreamReadStats {
@@ -34,9 +32,17 @@ final class BitstreamReadStats {
   int nativeEncodes = 0, dartEncodes = 0;
 }
 
+final class _RamPayloadBox {
+  _RamPayloadBox(this.bytes);
+  final Uint8List bytes;
+  int refs = 0;
+}
+
 final class _RamFrame {
   _RamFrame({
-    required this.payload,
+    required this.entryKey,
+    required this.frameIndex,
+    required this.box,
     required this.isRaw,
     required this.crc31,
     this.fpHi = 0,
@@ -44,12 +50,91 @@ final class _RamFrame {
     this.lastUsed = 0,
   });
 
-  final Uint8List payload;
+  final String entryKey;
+  final int frameIndex;
+  final _RamPayloadBox box;
   final bool isRaw;
   final int crc31;
   int fpHi;
   int fpLo;
   int lastUsed;
+  _RamFrame? lruPrev;
+  _RamFrame? lruNext;
+}
+
+final class _RamEntry {
+  _RamEntry(this.entryKey, int initialTotalFrames)
+    : totalFrames = initialTotalFrames,
+      dense = (initialTotalFrames > 0 && initialTotalFrames <= 1024)
+          ? List<_RamFrame?>.filled(initialTotalFrames, null)
+          : null,
+      sparse = (initialTotalFrames <= 0 || initialTotalFrames > 1024)
+          ? <int, _RamFrame>{}
+          : null;
+
+  final String entryKey;
+  int totalFrames;
+  List<_RamFrame?>? dense;
+  Map<int, _RamFrame>? sparse;
+  int cachedCount = 0;
+  int ramBytes = 0;
+  bool oversized = false;
+  int _denseFirstHint = 0;
+
+  _RamFrame? getFrame(int index) {
+    final d = dense;
+    if (d != null) return index >= 0 && index < d.length ? d[index] : null;
+    return sparse![index];
+  }
+
+  void setFrame(int index, _RamFrame frame) {
+    final d = dense;
+    if (d != null) {
+      if (index >= 0 && index < d.length) {
+        d[index] = frame;
+        if (index < _denseFirstHint) _denseFirstHint = index;
+        return;
+      }
+      final m = <int, _RamFrame>{};
+      for (var i = 0; i < d.length; i++) {
+        final f = d[i];
+        if (f != null) m[i] = f;
+      }
+      m[index] = frame;
+      dense = null;
+      sparse = m;
+      return;
+    }
+    sparse![index] = frame;
+  }
+
+  void clearSlot(int index) {
+    final d = dense;
+    if (d != null) {
+      if (index >= 0 && index < d.length) {
+        d[index] = null;
+      }
+    } else {
+      sparse!.remove(index);
+    }
+  }
+
+  _RamFrame? takeFirstFrame() {
+    final d = dense;
+    if (d != null) {
+      for (var i = _denseFirstHint; i < d.length; i++) {
+        final f = d[i];
+        if (f != null) {
+          _denseFirstHint = i;
+          return f;
+        }
+      }
+      _denseFirstHint = d.length;
+      return null;
+    }
+    final s = sparse!;
+    return s.isEmpty ? null : s.values.first;
+  }
 }
 
 final class _OpenFlCacheFile {
@@ -84,6 +169,10 @@ final class _OpenFlCacheFile {
   final Uint64List offsets;
   final Uint32List lengths;
   final Uint32List metas;
+  int dirtySlotMin = -1;
+  int dirtySlotMax = -1;
+  bool dirtyHeader = false;
+  bool syncedInBatch = false;
 
   int get payloadStart =>
       BitstreamStore.headerSize + frameCount * BitstreamStore.slotSize;
@@ -550,13 +639,13 @@ class BitstreamStore {
 
   final BitstreamReadStats? readStats;
 
-  final _ramLru = <_RamKey, _RamFrame>{};
-  final _ramFramesByEntry = <String, Set<int>>{};
-  final _entryRamBytes = <String, int>{};
-  final _entryTotalFrames = <String, int>{};
+  final _ramEntries = <String, _RamEntry>{};
   final _oversizedEntries = <String>{};
+  _RamFrame? _lruHead;
+  _RamFrame? _lruTail;
   int _ramBytes = 0;
   int _ramClock = 0;
+  int _diskBatchDepth = 0;
   int lastFrameFpHi = 0;
   int lastFrameFpLo = 0;
   static const int _defaultIoScratchBytes = 64 * 1024;
@@ -571,12 +660,25 @@ class BitstreamStore {
   int recoveredCorruptions = 0;
   int get ramBytes => _ramBytes;
 
+  void beginDiskBatch() {
+    _diskBatchDepth++;
+  }
+
+  void endDiskBatch() {
+    if (_diskBatchDepth <= 0) return;
+    _diskBatchDepth--;
+    if (_diskBatchDepth > 0) return;
+    for (final file in _openFiles.values) {
+      _flushOpenFileBatch(file);
+    }
+  }
+
   /// True when every frame of [entryKey] can be read back without the
   /// compiled scene, either from compressed RAM or a completed disk file.
   bool hasAllFrames(String entryKey, int totalFrames) {
     if (totalFrames <= 0) return false;
-    final cached = _ramFramesByEntry[entryKey];
-    if (cached != null && cached.length >= totalFrames) return true;
+    final cached = _ramEntries[entryKey];
+    if (cached != null && cached.cachedCount >= totalFrames) return true;
     final file = _openFiles[entryKey];
     return file != null &&
         ((file.poster && totalFrames == 1 && file.writtenCount >= 1) ||
@@ -684,15 +786,15 @@ class BitstreamStore {
     }
 
     // 1. Hot compressed-RAM LRU check.
-    final ramKey = (entryKey, frameIndex);
-    final ram = _ramLru.remove(ramKey);
+    final entry = _ramEntries[entryKey];
+    final ram = entry?.getFrame(frameIndex);
     if (ram != null) {
-      ram.lastUsed = ++_ramClock;
-      _ramLru[ramKey] = ram;
+      _lruTouch(ram);
+      final payload = ram.box.bytes;
       if (_decodePayload(
-        ram.payload,
+        payload,
         0,
-        ram.payload.length,
+        payload.length,
         ram.isRaw,
         dstBgra,
         expectedBytes,
@@ -702,9 +804,9 @@ class BitstreamStore {
           if (ram.fpHi == 0 && ram.fpLo == 0) {
             final (fpHi, fpLo) = frameFingerprint(
               ram.crc31,
-              ram.payload,
+              payload,
               0,
-              ram.payload.length,
+              payload.length,
               ram.isRaw,
             );
             ram.fpHi = fpHi;
@@ -715,7 +817,7 @@ class BitstreamStore {
         }
         return true;
       }
-      _removeRamKey(ramKey);
+      _removeRamFrame(ram);
     }
 
     // 2. Disk `.flcache` check.
@@ -776,7 +878,9 @@ class BitstreamStore {
       (fpHi, fpLo) = frameFingerprint(expectedCrc, buf, 0, storedLen, isRaw);
     }
     _putRam(
-      ramKey: ramKey,
+      entryKey: entryKey,
+      frameIndex: frameIndex,
+      totalFrames: totalFrames,
       bytes: buf,
       start: 0,
       length: storedLen,
@@ -870,13 +974,8 @@ class BitstreamStore {
     if (native != null) {
       check = native.crc;
       if (computeFingerprints) {
-        (fpHi, fpLo) = frameFingerprint(
-          check,
-          srcPayload,
-          0,
-          payloadLen,
-          isRaw,
-        );
+        fpHi = native.fpHi;
+        fpLo = native.fpLo;
       }
     } else if (_isWasm) {
       // Keep the WasmGC hot loops 100% monomorphic: `dst` (from Lz4Scratch) is
@@ -911,7 +1010,8 @@ class BitstreamStore {
     lastFrameFpLo = fpLo;
 
     _putRam(
-      ramKey: (entryKey, frameIndex),
+      entryKey: entryKey,
+      frameIndex: frameIndex,
       totalFrames: totalFrames,
       bytes: srcPayload,
       start: 0,
@@ -967,22 +1067,117 @@ class BitstreamStore {
     return PlatformDiskFs.deleteFile(joinPath(dir, '$entryKey.flcache'));
   }
 
+  /// Aliases [toFrameIndex] to reuse [fromFrameIndex]'s compressed RAM payload
+  /// and on-disk `.flcache` payload without duplicating compressed bytes.
+  ({int entryDiskBytes, int fpHi, int fpLo, bool aliased}) aliasFrame({
+    required String entryKey,
+    required int width,
+    required int height,
+    required int totalFrames,
+    required bool poster,
+    required int fromFrameIndex,
+    required int toFrameIndex,
+  }) {
+    final expectedBytes = width * height * 4;
+    if (fromFrameIndex < 0 ||
+        toFrameIndex < 0 ||
+        fromFrameIndex >= totalFrames ||
+        toFrameIndex >= totalFrames) {
+      return (entryDiskBytes: 0, fpHi: 0, fpLo: 0, aliased: false);
+    }
+    var fpHi = 0;
+    var fpLo = 0;
+    var ok = false;
+
+    final srcEntry = _ramEntries[entryKey];
+    final srcRam = srcEntry?.getFrame(fromFrameIndex);
+    if (srcRam != null) {
+      _lruTouch(srcRam);
+      if (computeFingerprints) {
+        if (srcRam.fpHi == 0 && srcRam.fpLo == 0) {
+          final payload = srcRam.box.bytes;
+          final (fpHiVal, fpLoVal) = frameFingerprint(
+            srcRam.crc31,
+            payload,
+            0,
+            payload.length,
+            srcRam.isRaw,
+          );
+          srcRam.fpHi = fpHiVal;
+          srcRam.fpLo = fpLoVal;
+        }
+        fpHi = srcRam.fpHi;
+        fpLo = srcRam.fpLo;
+      }
+      _putAliasRam(
+        entryKey: entryKey,
+        frameIndex: toFrameIndex,
+        totalFrames: totalFrames,
+        source: srcRam,
+      );
+      ok = true;
+    }
+
+    var diskSize = 0;
+    final dir = _diskDir;
+    if (dir != null && isDiskCacheSupported && expectedBytes > 0) {
+      final file = _openOrCreateFile(
+        entryKey: entryKey,
+        width: width,
+        height: height,
+        frameCount: totalFrames,
+        poster: poster,
+        createIfMissing: false,
+      );
+      if (file != null && file.offsets[fromFrameIndex] != 0) {
+        if (computeFingerprints && !ok) {
+          final storedLen = file.lengths[fromFrameIndex];
+          final meta = file.metas[fromFrameIndex];
+          final isRaw = (meta >>> 31) != 0;
+          final expectedCrc = meta & 0x7FFFFFFF;
+          final offset = file.offsets[fromFrameIndex];
+          final buf = _ensureIoScratch(storedLen);
+          if (storedLen > 0 &&
+              offset >= file.payloadStart &&
+              file.handle.readExactAt(offset, buf, storedLen)) {
+            (fpHi, fpLo) = frameFingerprint(
+              expectedCrc,
+              buf,
+              0,
+              storedLen,
+              isRaw,
+            );
+          }
+          _recordIoUse(storedLen);
+        }
+        diskSize = _aliasDiskSlot(file, fromFrameIndex, toFrameIndex);
+        ok = true;
+      }
+    }
+    if (ok) {
+      lastFrameFpHi = fpHi;
+      lastFrameFpLo = fpLo;
+    }
+    return (entryDiskBytes: diskSize, fpHi: fpHi, fpLo: fpLo, aliased: ok);
+  }
+
   void evictEntryRam(String entryKey) {
     _oversizedEntries.remove(entryKey);
-    _entryTotalFrames.remove(entryKey);
-    _entryRamBytes.remove(entryKey);
-    final frames = _ramFramesByEntry.remove(entryKey);
-    if (frames == null) return;
-    for (final frameIndex in frames) {
-      final evicted = _ramLru.remove((entryKey, frameIndex));
-      if (evicted != null) {
-        _ramBytes -= evicted.payload.length;
+    final entry = _ramEntries.remove(entryKey);
+    if (entry == null) return;
+    for (final frame in (entry.dense != null
+        ? entry.dense!.whereType<_RamFrame>()
+        : entry.sparse!.values)) {
+      _lruUnlink(frame);
+      if (--frame.box.refs == 0) {
+        _ramBytes -= frame.box.bytes.length;
       }
     }
   }
 
   void closeOpenFiles() {
     for (final open in _openFiles.values) {
+      _flushOpenFileBatch(open);
       try {
         open.handle.close();
       } catch (_) {}
@@ -991,11 +1186,10 @@ class BitstreamStore {
   }
 
   void clearRam() {
-    _ramLru.clear();
-    _ramFramesByEntry.clear();
-    _entryRamBytes.clear();
-    _entryTotalFrames.clear();
+    _ramEntries.clear();
     _oversizedEntries.clear();
+    _lruHead = null;
+    _lruTail = null;
     _ramBytes = 0;
     shrinkScratch();
   }
@@ -1056,8 +1250,85 @@ class BitstreamStore {
     }
   }
 
+  void _lruLinkTail(_RamFrame frame) {
+    frame.lruPrev = _lruTail;
+    frame.lruNext = null;
+    final tail = _lruTail;
+    if (tail != null) {
+      tail.lruNext = frame;
+    } else {
+      _lruHead = frame;
+    }
+    _lruTail = frame;
+  }
+
+  void _lruUnlink(_RamFrame frame) {
+    final prev = frame.lruPrev;
+    final next = frame.lruNext;
+    if (prev != null) {
+      prev.lruNext = next;
+    } else {
+      _lruHead = next;
+    }
+    if (next != null) {
+      next.lruPrev = prev;
+    } else {
+      _lruTail = prev;
+    }
+    frame.lruPrev = null;
+    frame.lruNext = null;
+  }
+
+  void _lruTouch(_RamFrame frame) {
+    frame.lastUsed = ++_ramClock;
+    if (identical(_lruTail, frame)) return;
+    _lruUnlink(frame);
+    _lruLinkTail(frame);
+  }
+
+  void _putAliasRam({
+    required String entryKey,
+    required int frameIndex,
+    required int totalFrames,
+    required _RamFrame source,
+  }) {
+    final box = source.box;
+    if (maximumRamBytes <= 0 || box.bytes.length > maximumRamBytes) return;
+    var entry = _ramEntries[entryKey];
+    if (entry == null) {
+      entry = _ramEntries[entryKey] = _RamEntry(entryKey, totalFrames);
+    } else if (totalFrames > 0) {
+      entry.totalFrames = totalFrames;
+    }
+    final existing = entry.getFrame(frameIndex);
+    if (existing != null) {
+      if (identical(existing.box, box)) {
+        _lruTouch(existing);
+        return;
+      }
+      _removeRamFrame(existing);
+      entry = _ramEntries[entryKey] ??= _RamEntry(entryKey, totalFrames);
+    }
+    box.refs++;
+    final frame = _RamFrame(
+      entryKey: entryKey,
+      frameIndex: frameIndex,
+      box: box,
+      isRaw: source.isRaw,
+      crc31: source.crc31,
+      fpHi: source.fpHi,
+      fpLo: source.fpLo,
+      lastUsed: ++_ramClock,
+    );
+    entry.setFrame(frameIndex, frame);
+    entry.cachedCount++;
+    _lruLinkTail(frame);
+    _updateOversizedFlag(entry);
+  }
+
   void _putRam({
-    required _RamKey ramKey,
+    required String entryKey,
+    required int frameIndex,
     int totalFrames = 0,
     required Uint8List bytes,
     required int start,
@@ -1068,46 +1339,52 @@ class BitstreamStore {
     required int fpLo,
   }) {
     if (maximumRamBytes <= 0 || length > maximumRamBytes) return;
-    final entryKey = ramKey.$1;
-    if (totalFrames > 0) {
-      _entryTotalFrames[entryKey] = totalFrames;
+    var entry = _ramEntries[entryKey];
+    if (entry != null) {
+      if (totalFrames > 0) entry.totalFrames = totalFrames;
+      final existing = entry.getFrame(frameIndex);
+      if (existing != null) {
+        _removeRamFrame(existing);
+        entry = _ramEntries[entryKey];
+      }
     }
-    _removeRamKey(ramKey);
-    // Estimate whether this entry can fit its full loop BEFORE evicting others:
-    // if even with this incoming frame it exceeds shard RAM, mark it oversized
-    // immediately so it self-evicts instead of cannibalizing complete short loops.
-    final prevSet = _ramFramesByEntry[entryKey];
-    final nextCount = (prevSet?.length ?? 0) + 1;
-    final nextBytes = (_entryRamBytes[entryKey] ?? 0) + length;
-    _updateOversizedFlag(entryKey, nextCount, nextBytes);
-    final isOversized = _oversizedEntries.contains(entryKey);
+    final prevCount = entry?.cachedCount ?? 0;
+    final prevBytes = entry?.ramBytes ?? 0;
+    final knownTotal = entry?.totalFrames ?? totalFrames;
+    final isOversized = _wouldExceedRam(knownTotal, prevCount + 1, prevBytes + length);
     if (isOversized) {
+      _oversizedEntries.add(entryKey);
       // Evict only oversized entries' frames; never cannibalize smaller loops
       // that can fit completely in RAM just to buffer an un-cacheable stream.
       _evictOversizedFor(length);
       if (ramBytes + length > maximumRamBytes) return;
     } else {
+      _oversizedEntries.remove(entryKey);
       _makeRamRoom(length, protectedEntry: entryKey);
     }
+    entry = _ramEntries[entryKey] ??= _RamEntry(entryKey, totalFrames);
+    if (totalFrames > 0) entry.totalFrames = totalFrames;
     final copy = Uint8List(length)..setRange(0, length, bytes, start);
+    final box = _RamPayloadBox(copy)..refs = 1;
     final frame = _RamFrame(
-      payload: copy,
+      entryKey: entryKey,
+      frameIndex: frameIndex,
+      box: box,
       isRaw: isRaw,
       crc31: crc31,
       fpHi: fpHi,
       fpLo: fpLo,
       lastUsed: ++_ramClock,
     );
-    _ramLru[ramKey] = frame;
-    final set = (_ramFramesByEntry[entryKey] ??= <int>{})..add(ramKey.$2);
+    entry.setFrame(frameIndex, frame);
+    entry.cachedCount++;
+    entry.ramBytes += length;
     _ramBytes += length;
-    final updatedEntryBytes = (_entryRamBytes[entryKey] ?? 0) + length;
-    _entryRamBytes[entryKey] = updatedEntryBytes;
-    _updateOversizedFlag(entryKey, set.length, updatedEntryBytes);
+    _lruLinkTail(frame);
+    _updateOversizedFlag(entry);
   }
 
-  void _updateOversizedFlag(String entryKey, int cachedCount, int entryBytes) {
-    final total = _entryTotalFrames[entryKey] ?? 0;
+  bool _wouldExceedRam(int total, int cachedCount, int entryBytes) {
     if (total > 0 && cachedCount >= 1 && cachedCount < total) {
       final estimatedLoopBytes = (entryBytes * total) ~/ cachedCount;
       // On frame 1 require a 1.25x margin (frame 0 can be denser/lighter);
@@ -1115,21 +1392,28 @@ class BitstreamStore {
       final threshold = cachedCount == 1
           ? (maximumRamBytes * 5) ~/ 4
           : maximumRamBytes;
-      if (estimatedLoopBytes > threshold) {
-        _oversizedEntries.add(entryKey);
-        return;
-      }
+      return estimatedLoopBytes > threshold;
     }
-    _oversizedEntries.remove(entryKey);
+    return false;
+  }
+
+  void _updateOversizedFlag(_RamEntry entry) {
+    if (_wouldExceedRam(entry.totalFrames, entry.cachedCount, entry.ramBytes)) {
+      entry.oversized = true;
+      _oversizedEntries.add(entry.entryKey);
+    } else {
+      entry.oversized = false;
+      _oversizedEntries.remove(entry.entryKey);
+    }
   }
 
   void _evictOversizedFor(int added) {
     while (ramBytes + added > maximumRamBytes && _oversizedEntries.isNotEmpty) {
-      String? victimEntry;
+      _RamEntry? victimEntry;
       for (final candidate in _oversizedEntries) {
-        final frames = _ramFramesByEntry[candidate];
-        if (frames != null && frames.isNotEmpty) {
-          victimEntry = candidate;
+        final e = _ramEntries[candidate];
+        if (e != null && e.cachedCount > 0) {
+          victimEntry = e;
           break;
         }
       }
@@ -1137,7 +1421,12 @@ class BitstreamStore {
         _oversizedEntries.clear();
         break;
       }
-      _removeRamKey((victimEntry, _ramFramesByEntry[victimEntry]!.first));
+      final victimFrame = victimEntry.takeFirstFrame();
+      if (victimFrame == null) {
+        _oversizedEntries.remove(victimEntry.entryKey);
+        continue;
+      }
+      _removeRamFrame(victimFrame);
     }
   }
 
@@ -1148,53 +1437,55 @@ class BitstreamStore {
       // release their compiled scenes.
       var evictedOversized = false;
       if (_oversizedEntries.isNotEmpty) {
-        String? victimEntry;
+        _RamEntry? victimEntry;
         for (final candidate in _oversizedEntries) {
-          final frames = _ramFramesByEntry[candidate];
-          if (frames == null || frames.isEmpty) continue;
+          final e = _ramEntries[candidate];
+          if (e == null || e.cachedCount == 0) continue;
           if (candidate != protectedEntry) {
-            victimEntry = candidate;
+            victimEntry = e;
             break;
           }
-          victimEntry ??= candidate;
+          victimEntry ??= e;
         }
         if (victimEntry != null) {
-          final frames = _ramFramesByEntry[victimEntry];
-          if (frames != null && frames.isNotEmpty) {
-            _removeRamKey((victimEntry, frames.first));
+          final victimFrame = victimEntry.takeFirstFrame();
+          if (victimFrame != null) {
+            _removeRamFrame(victimFrame);
             evictedOversized = true;
           } else {
-            _oversizedEntries.remove(victimEntry);
+            _oversizedEntries.remove(victimEntry.entryKey);
           }
         }
       }
       if (evictedOversized) continue;
 
-      if (_ramLru.isEmpty) break;
-      _removeRamKey(_ramLru.keys.first);
+      final oldest = _lruHead;
+      if (oldest == null) break;
+      _removeRamFrame(oldest);
     }
   }
 
-  void _removeRamKey(_RamKey ramKey) {
-    final removed = _ramLru.remove(ramKey);
-    if (removed == null) return;
-    final entryKey = ramKey.$1;
-    _ramBytes -= removed.payload.length;
-    final remaining = (_entryRamBytes[entryKey] ?? 0) - removed.payload.length;
-    final set = _ramFramesByEntry[entryKey];
-    if (set != null) {
-      set.remove(ramKey.$2);
-      if (set.isEmpty) {
-        _ramFramesByEntry.remove(entryKey);
-        _entryRamBytes.remove(entryKey);
-        _oversizedEntries.remove(entryKey);
-      } else {
-        _entryRamBytes[entryKey] = remaining > 0 ? remaining : 0;
-        _updateOversizedFlag(entryKey, set.length, _entryRamBytes[entryKey]!);
+  void _removeRamFrame(_RamFrame frame) {
+    _lruUnlink(frame);
+    final entry = _ramEntries[frame.entryKey];
+    if (entry != null) {
+      entry.clearSlot(frame.frameIndex);
+      entry.cachedCount--;
+    }
+    if (--frame.box.refs == 0) {
+      final bytesLen = frame.box.bytes.length;
+      _ramBytes -= bytesLen;
+      if (entry != null) {
+        entry.ramBytes = entry.ramBytes > bytesLen ? entry.ramBytes - bytesLen : 0;
       }
-    } else {
-      _entryRamBytes.remove(entryKey);
-      _oversizedEntries.remove(entryKey);
+    }
+    if (entry != null) {
+      if (entry.cachedCount <= 0) {
+        _ramEntries.remove(frame.entryKey);
+        _oversizedEntries.remove(frame.entryKey);
+      } else {
+        _updateOversizedFlag(entry);
+      }
     }
   }
 
@@ -1234,6 +1525,7 @@ class BitstreamStore {
       final oldestKey = _openFiles.keys.first;
       final victim = _openFiles.remove(oldestKey);
       readStats?.fileEvictions++;
+      if (victim != null) _flushOpenFileBatch(victim);
       try {
         victim?.handle.close();
       } catch (_) {}
@@ -1458,6 +1750,124 @@ class BitstreamStore {
     return true;
   }
 
+  void _markSlotDirty(_OpenFlCacheFile file, int frameIndex) {
+    if (file.dirtySlotMin < 0 || frameIndex < file.dirtySlotMin) {
+      file.dirtySlotMin = frameIndex;
+    }
+    if (frameIndex > file.dirtySlotMax) {
+      file.dirtySlotMax = frameIndex;
+    }
+    file.dirtyHeader = true;
+  }
+
+  void _flushOpenFileBatch(_OpenFlCacheFile file) {
+    if (file.dirtySlotMin < 0 && !file.dirtyHeader) {
+      file.syncedInBatch = false;
+      return;
+    }
+    try {
+      if (file.dirtySlotMin >= 0) {
+        final minIdx = file.dirtySlotMin;
+        final maxIdx = file.dirtySlotMax;
+        final count = maxIdx - minIdx + 1;
+        if (count == 1) {
+          final sbd = ByteData.sublistView(_slotScratch);
+          sbd.setUint64(0, file.offsets[minIdx], Endian.little);
+          sbd.setUint32(8, file.lengths[minIdx], Endian.little);
+          sbd.setUint32(12, file.metas[minIdx], Endian.little);
+          file.handle.writeAt(
+            headerSize + minIdx * slotSize,
+            _slotScratch,
+            0,
+            slotSize,
+          );
+        } else {
+          final byteLen = count * slotSize;
+          final buf = _ensureIoScratch(byteLen);
+          final bd = ByteData.sublistView(buf, 0, byteLen);
+          for (var i = 0; i < count; i++) {
+            final idx = minIdx + i;
+            final off = i * slotSize;
+            bd.setUint64(off, file.offsets[idx], Endian.little);
+            bd.setUint32(off + 8, file.lengths[idx], Endian.little);
+            bd.setUint32(off + 12, file.metas[idx], Endian.little);
+          }
+          file.handle.writeAt(headerSize + minIdx * slotSize, buf, 0, byteLen);
+          _recordIoUse(byteLen);
+        }
+      }
+      if (file.dirtyHeader) {
+        final flags =
+            (file.poster ? flagPoster : 0) |
+            (file.completed ? flagCompleted : 0);
+        final hbd = ByteData.sublistView(_headerScratch);
+        hbd.setUint32(0, flags, Endian.little);
+        hbd.setUint32(4, file.writtenCount, Endian.little);
+        file.handle.writeAt(20, _headerScratch, 0, 8);
+      }
+    } catch (_) {
+      recoveredCorruptions++;
+    } finally {
+      file.dirtySlotMin = -1;
+      file.dirtySlotMax = -1;
+      file.dirtyHeader = false;
+      file.syncedInBatch = false;
+    }
+  }
+
+  bool _ensureDiskSynced(_OpenFlCacheFile file) {
+    if (_diskBatchDepth > 0 && file.syncedInBatch) return true;
+    final diskLen = file.handle.length;
+    if (diskLen != file.fileBytes) {
+      if (diskLen < file.payloadStart || !_syncIndexFromDisk(file, diskLen)) {
+        _openFiles.remove(file.entryKey);
+        try {
+          file.handle.close();
+        } catch (_) {}
+        return false;
+      }
+    }
+    if (_diskBatchDepth > 0) file.syncedInBatch = true;
+    return true;
+  }
+
+  int _aliasDiskSlot(_OpenFlCacheFile file, int fromIndex, int toIndex) {
+    if (file.offsets[toIndex] != 0) return file.fileBytes;
+    try {
+      if (!_ensureDiskSynced(file)) return 0;
+      if (file.offsets[toIndex] != 0) return file.fileBytes;
+      final writeOffset = file.offsets[fromIndex];
+      final writeLen = file.lengths[fromIndex];
+      final writeMeta = file.metas[fromIndex];
+      if (writeOffset == 0 || writeLen <= 0) return file.fileBytes;
+      file.offsets[toIndex] = writeOffset;
+      file.lengths[toIndex] = writeLen;
+      file.metas[toIndex] = writeMeta;
+      file.writtenCount++;
+      final nowComplete = file.writtenCount >= file.frameCount;
+      file.completed = nowComplete;
+      if (_diskBatchDepth > 0) {
+        _markSlotDirty(file, toIndex);
+        return file.fileBytes;
+      }
+      final sbd = ByteData.sublistView(_slotScratch);
+      sbd.setUint64(0, writeOffset, Endian.little);
+      sbd.setUint32(8, writeLen, Endian.little);
+      sbd.setUint32(12, writeMeta, Endian.little);
+      file.handle.writeAt(headerSize + toIndex * slotSize, _slotScratch, 0, slotSize);
+      final flags =
+          (file.poster ? flagPoster : 0) | (nowComplete ? flagCompleted : 0);
+      final hbd = ByteData.sublistView(_headerScratch);
+      hbd.setUint32(0, flags, Endian.little);
+      hbd.setUint32(4, file.writtenCount, Endian.little);
+      file.handle.writeAt(20, _headerScratch, 0, 8);
+      return file.fileBytes;
+    } catch (_) {
+      recoveredCorruptions++;
+      return file.fileBytes;
+    }
+  }
+
   int _appendFrameToDisk(
     _OpenFlCacheFile file,
     int frameIndex,
@@ -1471,28 +1881,26 @@ class BitstreamStore {
       return file.fileBytes;
     }
     try {
-      // Query actual file length rather than trusting per-handle `fileBytes`
-      // so two stores sharing a cache directory cannot overwrite each other's
-      // appended payloads. If another handle modified the file, refresh the
-      // index table before appending.
-      var diskLen = file.handle.length;
-      if (diskLen != file.fileBytes) {
-        if (diskLen < file.payloadStart || !_syncIndexFromDisk(file, diskLen)) {
-          _openFiles.remove(file.entryKey);
-          try {
-            file.handle.close();
-          } catch (_) {}
-          return 0;
-        }
-        if (file.offsets[frameIndex] != 0) {
-          return file.fileBytes;
-        }
-        diskLen = file.handle.length;
+      if (!_ensureDiskSynced(file)) return 0;
+      if (file.offsets[frameIndex] != 0) {
+        return file.fileBytes;
       }
-      final writeOffset = math.max(file.payloadStart, diskLen);
+      final writeOffset = math.max(file.payloadStart, file.fileBytes);
       file.handle.writeAt(writeOffset, payload, 0, payloadLen);
 
       final meta = (isRaw ? (1 << 31) : 0) | (check & 0x7FFFFFFF);
+      file.offsets[frameIndex] = writeOffset;
+      file.lengths[frameIndex] = payloadLen;
+      file.metas[frameIndex] = meta;
+      file.writtenCount++;
+      file.fileBytes = writeOffset + payloadLen;
+
+      final nowComplete = file.writtenCount >= file.frameCount;
+      file.completed = nowComplete;
+      if (_diskBatchDepth > 0) {
+        _markSlotDirty(file, frameIndex);
+        return file.fileBytes;
+      }
       final sbd = ByteData.sublistView(_slotScratch);
       sbd.setUint64(0, writeOffset, Endian.little);
       sbd.setUint32(8, payloadLen, Endian.little);
@@ -1503,17 +1911,8 @@ class BitstreamStore {
         0,
         slotSize,
       );
-
-      file.offsets[frameIndex] = writeOffset;
-      file.lengths[frameIndex] = payloadLen;
-      file.metas[frameIndex] = meta;
-      file.writtenCount++;
-      file.fileBytes = writeOffset + payloadLen;
-
-      final nowComplete = file.writtenCount >= file.frameCount;
       final flags =
           (file.poster ? flagPoster : 0) | (nowComplete ? flagCompleted : 0);
-      file.completed = nowComplete;
       final hbd = ByteData.sublistView(_headerScratch);
       hbd.setUint32(0, flags, Endian.little);
       hbd.setUint32(4, file.writtenCount, Endian.little);

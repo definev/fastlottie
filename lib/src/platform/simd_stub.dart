@@ -158,8 +158,8 @@ abstract class NativeCoverageWorkspace {
   void trimIfOversized() {}
   void release() {}
   int raster(
-    Float64List vx,
-    Float64List vy,
+    Float32List vx,
+    Float32List vy,
     Int32List s,
     Int32List e,
     int nv,
@@ -172,8 +172,8 @@ abstract class NativeCoverageWorkspace {
     NativeSpansBuffer out,
   );
   int rasterSolid(
-    Float64List vx,
-    Float64List vy,
+    Float32List vx,
+    Float32List vy,
     Int32List s,
     Int32List e,
     int nv,
@@ -183,7 +183,29 @@ abstract class NativeCoverageWorkspace {
     int y0,
     int x1,
     int y1,
-    NativeSpansBuffer out,
+    NativeSpansBuffer? out,
+    NativePixelBuffer dst,
+    int originX,
+    int originY,
+    int stride,
+    int color,
+  ) => -2;
+  int bezierFillSolid(
+    Float32List pts,
+    int count,
+    bool closingCurve,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    double flatnessSq,
+    bool odd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
     NativePixelBuffer dst,
     int originX,
     int originY,

@@ -130,8 +130,14 @@ abstract final class Lz4Codec {
   static int maxCompressedLength(int inputLength) =>
       inputLength + (inputLength ~/ 255) + 16;
 
-  static int _hash4(int v) =>
-      ((v * 2654435761) & 0xFFFFFFFF) >>> (32 - _hashLog);
+  static int _hashLogFor(int srcLength) {
+    if (srcLength <= 4096) return 10;
+    if (srcLength <= 65536) return 12;
+    return _hashLog;
+  }
+
+  static int _hash4(int v, int shift) =>
+      ((v * 2654435761) & 0xFFFFFFFF) >>> shift;
 
   /// Internal monomorphic-dst `U8List` compressor for dart2wasm callers whose
   /// [dst] is guaranteed to be a concrete `Uint8List(n)` (e.g.
@@ -232,7 +238,9 @@ abstract final class Lz4Codec {
     var anchor = 0;
 
     if (srcLength >= _mfLimit + 1) {
-      hashTable.setRange(0, _hashTableSize, _negOneHashTable);
+      final hashLog = _hashLogFor(srcLength);
+      final hashShift = 32 - hashLog;
+      hashTable.setRange(0, 1 << hashLog, _negOneHashTable);
       final srcBd = ByteData.sublistView(src, 0, srcLength);
       final mflimit = srcLength - _mfLimit;
       final matchLimit = srcLength - _lastLiterals;
@@ -240,10 +248,10 @@ abstract final class Lz4Codec {
       final matchLimit4 = matchLimit - 4;
 
       var ip = 0;
-      hashTable[_hash4(srcBd.getUint32(0, Endian.little))] = 0;
+      hashTable[_hash4(srcBd.getUint32(0, Endian.little), hashShift)] = 0;
       ip = 1;
       var forwardVal = srcBd.getUint32(ip, Endian.little);
-      var forwardH = _hash4(forwardVal);
+      var forwardH = _hash4(forwardVal, hashShift);
       final ctz64 = !_isWeb ? _ctz64 : null;
 
       outer:
@@ -264,7 +272,7 @@ abstract final class Lz4Codec {
           if (forwardIp > mflimit) break outer;
 
           forwardVal = srcBd.getUint32(forwardIp, Endian.little);
-          forwardH = _hash4(forwardVal);
+          forwardH = _hash4(forwardVal, hashShift);
           matchIdx = hashTable[h];
           hashTable[h] = ip;
         } while (matchIdx < 0 ||
@@ -369,9 +377,10 @@ abstract final class Lz4Codec {
           if (ip > mflimit) break outer;
 
           // Fill hash table at ip - 2 before trying chained match.
-          hashTable[_hash4(srcBd.getUint32(ip - 2, Endian.little))] = ip - 2;
+          hashTable[_hash4(srcBd.getUint32(ip - 2, Endian.little), hashShift)] =
+              ip - 2;
           final nextIpVal = srcBd.getUint32(ip, Endian.little);
-          final h = _hash4(nextIpVal);
+          final h = _hash4(nextIpVal, hashShift);
           matchIdx = hashTable[h];
           hashTable[h] = ip;
           if (matchIdx < 0 ||
@@ -379,7 +388,7 @@ abstract final class Lz4Codec {
               srcBd.getUint32(matchIdx, Endian.little) != nextIpVal) {
             ip++;
             forwardVal = srcBd.getUint32(ip, Endian.little);
-            forwardH = _hash4(forwardVal);
+            forwardH = _hash4(forwardVal, hashShift);
             break;
           }
         }
@@ -425,17 +434,19 @@ abstract final class Lz4Codec {
     var anchor = 0;
 
     if (srcLength >= _mfLimit + 1) {
-      hashTable.setRange(0, _hashTableSize, _negOneHashTable);
+      final hashLog = _hashLogFor(srcLength);
+      final hashShift = 32 - hashLog;
+      hashTable.setRange(0, 1 << hashLog, _negOneHashTable);
       final mflimit = srcLength - _mfLimit;
       final matchLimit = srcLength - _lastLiterals;
       final matchLimit8 = matchLimit - 8;
       final ctz = _ctz64;
 
       var ip = 0;
-      hashTable[_hash4(_readU32LE(src, 0))] = 0;
+      hashTable[_hash4(_readU32LE(src, 0), hashShift)] = 0;
       ip = 1;
       var forwardVal = _readU32LE(src, ip);
-      var forwardH = _hash4(forwardVal);
+      var forwardH = _hash4(forwardVal, hashShift);
 
       outer:
       while (true) {
@@ -455,7 +466,7 @@ abstract final class Lz4Codec {
           if (forwardIp > mflimit) break outer;
 
           forwardVal = _readU32LE(src, forwardIp);
-          forwardH = _hash4(forwardVal);
+          forwardH = _hash4(forwardVal, hashShift);
           matchIdx = hashTable[h];
           hashTable[h] = ip;
         } while (matchIdx < 0 ||
@@ -540,9 +551,9 @@ abstract final class Lz4Codec {
 
           if (ip > mflimit) break outer;
 
-          hashTable[_hash4(_readU32LE(src, ip - 2))] = ip - 2;
+          hashTable[_hash4(_readU32LE(src, ip - 2), hashShift)] = ip - 2;
           final nextIpVal = _readU32LE(src, ip);
-          final h = _hash4(nextIpVal);
+          final h = _hash4(nextIpVal, hashShift);
           matchIdx = hashTable[h];
           hashTable[h] = ip;
           if (matchIdx < 0 ||
@@ -550,7 +561,7 @@ abstract final class Lz4Codec {
               _readU32LE(src, matchIdx) != nextIpVal) {
             ip++;
             forwardVal = _readU32LE(src, ip);
-            forwardH = _hash4(forwardVal);
+            forwardH = _hash4(forwardVal, hashShift);
             break;
           }
         }

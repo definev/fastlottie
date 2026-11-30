@@ -18,7 +18,7 @@
 #endif
 
 typedef struct {
-  double *x, *y;
+  float *x, *y;
   int32_t start, count, capacity, remaining;
 } FLPolyline;
 
@@ -27,8 +27,8 @@ static int vertex(FLPolyline *out, double x, double y) {
   if (n > out->start &&
       fabs(x - out->x[n - 1]) + fabs(y - out->y[n - 1]) < 1e-7) return 0;
   if (n >= out->capacity) return -1;
-  out->x[n] = x;
-  out->y[n] = y;
+  out->x[n] = (float)x;
+  out->y[n] = (float)y;
   out->count = n + 1;
   return 0;
 }
@@ -66,7 +66,7 @@ static int cubic(FLPolyline *out, double x0, double y0, double x1,
 
 FL_EXPORT int32_t fl_flatten_bezier(
     const float *pts, int32_t count, int32_t closing_curve,
-    double *x, double *y, int32_t start, int32_t capacity,
+    float *x, float *y, int32_t start, int32_t capacity,
     double flatness_sq, int32_t transform,
     double a, double b, double c, double d, double tx, double ty) {
   if (!pts || !x || !y || count < 1 || count > 128 || start < 0 ||
@@ -212,10 +212,10 @@ static int stroke_join(FLStroke *out, const double *tx, const double *ty,
 // All storage is borrowed. Negative results leave partial output to be ignored.
 // Input, output, and arc work are bounded so the FFI call can remain a leaf.
 FL_EXPORT int64_t fl_expand_stroke(
-    const double *sx, const double *sy, int32_t vertices, const int32_t *starts,
+    const float *sx, const float *sy, int32_t vertices, const int32_t *starts,
     const int32_t *ends, const uint8_t *closed, int32_t contours, double hw,
     int32_t cap, int32_t join, double miter, double flatness, double *scratch,
-    double *x, double *y, int32_t vertex_capacity, int32_t *out_starts,
+    float *x, float *y, int32_t vertex_capacity, int32_t *out_starts,
     int32_t *out_ends, int32_t contour_capacity) {
   if (!sx || !sy || !starts || !ends || !closed || !scratch || !x || !y ||
       !out_starts || !out_ends || vertices < 0 || vertices > 1024 ||

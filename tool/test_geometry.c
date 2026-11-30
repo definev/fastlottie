@@ -5,8 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-extern int32_t fl_flatten_bezier(const float *, int32_t, int32_t, double *,
-    double *, int32_t, int32_t, double, int32_t,
+extern int32_t fl_flatten_bezier(const float *, int32_t, int32_t, float *,
+    float *, int32_t, int32_t, double, int32_t,
     double, double, double, double, double, double);
 
 static uint32_t state = 7181;
@@ -20,8 +20,8 @@ int main(void) {
     const int n = 1 + random32() % 128;
     const int capacity = random32() % 8193;
     float *p = malloc((size_t)n * 6 * sizeof(float));
-    double *x = malloc((size_t)(capacity + 2) * sizeof(double));
-    double *y = malloc((size_t)(capacity + 2) * sizeof(double));
+    float *x = malloc((size_t)(capacity + 2) * sizeof(float));
+    float *y = malloc((size_t)(capacity + 2) * sizeof(float));
     check(p && x && y);
     for (int j = 0; j < n * 6; ++j) p[j] = (int32_t)random32() / 1000000.0f;
     x[0] = x[capacity + 1] = y[0] = y[capacity + 1] = 7181;

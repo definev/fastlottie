@@ -666,8 +666,8 @@ external int _denseReserve(ffi.Pointer<ffi.Void> state, int width, int height);
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<ffi.Void>,
-    ffi.Pointer<ffi.Double>,
-    ffi.Pointer<ffi.Double>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
     ffi.Pointer<ffi.Int32>,
     ffi.Pointer<ffi.Int32>,
     ffi.Int32,
@@ -688,8 +688,8 @@ external int _denseReserve(ffi.Pointer<ffi.Void> state, int width, int height);
 )
 external int _denseBorrowed(
   ffi.Pointer<ffi.Void> state,
-  ffi.Pointer<ffi.Double> x,
-  ffi.Pointer<ffi.Double> y,
+  ffi.Pointer<ffi.Float> x,
+  ffi.Pointer<ffi.Float> y,
   ffi.Pointer<ffi.Int32> starts,
   ffi.Pointer<ffi.Int32> ends,
   int nv,
@@ -707,8 +707,8 @@ external int _denseBorrowed(
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<ffi.Void>,
-    ffi.Pointer<ffi.Double>,
-    ffi.Pointer<ffi.Double>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
     ffi.Pointer<ffi.Int32>,
     ffi.Pointer<ffi.Int32>,
     ffi.Int32,
@@ -735,8 +735,8 @@ external int _denseBorrowed(
 )
 external int _denseSolidBorrowed(
   ffi.Pointer<ffi.Void> state,
-  ffi.Pointer<ffi.Double> x,
-  ffi.Pointer<ffi.Double> y,
+  ffi.Pointer<ffi.Float> x,
+  ffi.Pointer<ffi.Float> y,
   ffi.Pointer<ffi.Int32> starts,
   ffi.Pointer<ffi.Int32> ends,
   int nv,
@@ -760,8 +760,161 @@ external int _denseSolidBorrowed(
 @ffi.Native<
   ffi.Int32 Function(
     ffi.Pointer<ffi.Void>,
-    ffi.Pointer<ffi.Double>,
-    ffi.Pointer<ffi.Double>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Int32,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+  )
+>(assetId: 'package:fastlottie/fastlottie_simd.dart', symbol: 'fl_dense_raster_solid')
+external int _denseSolid(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Float> x,
+  ffi.Pointer<ffi.Float> y,
+  ffi.Pointer<ffi.Int32> starts,
+  ffi.Pointer<ffi.Int32> ends,
+  int nc,
+  int x0,
+  int y0,
+  int x1,
+  int y1,
+  int odd,
+  ffi.Pointer<ffi.Int32> spans,
+  int capacity,
+  ffi.Pointer<ffi.Int32> bounds,
+  ffi.Pointer<ffi.Uint32> dst,
+  int dstLen,
+  int originX,
+  int originY,
+  int stride,
+  int color,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_bezier_fill_solid',
+  isLeaf: true,
+)
+external int _bezierFillSolidLeaf(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Float> pts,
+  int count,
+  int closingCurve,
+  double ma,
+  double mb,
+  double mc,
+  double md,
+  double mtx,
+  double mty,
+  double flatnessSq,
+  int odd,
+  int x0,
+  int y0,
+  int x1,
+  int y1,
+  ffi.Pointer<ffi.Uint32> dst,
+  int dstLen,
+  int originX,
+  int originY,
+  int stride,
+  int color,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+  )
+>(assetId: 'package:fastlottie/fastlottie_simd.dart', symbol: 'fl_bezier_fill_solid')
+external int _bezierFillSolid(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Float> pts,
+  int count,
+  int closingCurve,
+  double ma,
+  double mb,
+  double mc,
+  double md,
+  double mtx,
+  double mty,
+  double flatnessSq,
+  int odd,
+  int x0,
+  int y0,
+  int x1,
+  int y1,
+  ffi.Pointer<ffi.Uint32> dst,
+  int dstLen,
+  int originX,
+  int originY,
+  int stride,
+  int color,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
     ffi.Pointer<ffi.Int32>,
     ffi.Pointer<ffi.Int32>,
     ffi.Int32,
@@ -781,8 +934,8 @@ external int _denseSolidBorrowed(
 )
 external int _denseRaster(
   ffi.Pointer<ffi.Void> state,
-  ffi.Pointer<ffi.Double> vx,
-  ffi.Pointer<ffi.Double> vy,
+  ffi.Pointer<ffi.Float> vx,
+  ffi.Pointer<ffi.Float> vy,
   ffi.Pointer<ffi.Int32> starts,
   ffi.Pointer<ffi.Int32> ends,
   int nc,
@@ -831,13 +984,55 @@ class NativeCoverageWorkspace {
   bool get hasOversizedScratch =>
       _peakCells > 256 * 256 || _points > 8192 || _contours > 512;
 
-  ffi.Pointer<ffi.Double> _x = ffi.nullptr, _y = ffi.nullptr;
+  ffi.Pointer<ffi.Float> _x = ffi.nullptr, _y = ffi.nullptr;
   ffi.Pointer<ffi.Int32> _s = ffi.nullptr, _e = ffi.nullptr;
-  late Float64List _xs, _ys;
+  late Float32List _xs, _ys;
   late Int32List _ss, _es;
+
+  void _reservePointScratch(int needed) {
+    if (needed <= _points) return;
+    if (_points > 0) {
+      malloc.free(_x);
+      malloc.free(_y);
+    }
+    _points = needed * 2;
+    _x = malloc<ffi.Float>(_points);
+    _y = malloc<ffi.Float>(_points);
+    _xs = _x.asTypedList(_points);
+    _ys = _y.asTypedList(_points);
+  }
+
+  void _uploadCopied(
+    Float32List vx,
+    Float32List vy,
+    Int32List s,
+    Int32List e,
+    int nv,
+    int nc,
+  ) {
+    copiedDraws++;
+    _reservePointScratch(nv);
+    if (nc > _contours) {
+      if (_contours > 0) {
+        malloc.free(_s);
+        malloc.free(_e);
+      }
+      _contours = nc * 2;
+      _s = malloc<ffi.Int32>(_contours);
+      _e = malloc<ffi.Int32>(_contours);
+      _ss = _s.asTypedList(_contours);
+      _es = _e.asTypedList(_contours);
+    }
+    _xs.setRange(0, nv, vx);
+    _ys.setRange(0, nv, vy);
+    _ss.setRange(0, nc, s);
+    _es.setRange(0, nc, e);
+    _geometryCopyBytes += nv * 8 + nc * 8;
+  }
+
   int raster(
-    Float64List vx,
-    Float64List vy,
+    Float32List vx,
+    Float32List vy,
     Int32List s,
     Int32List e,
     int nv,
@@ -912,34 +1107,7 @@ class NativeCoverageWorkspace {
         }
       }
     }
-    copiedDraws++;
-    if (nv > _points) {
-      if (_points > 0) {
-        malloc.free(_x);
-        malloc.free(_y);
-      }
-      _points = nv * 2;
-      _x = malloc<ffi.Double>(_points);
-      _y = malloc<ffi.Double>(_points);
-      _xs = _x.asTypedList(_points);
-      _ys = _y.asTypedList(_points);
-    }
-    if (nc > _contours) {
-      if (_contours > 0) {
-        malloc.free(_s);
-        malloc.free(_e);
-      }
-      _contours = nc * 2;
-      _s = malloc<ffi.Int32>(_contours);
-      _e = malloc<ffi.Int32>(_contours);
-      _ss = _s.asTypedList(_contours);
-      _es = _e.asTypedList(_contours);
-    }
-    _xs.setRange(0, nv, vx);
-    _ys.setRange(0, nv, vy);
-    _ss.setRange(0, nc, s);
-    _es.setRange(0, nc, e);
-    _geometryCopyBytes += nv * 16 + nc * 8;
+    _uploadCopied(vx, vy, s, e, nv, nc);
     int run() => _denseRaster(
       _state,
       _x,
@@ -967,8 +1135,8 @@ class NativeCoverageWorkspace {
   }
 
   int rasterSolid(
-    Float64List vx,
-    Float64List vy,
+    Float32List vx,
+    Float32List vy,
     Int32List s,
     Int32List e,
     int nv,
@@ -978,7 +1146,7 @@ class NativeCoverageWorkspace {
     int y0,
     int x1,
     int y1,
-    NativeSpansBuffer out,
+    NativeSpansBuffer? out,
     NativePixelBuffer dst,
     int originX,
     int originY,
@@ -1002,20 +1170,15 @@ class NativeCoverageWorkspace {
         stride <= 0 ||
         x0 < originX ||
         y0 < originY ||
-        out.ptr == null) {
+        (out != null && out.ptr == null)) {
       return -2;
     }
     final dstLen = dst.typedList.length;
     final cells = (x1 - x0) * (y1 - y0);
-    if (cells > 262144 ||
-        nv > 1024 ||
-        nc > 128 ||
-        x1 - x0 > 384 ||
-        y1 - y0 > 384 ||
-        nv * (x1 - x0 + y1 - y0 + 4) + cells > 196608 ||
-        (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
+    if (cells > 262144 || (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
       return -2;
     }
+    if (cells > _peakCells) _peakCells = cells;
     final words = ((x1 - x0 + 63) ~/ 64) * (y1 - y0);
     final reserved = cells <= _borrowedCells && words <= _borrowedWords;
     if (!reserved && _denseReserve(_state, x1 - x0, y1 - y0) == 0) {
@@ -1027,21 +1190,61 @@ class NativeCoverageWorkspace {
       if (cells > _borrowedCells) _borrowedCells = cells;
       if (words > _borrowedWords) _borrowedWords = words;
     }
-    int run() => _denseSolidBorrowed(
+    if (nv <= 1024 &&
+        nc <= 128 &&
+        x1 - x0 <= 384 &&
+        y1 - y0 <= 384 &&
+        nv * (x1 - x0 + y1 - y0 + 4) + cells <= 196608) {
+      int run() => _denseSolidBorrowed(
+        _state,
+        vx.address,
+        vy.address,
+        s.address,
+        e.address,
+        nv,
+        nc,
+        x0,
+        y0,
+        x1,
+        y1,
+        odd ? 1 : 0,
+        out?.ptr ?? ffi.nullptr,
+        out == null ? 0 : out.typedList.length ~/ 2,
+        _bounds,
+        target,
+        dstLen,
+        originX,
+        originY,
+        stride,
+        color,
+      );
+      var n = run();
+      _kernelCalls++;
+      while (out != null && n == -1) {
+        out.reallocate(out.typedList.length * 2, 0);
+        n = run();
+        _kernelCalls++;
+      }
+      if (n >= 0) {
+        borrowedDraws++;
+        return n;
+      }
+    }
+    _uploadCopied(vx, vy, s, e, nv, nc);
+    int runFallback() => _denseSolid(
       _state,
-      vx.address,
-      vy.address,
-      s.address,
-      e.address,
-      nv,
+      _x,
+      _y,
+      _s,
+      _e,
       nc,
       x0,
       y0,
       x1,
       y1,
       odd ? 1 : 0,
-      out.ptr!,
-      out.typedList.length ~/ 2,
+      out?.ptr ?? ffi.nullptr,
+      out == null ? 0 : out.typedList.length ~/ 2,
       _bounds,
       target,
       dstLen,
@@ -1050,15 +1253,129 @@ class NativeCoverageWorkspace {
       stride,
       color,
     );
-    var n = run();
+    var n = runFallback();
     _kernelCalls++;
-    while (n == -1) {
+    while (out != null && n == -1) {
       out.reallocate(out.typedList.length * 2, 0);
-      n = run();
+      n = runFallback();
       _kernelCalls++;
     }
-    if (n >= 0) borrowedDraws++;
     return n;
+  }
+
+  int bezierFillSolid(
+    Float32List pts,
+    int count,
+    bool closingCurve,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    double flatnessSq,
+    bool odd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    NativePixelBuffer dst,
+    int originX,
+    int originY,
+    int stride,
+    int color,
+  ) {
+    final target = dst.ptr;
+    if (target == null ||
+        count <= 0 ||
+        count > 128 ||
+        count > pts.length ~/ 6 ||
+        x0 < 0 ||
+        y0 < 0 ||
+        x0 >= x1 ||
+        y0 >= y1 ||
+        x1 > 65535 ||
+        y1 > 65535 ||
+        stride <= 0 ||
+        x0 < originX ||
+        y0 < originY) {
+      return -2;
+    }
+    final dstLen = dst.typedList.length;
+    final cells = (x1 - x0) * (y1 - y0);
+    if (cells > 262144 || (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
+      return -2;
+    }
+    if (cells > _peakCells) _peakCells = cells;
+    final words = ((x1 - x0 + 63) ~/ 64) * (y1 - y0);
+    final reserved = cells <= _borrowedCells && words <= _borrowedWords;
+    if (!reserved && _denseReserve(_state, x1 - x0, y1 - y0) == 0) {
+      _kernelCalls++;
+      return -2;
+    }
+    if (!reserved) {
+      _kernelCalls++;
+      if (cells > _borrowedCells) _borrowedCells = cells;
+      if (words > _borrowedWords) _borrowedWords = words;
+    }
+    final int res;
+    if (x1 - x0 <= 384 && y1 - y0 <= 384) {
+      res = _bezierFillSolidLeaf(
+        _state,
+        pts.address,
+        count,
+        closingCurve ? 1 : 0,
+        ma,
+        mb,
+        mc,
+        md,
+        mtx,
+        mty,
+        flatnessSq,
+        odd ? 1 : 0,
+        x0,
+        y0,
+        x1,
+        y1,
+        target,
+        dstLen,
+        originX,
+        originY,
+        stride,
+        color,
+      );
+    } else {
+      final needed = count * 6;
+      _reservePointScratch(needed);
+      _xs.setRange(0, needed, pts);
+      res = _bezierFillSolid(
+        _state,
+        _x,
+        count,
+        closingCurve ? 1 : 0,
+        ma,
+        mb,
+        mc,
+        md,
+        mtx,
+        mty,
+        flatnessSq,
+        odd ? 1 : 0,
+        x0,
+        y0,
+        x1,
+        y1,
+        target,
+        dstLen,
+        originX,
+        originY,
+        stride,
+        color,
+      );
+    }
+    _kernelCalls++;
+    if (res >= 0) borrowedDraws++;
+    return res;
   }
 
   void trimIfOversized() {

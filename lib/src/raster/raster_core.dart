@@ -70,7 +70,8 @@ final class RasterScene {
     Uint8List utf8Json,
     FastLottieOptions options,
   ) => RasterScene._(
-    _Compiler(options)..compile(parseLottieJsonBytes(utf8Json)),
+    _Compiler(options)
+      ..compile(parseLottieJsonBytes(utf8Json, skipUnusedNames: true)),
   );
 
   final _Compiler _compiler;
@@ -82,6 +83,8 @@ final class RasterScene {
   int get commands => _compiler.commands;
   FastLottieOptions get options => _compiler.options;
   bool get isStatic => _compiler.isStatic;
+  int canonicalSourceFrame(int index, int sourceTotalFrames) =>
+      _compiler.canonicalSourceFrame(index, sourceTotalFrames);
   String get contentKey {
     final key = _computeCompositionContentKey(_compiler);
     // Device-space flattening can alter edge pixels, so it uses a separate

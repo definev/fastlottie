@@ -78,31 +78,35 @@ bool? decodeCacheFrameNative(
 }
 
 @Native<
-  Int64 Function(
+  Int32 Function(
     Pointer<Uint8>,
     Size,
     Pointer<Uint8>,
     Size,
     Pointer<Int32>,
     Pointer<Uint32>,
+    Pointer<Uint32>,
   )
 >(
   assetId: 'package:fastlottie/fastlottie_simd.dart',
-  symbol: 'fastlottie_encode_cache_frame',
+  symbol: 'fastlottie_encode_cache_frame_v2',
   isLeaf: true,
 )
-external int _encode(
+external int _encodeV2(
   Pointer<Uint8> src,
   int length,
   Pointer<Uint8> dst,
   int capacity,
   Pointer<Int32> hash,
   Pointer<Uint32> table,
+  Pointer<Uint32> outMeta4,
 );
+
+final Uint32List _encodeMetaScratch = Uint32List(4);
 
 /// The cache supplies disjoint input/output and reusable hash/CRC scratch.
 /// Null selects the Dart encoder on unsupported platforms or large frames.
-({int length, int crc})? encodeCacheFrameNative(
+({int length, int crc, int fpHi, int fpLo})? encodeCacheFrameNative(
   Uint8List src,
   int length,
   Uint8List dst,
@@ -117,14 +121,20 @@ external int _encode(
       table.length != 256) {
     throw ArgumentError('Invalid native cache encode buffers');
   }
-  final encoded = _encode(
+  final status = _encodeV2(
     src.address,
     length,
     dst.address,
     dst.length,
     hash.address,
     table.address,
+    _encodeMetaScratch.address,
   );
-  if (encoded < 0) return null;
-  return (length: encoded & 0xffffffff, crc: encoded >>> 32);
+  if (status < 0) return null;
+  return (
+    length: _encodeMetaScratch[0],
+    crc: _encodeMetaScratch[1],
+    fpHi: _encodeMetaScratch[2],
+    fpLo: _encodeMetaScratch[3],
+  );
 }

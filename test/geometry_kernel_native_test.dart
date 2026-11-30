@@ -6,20 +6,20 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('native stroke respects sliced arrays and output guards', () {
-    final sourceX = Float64List.fromList([-261, 0, 10, -261]);
-    final sourceY = Float64List.fromList([-261, 0, 0, -261]);
+    final sourceX = Float32List.fromList([-261, 0, 10, -261]);
+    final sourceY = Float32List.fromList([-261, 0, 0, -261]);
     final starts = Int32List.fromList([-261, 0, -261]);
     final ends = Int32List.fromList([-261, 2, -261]);
     final closed = Uint8List.fromList([26, 0, 26]);
     for (final cap in [1, 2, 3]) {
-      final x = Float64List(130)..fillRange(0, 130, -261);
-      final y = Float64List(130)..fillRange(0, 130, -261);
+      final x = Float32List(130)..fillRange(0, 130, -261);
+      final y = Float32List(130)..fillRange(0, 130, -261);
       final outputStarts = Int32List(4)..fillRange(0, 4, -261);
       final outputEnds = Int32List(4)..fillRange(0, 4, -261);
       final scratch = Float64List(10)..fillRange(0, 10, -261);
       int run(int capacity) => expandStrokeNative(
-        Float64List.sublistView(sourceX, 1, 3),
-        Float64List.sublistView(sourceY, 1, 3),
+        Float32List.sublistView(sourceX, 1, 3),
+        Float32List.sublistView(sourceY, 1, 3),
         2,
         Int32List.sublistView(starts, 1, 2),
         Int32List.sublistView(ends, 1, 2),
@@ -31,8 +31,8 @@ void main() {
         4,
         .25,
         Float64List.sublistView(scratch, 1, 9),
-        Float64List.sublistView(x, 1, capacity + 1),
-        Float64List.sublistView(y, 1, capacity + 1),
+        Float32List.sublistView(x, 1, capacity + 1),
+        Float32List.sublistView(y, 1, capacity + 1),
         Int32List.sublistView(outputStarts, 1, 3),
         Int32List.sublistView(outputEnds, 1, 3),
       );
@@ -87,12 +87,15 @@ void main() {
             ? null
             : (rng.nextDouble(), -.3, .6, rng.nextDouble(), 12.0, -7.0);
         final expected = <(double, double)>[];
+        final f32Scratch = Float32List(2);
         void vertex(double x, double y) {
           if (expected.isNotEmpty) {
             final (px, py) = expected.last;
             if ((x - px).abs() + (y - py).abs() < 1e-7) return;
           }
-          expected.add((x, y));
+          f32Scratch[0] = x;
+          f32Scratch[1] = y;
+          expected.add((f32Scratch[0], f32Scratch[1]));
         }
 
         void cubic(
@@ -166,11 +169,11 @@ void main() {
             );
           }
         }
-        final x = Float64List(4103)..fillRange(0, 4103, -261);
-        final y = Float64List(4105)..fillRange(0, 4105, -261);
-        final ex = Float64List.fromList(x), ey = Float64List.fromList(y);
-        final outputX = Float64List.sublistView(x, 2, 4101);
-        final outputY = Float64List.sublistView(y, 4, 4103);
+        final x = Float32List(4103)..fillRange(0, 4103, -261);
+        final y = Float32List(4105)..fillRange(0, 4105, -261);
+        final ex = Float32List.fromList(x), ey = Float32List.fromList(y);
+        final outputX = Float32List.sublistView(x, 2, 4101);
+        final outputY = Float32List.sublistView(y, 4, 4103);
         final after = flattenBezierNative(
           pts,
           n,
@@ -194,8 +197,8 @@ void main() {
 
   test('capacity and work limits preserve guards and permit fallback', () {
     final pts = Float32List.fromList([0, 0, 0, 0, 0, 0, 10, 10, 0, 0, 0, 0]);
-    final x = Float64List(4)..fillRange(0, 4, -261);
-    final y = Float64List(4)..fillRange(0, 4, -261);
+    final x = Float32List(4)..fillRange(0, 4, -261);
+    final y = Float32List(4)..fillRange(0, 4, -261);
     expect(flattenBezierNative(pts, 2, false, x, y, 3, .0625, null), -1);
     expect(x.sublist(0, 3), everyElement(-261));
     expect(flattenBezierNative(pts, 129, false, x, y, 0, .0625, null), -2);
@@ -211,8 +214,8 @@ void main() {
       large[i * 6 + 3] = 1e8;
       large[i * 6 + 5] = -1e8;
     }
-    final a = Float64List(8194)..fillRange(0, 8194, -261);
-    final b = Float64List(8194)..fillRange(0, 8194, -261);
+    final a = Float32List(8194)..fillRange(0, 8194, -261);
+    final b = Float32List(8194)..fillRange(0, 8194, -261);
     expect(flattenBezierNative(large, 128, true, a, b, 1, 0, null), -2);
     expect(a.first, -261);
     expect(a.last, -261);

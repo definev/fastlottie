@@ -168,6 +168,52 @@ class _Transform {
     final nhh = b.abs() * hw + d.abs() * hh;
     return Rect.fromLTRB(ncx - nhw, ncy - nhh, ncx + nhw, ncy + nhh);
   }
+
+  void transformBoundsInto(
+    double left,
+    double top,
+    double right,
+    double bottom,
+    double frame,
+    Float64List out4,
+  ) {
+    if (isSpatialIdentity) {
+      out4[0] = left;
+      out4[1] = top;
+      out4[2] = right;
+      out4[3] = bottom;
+      return;
+    }
+    if (isTranslationOnly) {
+      _evalTranslation(frame);
+      if (_dx.abs() < 1e-5 && _dy.abs() < 1e-5) {
+        out4[0] = left;
+        out4[1] = top;
+        out4[2] = right;
+        out4[3] = bottom;
+      } else {
+        out4[0] = left + _dx;
+        out4[1] = top + _dy;
+        out4[2] = right + _dx;
+        out4[3] = bottom + _dy;
+      }
+      return;
+    }
+    final m = matrix(frame);
+    final a = m[0], b = m[1], c = m[4], d = m[5], tx = m[12], ty = m[13];
+    final cx = (left + right) * 0.5;
+    final cy = (top + bottom) * 0.5;
+    final hw = (right - left) * 0.5;
+    final hh = (bottom - top) * 0.5;
+    final ncx = a * cx + c * cy + tx;
+    final ncy = b * cx + d * cy + ty;
+    final nhw = a.abs() * hw + c.abs() * hh;
+    final nhh = b.abs() * hw + d.abs() * hh;
+    out4[0] = ncx - nhw;
+    out4[1] = ncy - nhh;
+    out4[2] = ncx + nhw;
+    out4[3] = ncy + nhh;
+  }
 }
 
 class _Mask {
@@ -260,39 +306,9 @@ class _FillEffect {
   }
 }
 
-class _Layer {
-  _Layer(
-    this.transform,
-    this.group,
-    this.ip,
-    this.op,
-    this.hidden, {
-    this.child,
-    this.offset = 0,
-    this.stretch = 1,
-    this.timeRemap,
-    this.matteType = 0,
-    this.masks,
-    this.blendMode = 0,
-    this.innerShadow,
-    this.fillEffect,
-    this.usesSetMatte = false,
-  });
-  final _Transform transform;
-  final _Group? group;
-  final double ip, op;
-  final bool hidden;
-  final _Compiler? child;
-  final double offset, stretch;
-  final Track? timeRemap;
-  final int matteType;
-  final List<_Mask>? masks;
-  final int blendMode;
-  final _InnerShadow? innerShadow;
-  final _FillEffect? fillEffect;
-  final bool usesSetMatte;
-  _Layer? matte;
-  bool isMatteSource = false;
+class _LayerCanvasState {
+  _LayerCanvasState(this.blendMode, this.matteType);
+  final int blendMode, matteType;
   late final Paint contentPaint = Paint();
   late final Paint? blendPaint = switch (_resolveBlendMode(blendMode)) {
     final mode? => Paint()..blendMode = mode,
@@ -326,7 +342,63 @@ class _Layer {
             0,
           ])
         : null;
+  late final Paint maskAlphaPaint = Paint();
+  Path? cachedCombinedMask;
+  double lastCombinedMaskFrame = double.nan;
+}
+
+class _Layer {
+  _Layer(
+    this.transform,
+    this.group,
+    this.ip,
+    this.op,
+    this.hidden, {
+    this.child,
+    this.offset = 0,
+    this.stretch = 1,
+    this.timeRemap,
+    this.matteType = 0,
+    this.masks,
+    this.blendMode = 0,
+    this.innerShadow,
+    this.fillEffect,
+    this.usesSetMatte = false,
+  });
+  final _Transform transform;
+  _Group? group;
+  final double ip, op;
+  final bool hidden;
+  _Compiler? child;
+  final double offset, stretch;
+  final Track? timeRemap;
+  final int matteType;
+  List<_Mask>? masks;
+  final int blendMode;
+  _InnerShadow? innerShadow;
+  _FillEffect? fillEffect;
+  final bool usesSetMatte;
+  _Layer? matte;
+  bool isMatteSource = false;
+  bool hasChildren = false;
+  int index = 0;
+  _LayerCanvasState? _canvas;
+  _LayerCanvasState _ensureCanvas() =>
+      _canvas ??= _LayerCanvasState(blendMode, matteType);
+  Paint get contentPaint => _ensureCanvas().contentPaint;
+  Paint? get blendPaint => _ensureCanvas().blendPaint;
+  Paint get mattePaint => _ensureCanvas().mattePaint;
+  Paint get _maskAlphaPaint => _ensureCanvas().maskAlphaPaint;
   _Layer? parent;
+
+  void stripHiddenContent() {
+    group = null;
+    child = null;
+    masks = null;
+    innerShadow = null;
+    fillEffect = null;
+    matte = null;
+  }
   late final bool isLayerPropsStatic =
       transform.isStatic &&
       (timeRemap?.isStatic ?? true) &&
@@ -408,9 +480,6 @@ class _Layer {
 
   Rect? _cachedWorldBounds;
   double _lastWorldBoundsFrame = double.nan;
-  Path? _cachedCombinedMask;
-  double _lastCombinedMaskFrame = double.nan;
-  late final Paint _maskAlphaPaint = Paint();
 
   void applyParents(Canvas canvas, double frame) {
     parent?.applyParents(canvas, frame);
@@ -698,9 +767,10 @@ class _Layer {
       }
       if (m.mode == 'n') return;
     }
-    if ((_hasStaticCombinedMask && !_lastCombinedMaskFrame.isNaN) ||
-        _lastCombinedMaskFrame == frame) {
-      final cached = _cachedCombinedMask;
+    final ui = _ensureCanvas();
+    if ((_hasStaticCombinedMask && !ui.lastCombinedMaskFrame.isNaN) ||
+        ui.lastCombinedMaskFrame == frame) {
+      final cached = ui.cachedCombinedMask;
       if (cached != null) canvas.clipPath(cached);
       return;
     }
@@ -738,8 +808,8 @@ class _Layer {
             : Path.combine(PathOperation.xor, combined, p);
       }
     }
-    _lastCombinedMaskFrame = frame;
-    _cachedCombinedMask = combined;
+    ui.lastCombinedMaskFrame = frame;
+    ui.cachedCombinedMask = combined;
     if (combined != null) {
       canvas.clipPath(combined);
     }
@@ -1014,6 +1084,19 @@ abstract class _Geometry implements _PathSource {
   double _lastBoundsFrame = double.nan;
   Path build(double frame);
   Rect computeBounds(double frame);
+  bool computeBoundsInto(double frame, Float64List out4);
+
+  bool writeBounds(double frame, Float64List out4) {
+    final cb = _cachedBounds;
+    if (cb != null && ((isStatic && !_lastBoundsFrame.isNaN) || _lastBoundsFrame == frame)) {
+      out4[0] = cb.left;
+      out4[1] = cb.top;
+      out4[2] = cb.right;
+      out4[3] = cb.bottom;
+      return true;
+    }
+    return computeBoundsInto(frame, out4);
+  }
 
   @override
   Path path(double frame) {
@@ -1121,6 +1204,38 @@ class _BezierGeometry extends _Geometry {
   }
 
   @override
+  bool computeBoundsInto(double frame, Float64List out4) {
+    final pts = track.at(frame);
+    if (pts.isEmpty) {
+      out4[0] = out4[1] = out4[2] = out4[3] = 0.0;
+      return true;
+    }
+    var minX = pts[0], maxX = pts[0], minY = pts[1], maxY = pts[1];
+    for (var i = 0; i < pts.length; i += 6) {
+      final vx = pts[i], vy = pts[i + 1];
+      final ix = vx + pts[i + 2], iy = vy + pts[i + 3];
+      final ox = vx + pts[i + 4], oy = vy + pts[i + 5];
+      if (vx < minX) minX = vx;
+      if (vx > maxX) maxX = vx;
+      if (vy < minY) minY = vy;
+      if (vy > maxY) maxY = vy;
+      if (ix < minX) minX = ix;
+      if (ix > maxX) maxX = ix;
+      if (iy < minY) minY = iy;
+      if (iy > maxY) maxY = iy;
+      if (ox < minX) minX = ox;
+      if (ox > maxX) maxX = ox;
+      if (oy < minY) minY = oy;
+      if (oy > maxY) maxY = oy;
+    }
+    out4[0] = minX;
+    out4[1] = minY;
+    out4[2] = maxX;
+    out4[3] = maxY;
+    return true;
+  }
+
+  @override
   Path build(double frame) {
     final target = _cached ??= Path();
     final points = track.at(frame);
@@ -1169,6 +1284,17 @@ class _Primitive extends _Geometry {
     final p = position.at(frame), s = size.at(frame);
     final hw = (s[0] * 0.5).abs(), hh = (s[1] * 0.5).abs();
     return Rect.fromLTRB(p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh);
+  }
+
+  @override
+  bool computeBoundsInto(double frame, Float64List out4) {
+    final p = position.at(frame), s = size.at(frame);
+    final hw = (s[0] * 0.5).abs(), hh = (s[1] * 0.5).abs();
+    out4[0] = p[0] - hw;
+    out4[1] = p[1] - hh;
+    out4[2] = p[0] + hw;
+    out4[3] = p[1] + hh;
+    return true;
   }
 
   @override
@@ -1298,6 +1424,25 @@ class _PolyStarGeometry extends _Geometry {
       if (innerMax > maxR) maxR = innerMax;
     }
     return Rect.fromLTRB(p[0] - maxR, p[1] - maxR, p[0] + maxR, p[1] + maxR);
+  }
+
+  @override
+  bool computeBoundsInto(double frame, Float64List out4) {
+    final p = position.at(frame);
+    final outerR = outerRadius.scalar(frame).abs();
+    final outerRound = (outerRoundness.scalar(frame) * 0.01).abs();
+    var maxR = outerR * (1.0 + outerRound * 0.5);
+    if (isStar) {
+      final innerR = (innerRadius?.scalar(frame) ?? 0.0).abs();
+      final innerRound = (innerRoundness?.scalar(frame) ?? 0.0).abs() * 0.01;
+      final innerMax = innerR * (1.0 + innerRound * 0.5);
+      if (innerMax > maxR) maxR = innerMax;
+    }
+    out4[0] = p[0] - maxR;
+    out4[1] = p[1] - maxR;
+    out4[2] = p[0] + maxR;
+    out4[3] = p[1] + maxR;
+    return true;
   }
 
   @override
@@ -1500,6 +1645,131 @@ class _PolyStarGeometry extends _Geometry {
   return (0, -1);
 }
 
+bool _writeSourceBounds(
+  _PathSource s,
+  double frame,
+  Float64List out4,
+  Float64List tmp4,
+) {
+  while (s is _Shape) {
+    s = s.content;
+  }
+  switch (s) {
+    case _Geometry g:
+      return g.writeBounds(frame, out4);
+    case _TrimPart t:
+      return _writeSourceBounds(t.trim.inputs[t.index], frame, out4, tmp4);
+    case _Group g:
+      final srcs = g.sources;
+      var has = false;
+      var l = 0.0, t = 0.0, r = 0.0, b = 0.0;
+      for (var i = 0; i < srcs.length; i++) {
+        if (!_writeSourceBounds(srcs[i], frame, tmp4, out4)) continue;
+        final sl = tmp4[0], st = tmp4[1], sr = tmp4[2], sb = tmp4[3];
+        if (!has) {
+          l = sl;
+          t = st;
+          r = sr;
+          b = sb;
+          has = true;
+        } else {
+          if (sl < l) l = sl;
+          if (st < t) t = st;
+          if (sr > r) r = sr;
+          if (sb > b) b = sb;
+        }
+      }
+      if (!has) return false;
+      g.transform.transformBoundsInto(l, t, r, b, frame, out4);
+      return true;
+    case _MergePathSource m:
+      final srcs = m.sources;
+      if (srcs.isEmpty) return false;
+      if (srcs.length == 1) {
+        if (m.mode == 3 || m.mode == 4) return false;
+        return _writeSourceBounds(srcs[0], frame, out4, tmp4);
+      }
+      if (m.mode == 3) {
+        return _writeSourceBounds(srcs[0], frame, out4, tmp4);
+      }
+      if (m.mode == 4) {
+        if (!_writeSourceBounds(srcs[0], frame, tmp4, out4)) return false;
+        var l = tmp4[0], t = tmp4[1], r = tmp4[2], b = tmp4[3];
+        for (var i = 1; i < srcs.length; i++) {
+          if (!_writeSourceBounds(srcs[i], frame, tmp4, out4)) return false;
+          if (tmp4[0] > l) l = tmp4[0];
+          if (tmp4[1] > t) t = tmp4[1];
+          if (tmp4[2] < r) r = tmp4[2];
+          if (tmp4[3] < b) b = tmp4[3];
+          if (l >= r || t >= b) return false;
+        }
+        out4[0] = l;
+        out4[1] = t;
+        out4[2] = r;
+        out4[3] = b;
+        return true;
+      }
+      var has = false;
+      var l = 0.0, t = 0.0, r = 0.0, b = 0.0;
+      for (var i = 0; i < srcs.length; i++) {
+        if (!_writeSourceBounds(srcs[i], frame, tmp4, out4)) continue;
+        final sl = tmp4[0], st = tmp4[1], sr = tmp4[2], sb = tmp4[3];
+        if (!has) {
+          l = sl;
+          t = st;
+          r = sr;
+          b = sb;
+          has = true;
+        } else {
+          if (sl < l) l = sl;
+          if (st < t) t = st;
+          if (sr > r) r = sr;
+          if (sb > b) b = sb;
+        }
+      }
+      if (!has) return false;
+      out4[0] = l;
+      out4[1] = t;
+      out4[2] = r;
+      out4[3] = b;
+      return true;
+    default:
+      final b = s.pathBounds(frame);
+      if (b == null) return false;
+      out4[0] = b.left;
+      out4[1] = b.top;
+      out4[2] = b.right;
+      out4[3] = b.bottom;
+      return true;
+  }
+}
+
+class _StyleCanvasState {
+  _StyleCanvasState(bool stroke, int cap, int join, double miter)
+    : paint = Paint()
+        ..isAntiAlias = true
+        ..style = stroke ? PaintingStyle.stroke : PaintingStyle.fill
+        ..strokeCap = [StrokeCap.butt, StrokeCap.round, StrokeCap.square][cap - 1]
+        ..strokeJoin = [
+          StrokeJoin.miter,
+          StrokeJoin.round,
+          StrokeJoin.bevel,
+        ][join - 1]
+        ..strokeMiterLimit = miter;
+  final Paint paint;
+  Path? path;
+  Path? dashedPath;
+  bool hasPath = false;
+  bool hasDashed = false;
+  bool checkedPrimitive = false;
+  _Primitive? singlePrimitive;
+  double dashFrame = double.nan;
+  double last = double.nan;
+  int? lastArgb;
+  Shader? lastShader;
+  double lastStrokeWidth = double.nan;
+}
+
 class _Style implements _Draw {
   _Style(
     this.sources,
@@ -1521,28 +1791,9 @@ class _Style implements _Draw {
   final double miter;
   final _GradientSpec? gradient;
   final _Dash? dash;
-  // Native UI objects are created only by a player on its rendering isolate.
-  late final Paint paint = Paint()
-    ..isAntiAlias = true
-    ..style = stroke ? PaintingStyle.stroke : PaintingStyle.fill
-    ..strokeCap = [StrokeCap.butt, StrokeCap.round, StrokeCap.square][cap - 1]
-    ..strokeJoin = [
-      StrokeJoin.miter,
-      StrokeJoin.round,
-      StrokeJoin.bevel,
-    ][join - 1]
-    ..strokeMiterLimit = miter;
-  Path? _path;
-  Path? _dashedPath;
-  bool _hasPath = false;
-  bool _hasDashed = false;
-  bool _checkedPrimitive = false;
-  _Primitive? _singlePrimitive;
-  double _dashFrame = double.nan;
-  double _last = double.nan;
-  int? _lastArgb;
-  Shader? _lastShader;
-  double _lastStrokeWidth = double.nan;
+  _StyleCanvasState? _canvas;
+  _StyleCanvasState _ensureCanvas() =>
+      _canvas ??= _StyleCanvasState(stroke, cap, join, miter);
   late final bool _staticPath = sources.every((s) => s.isPathStatic);
   late final bool hasBooleanFill = sources.any(_hasBooleanPath);
   late final Rect? _staticGeometryBounds = _geometryBounds(0);
@@ -1597,17 +1848,73 @@ class _Style implements _Draw {
     return pad == 0 ? acc : acc.inflate(pad);
   }
 
-  _Primitive? _resolvePrimitive() {
-    if (_checkedPrimitive) return _singlePrimitive;
-    _checkedPrimitive = true;
-    if (dash == null && sources.length == 1) {
-      final s = sources[0];
-      if (s is _Shape && s.content is _Primitive) {
-        final p = s.content as _Primitive;
-        if (!p.ellipse) _singlePrimitive = p;
+  bool writeDrawBounds(double frame, Float64List out4, Float64List tmp4) {
+    if (_clampOpacityPercent(opacity.scalar(frame)) <= 0) return false;
+    var pad = 0.0;
+    if (stroke) {
+      final w = width.scalar(frame);
+      if (w <= 0) return false;
+      final factor = join == 1 ? math.max(1.42, miter) : 1.42;
+      pad = w * 0.5 * factor + 1.0;
+    }
+    if (_staticPath) {
+      final staticBounds = _staticGeometryBounds;
+      if (staticBounds == null) return false;
+      out4[0] = staticBounds.left - pad;
+      out4[1] = staticBounds.top - pad;
+      out4[2] = staticBounds.right + pad;
+      out4[3] = staticBounds.bottom + pad;
+      return true;
+    }
+    if (sources.length == 1) {
+      if (!_writeSourceBounds(sources[0], frame, out4, tmp4)) return false;
+      if (pad != 0.0) {
+        out4[0] -= pad;
+        out4[1] -= pad;
+        out4[2] += pad;
+        out4[3] += pad;
+      }
+      return true;
+    }
+    var has = false;
+    var l = 0.0, t = 0.0, r = 0.0, b = 0.0;
+    for (var i = 0; i < sources.length; i++) {
+      if (!_writeSourceBounds(sources[i], frame, out4, tmp4)) continue;
+      final sl = out4[0], st = out4[1], sr = out4[2], sb = out4[3];
+      if (!has) {
+        l = sl;
+        t = st;
+        r = sr;
+        b = sb;
+        has = true;
+      } else {
+        if (sl < l) l = sl;
+        if (st < t) t = st;
+        if (sr > r) r = sr;
+        if (sb > b) b = sb;
       }
     }
-    return _singlePrimitive;
+    if (!has) return false;
+    out4[0] = l - pad;
+    out4[1] = t - pad;
+    out4[2] = r + pad;
+    out4[3] = b + pad;
+    return true;
+  }
+
+  _Primitive? _resolvePrimitive(_StyleCanvasState ui) {
+    if (ui.checkedPrimitive) return ui.singlePrimitive;
+    ui.checkedPrimitive = true;
+    if (dash == null && sources.length == 1) {
+      var s = sources[0];
+      while (s is _Shape) {
+        s = s.content;
+      }
+      if (s is _Primitive && !s.ellipse) {
+        ui.singlePrimitive = s;
+      }
+    }
+    return ui.singlePrimitive;
   }
 
   @override
@@ -1617,47 +1924,49 @@ class _Style implements _Draw {
         .round()
         .clamp(0, 255);
     if (a == 0) return;
+    final ui = _ensureCanvas();
+    final paint = ui.paint;
     final r = _clampUnitByte(c[0]);
     final g = _clampUnitByte(c[1]);
     final b = _clampUnitByte(c[2]);
     final argb = (a << 24) | (r << 16) | (g << 8) | b;
-    if (_lastArgb != argb) {
-      _lastArgb = argb;
+    if (ui.lastArgb != argb) {
+      ui.lastArgb = argb;
       paint.color = Color.fromARGB(a, r, g, b);
     }
     if (gradient != null) {
       final s = gradient!.shader(frame);
-      if (!identical(_lastShader, s)) {
-        _lastShader = s;
+      if (!identical(ui.lastShader, s)) {
+        ui.lastShader = s;
         paint.shader = s;
       }
-    } else if (_lastShader != null) {
-      _lastShader = null;
+    } else if (ui.lastShader != null) {
+      ui.lastShader = null;
       paint.shader = null;
     }
     if (stroke) {
       final w = width.scalar(frame);
       if (w <= 0) return;
-      if (_lastStrokeWidth != w) {
-        _lastStrokeWidth = w;
+      if (ui.lastStrokeWidth != w) {
+        ui.lastStrokeWidth = w;
         paint.strokeWidth = w;
       }
     }
-    final prim = _resolvePrimitive();
+    final prim = _resolvePrimitive(ui);
     if (prim != null) {
       final p = prim.position.at(frame), sz = prim.size.at(frame);
       final hw = (sz[0] * 0.5).abs(), hh = (sz[1] * 0.5).abs();
       if (hw > 0 && hh > 0) {
         final rect = Rect.fromLTRB(p[0] - hw, p[1] - hh, p[0] + hw, p[1] + hh);
-        final r = prim.radius
+        final rad = prim.radius
             .scalar(frame)
             .clamp(0.0, math.min(hw, hh))
             .toDouble();
-        if (r <= 1e-4) {
+        if (rad <= 1e-4) {
           canvas.drawRect(rect, paint);
         } else {
           canvas.drawRRect(
-            RRect.fromRectAndRadius(rect, Radius.circular(r)),
+            RRect.fromRectAndRadius(rect, Radius.circular(rad)),
             paint,
           );
         }
@@ -1668,40 +1977,40 @@ class _Style implements _Draw {
     var pathChanged = false;
     if (sources.length == 1 && (stroke || !evenOdd)) {
       path = sources[0].path(frame);
-      if (!_hasPath || (!_staticPath && frame != _last)) {
-        _hasPath = true;
-        _last = frame;
+      if (!ui.hasPath || (!_staticPath && frame != ui.last)) {
+        ui.hasPath = true;
+        ui.last = frame;
         pathChanged = true;
       }
     } else {
-      if (!_hasPath || (!_staticPath && frame != _last)) {
-        _hasPath = true;
-        _last = frame;
+      if (!ui.hasPath || (!_staticPath && frame != ui.last)) {
+        ui.hasPath = true;
+        ui.last = frame;
         pathChanged = true;
-        final p = (_path ??= Path())
+        final p = (ui.path ??= Path())
           ..reset()
           ..fillType = evenOdd ? PathFillType.evenOdd : PathFillType.nonZero;
         for (final source in sources.reversed) {
           p.addPath(source.path(frame), Offset.zero);
         }
       }
-      path = _path!;
+      path = ui.path!;
     }
     final pattern = dash;
     if (pattern != null) {
-      if (!_hasDashed ||
+      if (!ui.hasDashed ||
           pathChanged ||
-          (!pattern.isStatic && frame != _dashFrame)) {
-        _hasDashed = true;
-        _dashFrame = frame;
+          (!pattern.isStatic && frame != ui.dashFrame)) {
+        ui.hasDashed = true;
+        ui.dashFrame = frame;
         pattern.applyInto(
           path,
           frame,
-          _dashedPath ??= Path(),
+          ui.dashedPath ??= Path(),
           staticSource: _staticPath,
         );
       }
-      path = _dashedPath!;
+      path = ui.dashedPath!;
     }
     canvas.drawPath(path, paint);
   }
