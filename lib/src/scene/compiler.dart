@@ -68,6 +68,8 @@ class _Compiler {
   List<int>? _commandBudget;
   int _canonicalSourceCount = -1;
   Uint16List? _canonicalSourceFrames;
+  bool get hasCanonicalSourceFrames =>
+      isStatic || _canonicalSourceFrames != null;
 
   /// Returns the earliest source frame index in `0..totalFrames-1` whose
   /// rendered pixels are guaranteed to match source frame [index], or [index]

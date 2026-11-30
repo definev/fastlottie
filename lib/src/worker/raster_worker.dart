@@ -783,6 +783,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
 
           final useCanon = !poster &&
               totalFrames > 1 &&
+              scene.hasCanonicalSourceFrames &&
               ((frame - frameIndex) - scene.start).abs() < 1e-9 &&
               frameIndex >= 0 &&
               frameIndex < totalFrames;

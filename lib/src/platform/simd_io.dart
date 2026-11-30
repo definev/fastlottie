@@ -73,6 +73,35 @@ external void _blendRect(
     ffi.Int32,
     ffi.Int32,
     ffi.Int32,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fastlottie_blend_rect_alpha',
+  isLeaf: true,
+)
+external void _blendRectAlpha(
+  ffi.Pointer<ffi.Uint32> dst,
+  int dstLen,
+  int offset,
+  int stride,
+  ffi.Pointer<ffi.Uint32> src,
+  int width,
+  int height,
+  int mode,
+  int alpha255,
+);
+
+@ffi.Native<
+  ffi.Void Function(
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
     ffi.Int32,
     ffi.Pointer<ffi.Int32>,
     ffi.Int32,
@@ -375,6 +404,39 @@ bool nativeBlendRect(
   return true;
 }
 
+bool nativeBlendRectAlpha(
+  NativePixelBuffer dst,
+  int offset,
+  int stride,
+  NativePixelBuffer src,
+  int width,
+  int height,
+  int mode,
+  int alpha255,
+) {
+  final d = dst.ptr, s = src.ptr;
+  final dstLen = dst.typedList.length;
+  if (!isSimdSupported ||
+      d == null ||
+      s == null ||
+      width <= 0 ||
+      height <= 0 ||
+      stride <= 0 ||
+      offset < 0 ||
+      alpha255 <= 0 ||
+      src.typedList.length < width * height ||
+      offset + (height - 1) * stride + width > dstLen) {
+    return false;
+  }
+  if (alpha255 >= 255) {
+    _blendRect(d, offset, stride, s, width, height, mode);
+  } else {
+    _blendRectAlpha(d, dstLen, offset, stride, s, width, height, mode, alpha255);
+  }
+  _kernelCalls++;
+  return true;
+}
+
 bool nativeBlendSolid(
   NativePixelBuffer dst,
   int originX,
@@ -386,6 +448,7 @@ bool nativeBlendSolid(
   int mode,
 ) {
   final d = dst.ptr, s = spans.ptr;
+  final dstLen = dst.typedList.length;
   if (!isSimdSupported ||
       d == null ||
       s == null ||
@@ -397,7 +460,7 @@ bool nativeBlendSolid(
   if (count == 0) return true;
   _blendSolid(
     d,
-    dst.typedList.length,
+    dstLen,
     originX,
     originY,
     stride,

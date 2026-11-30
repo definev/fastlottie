@@ -470,6 +470,22 @@ bool nativeBlendRect(
   return true;
 }
 
+bool nativeBlendRectAlpha(
+  NativePixelBuffer dst,
+  int offset,
+  int stride,
+  NativePixelBuffer src,
+  int width,
+  int height,
+  int mode,
+  int alpha255,
+) {
+  if (alpha255 >= 255) {
+    return nativeBlendRect(dst, offset, stride, src, width, height, mode);
+  }
+  return false;
+}
+
 bool nativeBlendSolid(
   NativePixelBuffer dst,
   int originX,

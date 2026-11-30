@@ -733,7 +733,7 @@ void main() {
             of: find.byType(FastLottie),
             matching: find.byType(RepaintBoundary),
           ),
-          findsNothing,
+          findsOneWidget,
         );
 
         await tester.pumpWidget(
@@ -774,7 +774,7 @@ void main() {
             of: find.byType(FastLottieView),
             matching: find.byType(RepaintBoundary),
           ),
-          findsNothing,
+          findsOneWidget,
         );
 
         await tester.pumpWidget(const SizedBox.shrink());

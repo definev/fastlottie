@@ -140,6 +140,7 @@ final class RasterWorkerPool<T> {
   final _registeredScenes = <Set<String>>[];
   final _workerRamBytes = <int>[];
   final _workerRamLimits = <int>[];
+  final _shardInFlight = <int>[];
   final _shardActiveWeight = <int>[];
   final _shardEntryCounts = <int>[];
   final _entryShard = <String, int>{};
@@ -205,6 +206,7 @@ final class RasterWorkerPool<T> {
       _registeredScenes.add(<String>{});
       _workerRamBytes.add(0);
       _workerRamLimits.add(perWorkerRam);
+      _shardInFlight.add(0);
       _shardActiveWeight.add(0);
       _shardEntryCounts.add(0);
       _subs.add(_listen(shard, handle));
@@ -243,14 +245,19 @@ final class RasterWorkerPool<T> {
     }
     final hashStart = _shardForKey(entryKey, count);
     var best = hashStart;
+    var bestInFlight = _shardInFlight[best];
     var bestWeight = _shardActiveWeight[best];
     var bestEntries = _shardEntryCounts[best];
     for (var i = 1; i < count; i++) {
       final candidate = (hashStart + i) % count;
+      final inFlight = _shardInFlight[candidate];
       final w = _shardActiveWeight[candidate];
       final e = _shardEntryCounts[candidate];
-      if (w < bestWeight || (w == bestWeight && e < bestEntries)) {
+      if (inFlight < bestInFlight ||
+          (inFlight == bestInFlight &&
+              (w < bestWeight || (w == bestWeight && e < bestEntries)))) {
         best = candidate;
+        bestInFlight = inFlight;
         bestWeight = w;
         bestEntries = e;
       }
@@ -311,6 +318,10 @@ final class RasterWorkerPool<T> {
   _PendingRequest<T>? _takeRequest(int id) {
     final request = _pendingRequests.remove(id);
     if (request == null) return null;
+    if (request.shard < _shardInFlight.length &&
+        _shardInFlight[request.shard] > 0) {
+      _shardInFlight[request.shard]--;
+    }
     if (identical(_pendingByContext[request.context], request)) {
       _pendingByContext.remove(request.context);
     }
@@ -876,7 +887,11 @@ final class RasterWorkerPool<T> {
 
   void enforceDiskBudget(Set<String> activeKeys) {
     if (_diskDir == null || maximumDiskBytes <= 0) return;
-    while (_diskBytes > maximumDiskBytes && _diskLru.isNotEmpty) {
+    if (_diskBytes <= maximumDiskBytes) return;
+    final lowWatermark = maximumDiskBytes >= 1024 * 1024
+        ? (maximumDiskBytes * 85) ~/ 100
+        : maximumDiskBytes;
+    while (_diskBytes > lowWatermark && _diskLru.isNotEmpty) {
       String? victim;
       for (final candidate in _diskLru.keys) {
         if (!activeKeys.contains(candidate)) {
@@ -884,7 +899,10 @@ final class RasterWorkerPool<T> {
           break;
         }
       }
-      victim ??= _diskLru.keys.first;
+      if (victim == null) {
+        if (_diskBytes <= maximumDiskBytes) break;
+        victim = _diskLru.keys.first;
+      }
       final sz = _diskLru.remove(victim)!;
       _diskBytes -= sz;
       if (_lastTouchedDiskKey == victim) {
@@ -963,6 +981,7 @@ final class RasterWorkerPool<T> {
       cancelSlot: cancelSlot,
     );
     _pendingByContext[context] = request;
+    _shardInFlight[shard]++;
     // A cold entry (or any entry when disk caching is disabled) needs vector
     // pixels, so send its scene with the first request to avoid a round trip.
     // For existing disk files, let the worker check its pixels first.
@@ -1021,6 +1040,7 @@ final class RasterWorkerPool<T> {
     _registeredScenes.clear();
     _workerRamBytes.clear();
     _workerRamLimits.clear();
+    _shardInFlight.clear();
     _shardActiveWeight.clear();
     _shardEntryCounts.clear();
     _entryShard.clear();

@@ -751,47 +751,102 @@ static inline uint32_t blend_pixel(uint32_t src, uint32_t dst, int mode) {
         blend_channel(sb, db, sa, da, mode);
 }
 
-FL_EXPORT void fastlottie_blend_rect(
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+static inline uint8x16_t fl_neon_scale255(
+    uint8x16_t v, uint8x8_t factor8, uint16x8_t bias
+) {
+    uint16x8_t lo = vmlal_u8(bias, vget_low_u8(v), factor8);
+    uint16x8_t hi = vmlal_u8(bias, vget_high_u8(v), factor8);
+    lo = vaddq_u16(lo, vshrq_n_u16(lo, 8));
+    hi = vaddq_u16(hi, vshrq_n_u16(hi, 8));
+    return vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8));
+}
+
+static inline uint8x16_t fl_neon_blend_src_over_4(
+    uint8x16_t a, uint8x16_t b, uint8x16_t alpha_indices, uint16x8_t bias
+) {
+    const uint8x16_t inv_sa = vmvnq_u8(vqtbl1q_u8(a, alpha_indices));
+    uint16x8_t lo = vmlal_u8(bias, vget_low_u8(b), vget_low_u8(inv_sa));
+    uint16x8_t hi = vmlal_u8(bias, vget_high_u8(b), vget_high_u8(inv_sa));
+    lo = vaddq_u16(lo, vshrq_n_u16(lo, 8));
+    hi = vaddq_u16(hi, vshrq_n_u16(hi, 8));
+    return vqaddq_u8(a, vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8)));
+}
+
+static inline uint8x16_t fl_neon_blend_mul_4(
+    uint8x16_t a, uint8x16_t b, uint8x16_t alpha_indices, uint16x8_t bias
+) {
+    const uint8x16_t inv_sa = vmvnq_u8(vqtbl1q_u8(a, alpha_indices));
+    const uint8x16_t inv_da = vmvnq_u8(vqtbl1q_u8(b, alpha_indices));
+    const uint8x8_t al = vget_low_u8(a), ah = vget_high_u8(a);
+    const uint8x8_t bl = vget_low_u8(b), bh = vget_high_u8(b);
+    uint16x8_t lo = vmlal_u8(bias, al, bl);
+    uint16x8_t hi = vmlal_u8(bias, ah, bh);
+    lo = vmlal_u8(lo, al, vget_low_u8(inv_da));
+    hi = vmlal_u8(hi, ah, vget_high_u8(inv_da));
+    lo = vmlal_u8(lo, bl, vget_low_u8(inv_sa));
+    hi = vmlal_u8(hi, bh, vget_high_u8(inv_sa));
+    lo = vaddq_u16(lo, vshrq_n_u16(lo, 8));
+    hi = vaddq_u16(hi, vshrq_n_u16(hi, 8));
+    return vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8));
+}
+
+static inline uint8x16_t fl_neon_blend_screen_4(
+    uint8x16_t a, uint8x16_t b, uint16x8_t bias
+) {
+    uint16x8_t lo = vmlal_u8(bias, vget_low_u8(a), vget_low_u8(b));
+    uint16x8_t hi = vmlal_u8(bias, vget_high_u8(a), vget_high_u8(b));
+    lo = vaddq_u16(lo, vshrq_n_u16(lo, 8));
+    hi = vaddq_u16(hi, vshrq_n_u16(hi, 8));
+    const uint8x16_t product =
+        vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8));
+    return vsubq_u8(vaddq_u8(a, b), product);
+}
+#endif
+
+static void fl_blend_rect_core(
     uint32_t *dst, int32_t dst_offset, int32_t dst_stride,
-    const uint32_t *src, int32_t width, int32_t height, int32_t mode
+    const uint32_t *src, int32_t width, int32_t height,
+    int32_t mode, uint32_t alpha255
 ) {
 #if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-    if (mode == 1) {
+    if (mode == 0 || mode == 1 || mode == 2) {
         const uint8_t indices[16] = {3,3,3,3, 7,7,7,7, 11,11,11,11, 15,15,15,15};
         const uint8x16_t alpha_indices = vld1q_u8(indices);
         const uint16x8_t bias = vdupq_n_u16(128);
+        const int has_alpha = alpha255 < 255;
+        const uint8x8_t alpha8 = vdup_n_u8((uint8_t)alpha255);
         for (int y = 0; y < height; ++y) {
             uint32_t *d = dst + dst_offset + (int64_t)y * dst_stride;
             const uint32_t *s = src + (int64_t)y * width;
             int x = 0;
             for (; x <= width - 4; x += 4) {
-                const uint8x16_t a = vreinterpretq_u8_u32(vld1q_u32(s + x));
+                uint8x16_t a = vreinterpretq_u8_u32(vld1q_u32(s + x));
+                if (has_alpha) a = fl_neon_scale255(a, alpha8, bias);
                 const uint8x16_t b = vreinterpretq_u8_u32(vld1q_u32(d + x));
-                const uint8x16_t inv_sa = vmvnq_u8(vqtbl1q_u8(a, alpha_indices));
-                const uint8x16_t inv_da = vmvnq_u8(vqtbl1q_u8(b, alpha_indices));
-                const uint8x8_t al = vget_low_u8(a), ah = vget_high_u8(a);
-                const uint8x8_t bl = vget_low_u8(b), bh = vget_high_u8(b);
-                uint16x8_t lo = vmlal_u8(bias, al, bl);
-                uint16x8_t hi = vmlal_u8(bias, ah, bh);
-                lo = vmlal_u8(lo, al, vget_low_u8(inv_da));
-                hi = vmlal_u8(hi, ah, vget_high_u8(inv_da));
-                lo = vmlal_u8(lo, bl, vget_low_u8(inv_sa));
-                hi = vmlal_u8(hi, bh, vget_high_u8(inv_sa));
-                lo = vaddq_u16(lo, vshrq_n_u16(lo, 8));
-                hi = vaddq_u16(hi, vshrq_n_u16(hi, 8));
-                const uint8x16_t result =
-                    vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8));
-                vst1q_u32(d + x, vreinterpretq_u32_u8(result));
+                const uint8x16_t out = mode == 0
+                    ? fl_neon_blend_src_over_4(a, b, alpha_indices, bias)
+                    : (mode == 1
+                        ? fl_neon_blend_mul_4(a, b, alpha_indices, bias)
+                        : fl_neon_blend_screen_4(a, b, bias));
+                vst1q_u32(d + x, vreinterpretq_u32_u8(out));
             }
-            for (; x < width; ++x) d[x] = blend_pixel(s[x], d[x], 1);
+            for (; x < width; ++x) {
+                uint32_t sp = s[x];
+                if (sp == 0) continue;
+                if (has_alpha) {
+                    sp = scale_premul_255(sp, alpha255);
+                    if (sp == 0) continue;
+                }
+                d[x] = mode == 0
+                    ? blend_src_over(sp, d[x])
+                    : blend_pixel(sp, d[x], mode);
+            }
         }
         return;
     }
-#endif
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-    // For Screen, the same premultiplied equation applies to all four
-    // channels, including alpha, so blend four BGRA pixels at a time.
-    if (mode == 2) {
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+    if (mode == 2 && alpha255 >= 255) {
         const uint16x8_t bias = vdupq_n_u16(128);
         for (int y = 0; y < height; ++y) {
             uint32_t *d = dst + dst_offset + (int64_t)y * dst_stride;
@@ -814,7 +869,26 @@ FL_EXPORT void fastlottie_blend_rect(
         return;
     }
 #elif defined(__wasm_simd128__)
-    if (mode == 1) {
+    if (mode == 0 && alpha255 >= 255) {
+        const v128_t alpha_idx = fl_wasm_alpha_indices();
+        const v128_t bias = wasm_i16x8_splat(128);
+        for (int y = 0; y < height; ++y) {
+            uint32_t *d = dst + dst_offset + (int64_t)y * dst_stride;
+            const uint32_t *s = src + (int64_t)y * width;
+            int x = 0;
+            for (; x <= width - 4; x += 4) {
+                const v128_t a = wasm_v128_load(s + x);
+                if (!wasm_v128_any_true(a)) continue;
+                const v128_t b = wasm_v128_load(d + x);
+                const v128_t inv_sa = wasm_v128_not(wasm_i8x16_swizzle(a, alpha_idx));
+                const v128_t scaled = fl_wasm_scale255_u8x16(b, inv_sa, bias);
+                wasm_v128_store(d + x, wasm_u8x16_add_sat(a, scaled));
+            }
+            for (; x < width; ++x) d[x] = blend_src_over(s[x], d[x]);
+        }
+        return;
+    }
+    if (mode == 1 && alpha255 >= 255) {
         const v128_t alpha_idx = fl_wasm_alpha_indices();
         const v128_t bias = wasm_i16x8_splat(128);
         for (int y = 0; y < height; ++y) {
@@ -857,7 +931,7 @@ FL_EXPORT void fastlottie_blend_rect(
         }
         return;
     }
-    if (mode == 2) {
+    if (mode == 2 && alpha255 >= 255) {
         const v128_t bias = wasm_i16x8_splat(128);
         for (int y = 0; y < height; ++y) {
             uint32_t *d = dst + dst_offset + (int64_t)y * dst_stride;
@@ -876,21 +950,53 @@ FL_EXPORT void fastlottie_blend_rect(
     }
 #endif
     uint32_t prev_src = 0, prev_dst = 0, result = 0;
+    const int has_alpha = alpha255 < 255;
     for (int y = 0; y < height; ++y) {
         uint32_t *dst_row = dst + dst_offset + (int64_t)y * dst_stride;
         const uint32_t *src_row = src + (int64_t)y * width;
         for (int x = 0; x < width; ++x) {
-            const uint32_t s = src_row[x];
+            uint32_t s = src_row[x];
             if (s == 0) continue;
+            if (has_alpha) {
+                s = scale_premul_255(s, alpha255);
+                if (s == 0) continue;
+            }
             const uint32_t d = dst_row[x];
             if (s != prev_src || d != prev_dst) {
                 prev_src = s;
                 prev_dst = d;
-                result = blend_pixel(s, d, mode);
+                result = mode == 0 ? blend_src_over(s, d) : blend_pixel(s, d, mode);
             }
             dst_row[x] = result;
         }
     }
+}
+
+FL_EXPORT void fastlottie_blend_rect(
+    uint32_t *dst, int32_t dst_offset, int32_t dst_stride,
+    const uint32_t *src, int32_t width, int32_t height, int32_t mode
+) {
+    if (!dst || !src || width <= 0 || height <= 0 || dst_stride <= 0 || dst_offset < 0) {
+        return;
+    }
+    fl_blend_rect_core(dst, dst_offset, dst_stride, src, width, height, mode, 255);
+}
+
+FL_EXPORT void fastlottie_blend_rect_alpha(
+    uint32_t *dst, int32_t dst_len, int32_t dst_offset, int32_t dst_stride,
+    const uint32_t *src, int32_t width, int32_t height,
+    int32_t mode, uint32_t alpha255
+) {
+    if (!dst || dst_len <= 0 || !src || width <= 0 || height <= 0 ||
+        dst_stride <= 0 || dst_offset < 0 || alpha255 == 0) {
+        return;
+    }
+    const int64_t last_off = (int64_t)dst_offset + (int64_t)(height - 1) * dst_stride + width;
+    if (last_off > dst_len) return;
+    fl_blend_rect_core(
+        dst, dst_offset, dst_stride, src, width, height, mode,
+        alpha255 > 255 ? 255 : alpha255
+    );
 }
 
 FL_EXPORT void fastlottie_blend_solid_v2(
@@ -899,6 +1005,72 @@ FL_EXPORT void fastlottie_blend_solid_v2(
     uint32_t color, int32_t mode
 ) {
     if (!dst || dst_len <= 0 || stride <= 0 || !spans || count <= 0 || color == 0) return;
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+    if (mode == 1 || mode == 2) {
+        const uint8_t indices[16] = {3,3,3,3, 7,7,7,7, 11,11,11,11, 15,15,15,15};
+        const uint8x16_t alpha_indices = vld1q_u8(indices);
+        const uint16x8_t bias = vdupq_n_u16(128);
+        uint32_t prev_src = 0, prev_dst = 0, result = 0;
+        for (int i = 0; i < count * 2; i += 2) {
+            const uint32_t xy = (uint32_t)spans[i], run = (uint32_t)spans[i + 1];
+            const uint32_t s = scale_premul(color, (run & 255) + 1);
+            if (s == 0) continue;
+            const int y = (int)(xy >> 16) - origin_y;
+            const int x = (int)(xy & 65535) - origin_x;
+            const int len = (int)(run >> 8);
+            const int64_t row_off = (int64_t)y * stride + x;
+            if (len <= 0 || row_off < 0 || row_off + len > dst_len) continue;
+            uint32_t *row = dst + row_off;
+            int p = 0;
+            if (len >= 4) {
+                const uint8x16_t a = vreinterpretq_u8_u32(vdupq_n_u32(s));
+                if (mode == 1) {
+                    const uint8x16_t inv_sa = vdupq_n_u8((uint8_t)(255 - (s >> 24)));
+                    const uint8x8_t al = vget_low_u8(a), ah = vget_high_u8(a);
+                    const uint8x8_t inv_sal = vget_low_u8(inv_sa);
+                    const uint8x8_t inv_sah = vget_high_u8(inv_sa);
+                    for (; p <= len - 4; p += 4) {
+                        const uint8x16_t b = vreinterpretq_u8_u32(vld1q_u32(row + p));
+                        const uint8x16_t inv_da = vmvnq_u8(vqtbl1q_u8(b, alpha_indices));
+                        const uint8x8_t bl = vget_low_u8(b), bh = vget_high_u8(b);
+                        uint16x8_t lo = vmlal_u8(bias, al, bl);
+                        uint16x8_t hi = vmlal_u8(bias, ah, bh);
+                        lo = vmlal_u8(lo, al, vget_low_u8(inv_da));
+                        hi = vmlal_u8(hi, ah, vget_high_u8(inv_da));
+                        lo = vmlal_u8(lo, bl, inv_sal);
+                        hi = vmlal_u8(hi, bh, inv_sah);
+                        lo = vaddq_u16(lo, vshrq_n_u16(lo, 8));
+                        hi = vaddq_u16(hi, vshrq_n_u16(hi, 8));
+                        vst1q_u32(
+                            row + p,
+                            vreinterpretq_u32_u8(
+                                vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8))
+                            )
+                        );
+                    }
+                } else {
+                    for (; p <= len - 4; p += 4) {
+                        const uint8x16_t b = vreinterpretq_u8_u32(vld1q_u32(row + p));
+                        vst1q_u32(
+                            row + p,
+                            vreinterpretq_u32_u8(fl_neon_blend_screen_4(a, b, bias))
+                        );
+                    }
+                }
+            }
+            for (; p < len; ++p) {
+                const uint32_t d = row[p];
+                if (s != prev_src || d != prev_dst) {
+                    prev_src = s;
+                    prev_dst = d;
+                    result = blend_pixel(s, d, mode);
+                }
+                row[p] = result;
+            }
+        }
+        return;
+    }
+#endif
     uint32_t prev_src = 0, prev_dst = 0, result = 0;
     for (int i = 0; i < count * 2; i += 2) {
         const uint32_t xy = (uint32_t)spans[i], run = (uint32_t)spans[i + 1];

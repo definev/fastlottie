@@ -83,6 +83,7 @@ final class RasterScene {
   int get commands => _compiler.commands;
   FastLottieOptions get options => _compiler.options;
   bool get isStatic => _compiler.isStatic;
+  bool get hasCanonicalSourceFrames => _compiler.hasCanonicalSourceFrames;
   int canonicalSourceFrame(int index, int sourceTotalFrames) =>
       _compiler.canonicalSourceFrame(index, sourceTotalFrames);
   String get contentKey {

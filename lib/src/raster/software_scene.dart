@@ -75,6 +75,9 @@ void _renderSceneSoftware(
     ws.maybeTrimAfterFrame(total);
   } finally {
     ws._renderingScene = previousScene;
+    if (previousScene == null) {
+      ws._drainRetiredCoverageSpans();
+    }
   }
 }
 
@@ -1392,10 +1395,6 @@ void _renderLayerInto(
       if (retainMask) {
         ws._retain(layer, ca, cb, cc, cd, ctx, cty, clipX0, clipY0, clipX1, clipY1, layerMaskSpans);
       }
-    } else if (clipMask == null && retained.spanCount != 0) {
-      // Children can populate the shared cache and evict this entry. Keep
-      // the active clip in depth-local scratch for the duration of the draw.
-      layerMaskSpans = ws._acquireMaskSpans(depth)..copyFrom(retained);
     } else {
       layerMaskSpans = retained;
     }
@@ -1491,54 +1490,184 @@ void _renderLayerInto(
     final isolateChildBlend = child.hasNonNormalBlend;
     // Axis-aligned clip rect when no rotation/skew (cb == 0 && cc == 0), else precomp scratch.
     if (cb.abs() < 1e-9 && cc.abs() < 1e-9) {
-      final nx0 = _clampFloor(
-        ctx + (ca >= 0 ? 0.0 : ca * cw),
-        effClipX0,
-        effClipX1,
-      );
-      final nx1 = _clampCeil(
-        ctx + (ca >= 0 ? ca * cw : 0.0),
-        effClipX0,
-        effClipX1,
-      );
-      final ny0 = _clampFloor(
-        cty + (cd >= 0 ? 0.0 : cd * ch),
-        effClipY0,
-        effClipY1,
-      );
-      final ny1 = _clampCeil(
-        cty + (cd >= 0 ? cd * ch : 0.0),
-        effClipY0,
-        effClipY1,
-      );
-      if (nx0 < nx1 && ny0 < ny1) {
-        if (!isolateChildBlend) {
-          _renderCompilerInto(
-            child,
-            childFrame,
-            alpha,
-            renderDst,
-            renderOx,
-            renderOy,
-            renderStride,
-            nx0,
-            ny0,
-            nx1,
-            ny1,
-            ca,
-            cb,
-            cc,
-            cd,
-            ctx,
-            cty,
-            renderClipMask,
-            ws,
-            depth + 1,
-            stable,
-            useNative,
-          );
-        } else {
-          final bw = nx1 - nx0, bh = ny1 - ny0;
+      final childBounds = isolateChildBlend
+          ? child.worldBounds(childFrame)
+          : child.boundsRect;
+      if (childBounds != null) {
+        final pad = isolateChildBlend ? 1 : 0;
+        final nx0 = _clampFloor(
+          _transformedMinX(childBounds, ca, cc, ctx),
+          effClipX0,
+          effClipX1,
+          -pad,
+        );
+        final nx1 = _clampCeil(
+          _transformedMaxX(childBounds, ca, cc, ctx),
+          effClipX0,
+          effClipX1,
+          pad,
+        );
+        final ny0 = _clampFloor(
+          _transformedMinY(childBounds, cb, cd, cty),
+          effClipY0,
+          effClipY1,
+          -pad,
+        );
+        final ny1 = _clampCeil(
+          _transformedMaxY(childBounds, cb, cd, cty),
+          effClipY0,
+          effClipY1,
+          pad,
+        );
+        if (nx0 < nx1 && ny0 < ny1) {
+          if (!isolateChildBlend) {
+            _renderCompilerInto(
+              child,
+              childFrame,
+              alpha,
+              renderDst,
+              renderOx,
+              renderOy,
+              renderStride,
+              nx0,
+              ny0,
+              nx1,
+              ny1,
+              ca,
+              cb,
+              cc,
+              cd,
+              ctx,
+              cty,
+              renderClipMask,
+              ws,
+              depth + 1,
+              stable,
+              useNative,
+            );
+          } else {
+            final bw = nx1 - nx0, bh = ny1 - ny0;
+            final preDepth = isolateComplexMask ? depth + 1 : depth;
+            final preBufPlane = ws._acquireScratch(preDepth * 3 + 2, bw * bh);
+            if (useNative) {
+              simdClearPixels(preBufPlane, bw * bh);
+            } else {
+              SwarBlender.clearPixels(preBufPlane.typedList, bw * bh);
+            }
+            _renderCompilerInto(
+              child,
+              childFrame,
+              255,
+              preBufPlane,
+              nx0,
+              ny0,
+              bw,
+              nx0,
+              ny0,
+              nx1,
+              ny1,
+              ca,
+              cb,
+              cc,
+              cd,
+              ctx,
+              cty,
+              null,
+              ws,
+              preDepth + 1,
+              stable,
+              useNative,
+            );
+            if (renderClipMask != null) {
+              final preBuf = preBufPlane.typedList;
+              final target = renderDst.typedList;
+              final count = renderClipMask.spanCount * 2;
+              final sdata = renderClipMask.data;
+              for (var k = 0; k < count; k += 2) {
+                final w0 = sdata[k], w1 = sdata[k + 1];
+                final y = w0 >>> 16;
+                if (y < ny0 || y >= ny1) continue;
+                final x = w0 & 0xFFFF;
+                final len = w1 >>> 8;
+                final sx0 = x < nx0 ? nx0 : x;
+                final sx1 = (x + len) > nx1 ? nx1 : (x + len);
+                if (sx0 >= sx1) continue;
+                final cov = (w1 & 0xFF) + 1;
+                final sRow = (y - ny0) * bw - nx0;
+                final dRow = (y - renderOy) * renderStride - renderOx;
+                for (var cx = sx0; cx < sx1; cx++) {
+                  final p = preBuf[sRow + cx];
+                  if (p == 0) continue;
+                  var scaled = cov == 256 ? p : SwarBlender.scalePremul(p, cov);
+                  if (alpha != 255) {
+                    scaled = SwarBlender.scalePremul255(scaled, alpha);
+                  }
+                  if (scaled == 0) continue;
+                  final i = dRow + cx;
+                  target[i] = renderBlend == 0
+                      ? SwarBlender.blendSrcOver(scaled, target[i])
+                      : SwarBlender.blendPixel(scaled, target[i], renderBlend);
+                }
+              }
+            } else if (!useNative ||
+                !nativeBlendRectAlpha(
+                  renderDst,
+                  (ny0 - renderOy) * renderStride + (nx0 - renderOx),
+                  renderStride,
+                  preBufPlane,
+                  bw,
+                  bh,
+                  renderBlend,
+                  alpha,
+                )) {
+              SwarBlender.compositeBlended(
+                renderDst.typedList,
+                nx0 - renderOx,
+                ny0 - renderOy,
+                renderStride,
+                preBufPlane.typedList,
+                0,
+                0,
+                bw,
+                bw,
+                bh,
+                renderBlend,
+                alpha: alpha,
+              );
+            }
+          }
+        }
+      }
+    } else {
+      // Rotated/skewed precomp clip quad via bounded scratch buffer masked by clip quad RLE.
+      final childBounds = child.worldBounds(childFrame);
+      if (childBounds != null) {
+        final rx0 = _clampFloor(
+          _transformedMinX(childBounds, ca, cc, ctx),
+          effClipX0,
+          effClipX1,
+          -1,
+        );
+        final ry0 = _clampFloor(
+          _transformedMinY(childBounds, cb, cd, cty),
+          effClipY0,
+          effClipY1,
+          -1,
+        );
+        final rx1 = _clampCeil(
+          _transformedMaxX(childBounds, ca, cc, ctx),
+          effClipX0,
+          effClipX1,
+          1,
+        );
+        final ry1 = _clampCeil(
+          _transformedMaxY(childBounds, cb, cd, cty),
+          effClipY0,
+          effClipY1,
+          1,
+        );
+        if (rx0 < rx1 && ry0 < ry1) {
+          final bw = rx1 - rx0, bh = ry1 - ry0;
           final preDepth = isolateComplexMask ? depth + 1 : depth;
           final preBufPlane = ws._acquireScratch(preDepth * 3 + 2, bw * bh);
           if (useNative) {
@@ -1546,18 +1675,20 @@ void _renderLayerInto(
           } else {
             SwarBlender.clearPixels(preBufPlane.typedList, bw * bh);
           }
+          final childAlpha = isolateChildBlend ? 255 : alpha;
+          final childCompositeAlpha = isolateChildBlend ? alpha : 255;
           _renderCompilerInto(
             child,
             childFrame,
-            255,
+            childAlpha,
             preBufPlane,
-            nx0,
-            ny0,
+            rx0,
+            ry0,
             bw,
-            nx0,
-            ny0,
-            nx1,
-            ny1,
+            rx0,
+            ry0,
+            rx1,
+            ry1,
             ca,
             cb,
             cc,
@@ -1570,162 +1701,49 @@ void _renderLayerInto(
             stable,
             useNative,
           );
+          // Rasterize transformed precomp clip rect into ws._clipSpans.
+          ws._polyPath
+            ..clear()
+            ..beginContour(true)
+            ..addVertex(ctx, cty)
+            ..addVertex(ca * cw + ctx, cb * cw + cty)
+            ..addVertex(ca * cw + cc * ch + ctx, cb * cw + cd * ch + cty)
+            ..addVertex(cc * ch + ctx, cd * ch + cty)
+            ..endContour();
+          ws._rasterize(ws._polyPath, false, ws._clipSpans, rx0, ry0, rx1, ry1);
+          var spansToBlend = ws._clipSpans;
+          if (renderClipMask != null) {
+            RleSpans.intersect(ws._clipSpans, renderClipMask, ws._intersectSpans);
+            spansToBlend = ws._intersectSpans;
+          }
+          final count = spansToBlend.spanCount * 2;
+          final sdata = spansToBlend.data;
           final preBuf = preBufPlane.typedList;
           final target = renderDst.typedList;
-          if (renderClipMask != null) {
-            final count = renderClipMask.spanCount * 2;
-            final sdata = renderClipMask.data;
-            for (var k = 0; k < count; k += 2) {
-              final w0 = sdata[k], w1 = sdata[k + 1];
-              final y = w0 >>> 16;
-              if (y < ny0 || y >= ny1) continue;
-              final x = w0 & 0xFFFF;
-              final len = w1 >>> 8;
-              final sx0 = x < nx0 ? nx0 : x;
-              final sx1 = (x + len) > nx1 ? nx1 : (x + len);
-              if (sx0 >= sx1) continue;
-              final cov = (w1 & 0xFF) + 1;
-              final sRow = (y - ny0) * bw - nx0;
-              final dRow = (y - renderOy) * renderStride - renderOx;
-              for (var cx = sx0; cx < sx1; cx++) {
-                final p = preBuf[sRow + cx];
-                if (p == 0) continue;
+          for (var k = 0; k < count; k += 2) {
+            final w0 = sdata[k], w1 = sdata[k + 1];
+            final y = w0 >>> 16,
+                x = w0 & 0xFFFF,
+                len = w1 >>> 8,
+                cov = (w1 & 0xFF) + 1;
+            final sRow = (y - ry0) * bw + (x - rx0);
+            final dRow = (y - renderOy) * renderStride + (x - renderOx);
+            for (var c = 0; c < len; c++) {
+              final p = preBuf[sRow + c];
+              if (p != 0) {
                 var scaled = cov == 256 ? p : SwarBlender.scalePremul(p, cov);
-                if (alpha != 255) {
-                  scaled = SwarBlender.scalePremul255(scaled, alpha);
+                if (childCompositeAlpha != 255) {
+                  scaled = SwarBlender.scalePremul255(
+                    scaled,
+                    childCompositeAlpha,
+                  );
                 }
                 if (scaled == 0) continue;
-                final i = dRow + cx;
+                final i = dRow + c;
                 target[i] = renderBlend == 0
                     ? SwarBlender.blendSrcOver(scaled, target[i])
                     : SwarBlender.blendPixel(scaled, target[i], renderBlend);
               }
-            }
-          } else {
-            for (var y = 0; y < bh; y++) {
-              final sRow = y * bw;
-              final dRow =
-                  (ny0 + y - renderOy) * renderStride + (nx0 - renderOx);
-              for (var x = 0; x < bw; x++) {
-                final p = preBuf[sRow + x];
-                if (p == 0) continue;
-                final scaled = alpha == 255
-                    ? p
-                    : SwarBlender.scalePremul255(p, alpha);
-                if (scaled == 0) continue;
-                final i = dRow + x;
-                target[i] = renderBlend == 0
-                    ? SwarBlender.blendSrcOver(scaled, target[i])
-                    : SwarBlender.blendPixel(scaled, target[i], renderBlend);
-              }
-            }
-          }
-        }
-      }
-    } else {
-      // Rotated/skewed precomp clip quad via bounded scratch buffer masked by clip quad RLE.
-      final childBounds = child.boundsRect;
-      final rx0 = _clampFloor(
-        _transformedMinX(childBounds, ca, cc, ctx),
-        effClipX0,
-        effClipX1,
-        -1,
-      );
-      final ry0 = _clampFloor(
-        _transformedMinY(childBounds, cb, cd, cty),
-        effClipY0,
-        effClipY1,
-        -1,
-      );
-      final rx1 = _clampCeil(
-        _transformedMaxX(childBounds, ca, cc, ctx),
-        effClipX0,
-        effClipX1,
-        1,
-      );
-      final ry1 = _clampCeil(
-        _transformedMaxY(childBounds, cb, cd, cty),
-        effClipY0,
-        effClipY1,
-        1,
-      );
-      if (rx0 < rx1 && ry0 < ry1) {
-        final bw = rx1 - rx0, bh = ry1 - ry0;
-        final preDepth = isolateComplexMask ? depth + 1 : depth;
-        final preBufPlane = ws._acquireScratch(preDepth * 3 + 2, bw * bh);
-        if (useNative) {
-          simdClearPixels(preBufPlane, bw * bh);
-        } else {
-          SwarBlender.clearPixels(preBufPlane.typedList, bw * bh);
-        }
-        final childAlpha = isolateChildBlend ? 255 : alpha;
-        final childCompositeAlpha = isolateChildBlend ? alpha : 255;
-        _renderCompilerInto(
-          child,
-          childFrame,
-          childAlpha,
-          preBufPlane,
-          rx0,
-          ry0,
-          bw,
-          rx0,
-          ry0,
-          rx1,
-          ry1,
-          ca,
-          cb,
-          cc,
-          cd,
-          ctx,
-          cty,
-          null,
-          ws,
-          preDepth + 1,
-          stable,
-          useNative,
-        );
-        // Rasterize transformed precomp clip rect into ws._clipSpans.
-        ws._polyPath
-          ..clear()
-          ..beginContour(true)
-          ..addVertex(ctx, cty)
-          ..addVertex(ca * cw + ctx, cb * cw + cty)
-          ..addVertex(ca * cw + cc * ch + ctx, cb * cw + cd * ch + cty)
-          ..addVertex(cc * ch + ctx, cd * ch + cty)
-          ..endContour();
-        ws._rasterize(ws._polyPath, false, ws._clipSpans, rx0, ry0, rx1, ry1);
-        var spansToBlend = ws._clipSpans;
-        if (renderClipMask != null) {
-          RleSpans.intersect(ws._clipSpans, renderClipMask, ws._intersectSpans);
-          spansToBlend = ws._intersectSpans;
-        }
-        final count = spansToBlend.spanCount * 2;
-        final sdata = spansToBlend.data;
-        final preBuf = preBufPlane.typedList;
-        final target = renderDst.typedList;
-        for (var k = 0; k < count; k += 2) {
-          final w0 = sdata[k], w1 = sdata[k + 1];
-          final y = w0 >>> 16,
-              x = w0 & 0xFFFF,
-              len = w1 >>> 8,
-              cov = (w1 & 0xFF) + 1;
-          final sRow = (y - ry0) * bw + (x - rx0);
-          final dRow = (y - renderOy) * renderStride + (x - renderOx);
-          for (var c = 0; c < len; c++) {
-            final p = preBuf[sRow + c];
-            if (p != 0) {
-              var scaled = cov == 256 ? p : SwarBlender.scalePremul(p, cov);
-              if (childCompositeAlpha != 255) {
-                scaled = SwarBlender.scalePremul255(
-                  scaled,
-                  childCompositeAlpha,
-                );
-              }
-              if (scaled == 0) continue;
-              final i = dRow + c;
-              target[i] = renderBlend == 0
-                  ? SwarBlender.blendSrcOver(scaled, target[i])
-                  : SwarBlender.blendPixel(scaled, target[i], renderBlend);
             }
           }
         }
