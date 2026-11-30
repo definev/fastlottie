@@ -2180,7 +2180,7 @@ void _markTransformDiffs(
     actStart,
     actEnd,
   );
-  if (t.x != null)
+  if (t.x != null) {
     _markTrackDiffs(
       t.x!,
       changed,
@@ -2191,7 +2191,8 @@ void _markTransformDiffs(
       actStart,
       actEnd,
     );
-  if (t.y != null)
+  }
+  if (t.y != null) {
     _markTrackDiffs(
       t.y!,
       changed,
@@ -2202,7 +2203,8 @@ void _markTransformDiffs(
       actStart,
       actEnd,
     );
-  if (t.skew != null)
+  }
+  if (t.skew != null) {
     _markTrackDiffs(
       t.skew!,
       changed,
@@ -2213,7 +2215,8 @@ void _markTransformDiffs(
       actStart,
       actEnd,
     );
-  if (t.skewAxis != null)
+  }
+  if (t.skewAxis != null) {
     _markTrackDiffs(
       t.skewAxis!,
       changed,
@@ -2224,6 +2227,7 @@ void _markTransformDiffs(
       actStart,
       actEnd,
     );
+  }
 }
 
 void _markGroupDiffs(
@@ -2587,7 +2591,7 @@ void _markPathSourceDiffs(
         actStart,
         actEnd,
       );
-      if (p.innerRadius != null)
+      if (p.innerRadius != null) {
         _markTrackDiffs(
           p.innerRadius!,
           changed,
@@ -2598,7 +2602,8 @@ void _markPathSourceDiffs(
           actStart,
           actEnd,
         );
-      if (p.innerRoundness != null)
+      }
+      if (p.innerRoundness != null) {
         _markTrackDiffs(
           p.innerRoundness!,
           changed,
@@ -2609,6 +2614,7 @@ void _markPathSourceDiffs(
           actStart,
           actEnd,
         );
+      }
   }
 }
 
