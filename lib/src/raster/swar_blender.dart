@@ -373,19 +373,11 @@ abstract final class SwarBlender {
 
       // Entire span stays clamped at an endpoint: fill as a solid run.
       if (t <= 0.0 && dtx <= 0.0) {
-        fillClamped(
-          cov == 256 ? cLoBase : scalePremul(cLoBase, cov),
-          row,
-          len,
-        );
+        fillClamped(cov == 256 ? cLoBase : scalePremul(cLoBase, cov), row, len);
         continue;
       }
       if (t >= 1.0 && dtx >= 0.0) {
-        fillClamped(
-          cov == 256 ? cHiBase : scalePremul(cHiBase, cov),
-          row,
-          len,
-        );
+        fillClamped(cov == 256 ? cHiBase : scalePremul(cHiBase, cov), row, len);
         continue;
       }
 
@@ -909,48 +901,44 @@ abstract final class SwarBlender {
     int srcStride,
     int w,
     int h,
-    int blendMode,
-  ) {
-    // Solid shapes and RLE interiors frequently repeat the same pixel pair.
-    // Reuse the last result across runs and rows without allocating a LUT.
+    int blendMode, {
+    int alpha = 255,
+  }) {
+    if (alpha <= 0) return;
+    final hasAlpha = alpha < 255;
+    var prevRaw = 0, prevScaled = 0;
     var prevSrc = 0, prevDst = 0, result = 0;
     var dstRow = dstOriginY * dstStride + dstOriginX;
     var srcRow = srcOriginY * srcStride + srcOriginX;
-    if (blendMode == 1) {
-      for (var y = 0; y < h; y++, dstRow += dstStride, srcRow += srcStride) {
-        for (var x = 0; x < w; x++) {
-          final s = src[srcRow + x];
-          if (s == 0) continue;
-          final d = dst[dstRow + x];
-          if (d == 0) {
-            dst[dstRow + x] = s;
-            continue;
-          }
-          if (s != prevSrc || d != prevDst) {
-            prevSrc = s;
-            prevDst = d;
-            result = _blendMultiply(s, d);
-          }
-          dst[dstRow + x] = result;
-        }
-      }
-      return;
-    }
     for (var y = 0; y < h; y++, dstRow += dstStride, srcRow += srcStride) {
       for (var x = 0; x < w; x++) {
-        final s = src[srcRow + x];
+        var s = src[srcRow + x];
         if (s == 0) continue;
+        if (hasAlpha) {
+          if (s != prevRaw) {
+            prevRaw = s;
+            prevScaled = scalePremul255(s, alpha);
+          }
+          s = prevScaled;
+          if (s == 0) continue;
+        }
         final d = dst[dstRow + x];
         if (d == 0) {
           dst[dstRow + x] = s;
           continue;
         }
-        if (s != prevSrc || d != prevDst) {
-          prevSrc = s;
-          prevDst = d;
-          result = blendPixel(s, d, blendMode);
+        if (blendMode == 0) {
+          dst[dstRow + x] = blendSrcOver(s, d);
+        } else {
+          if (s != prevSrc || d != prevDst) {
+            prevSrc = s;
+            prevDst = d;
+            result = blendMode == 1
+                ? _blendMultiply(s, d)
+                : blendPixel(s, d, blendMode);
+          }
+          dst[dstRow + x] = result;
         }
-        dst[dstRow + x] = result;
       }
     }
   }

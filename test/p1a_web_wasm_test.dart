@@ -325,78 +325,85 @@ void main() {
       Lz4Codec.shrinkWasmScratch();
     });
 
-    test('Fork warm, Track unroll4, and BitstreamStore keep exact pixel parity', () {
-      for (final name in const [
-        'icon.json',
-        'features.json',
-        'many_shapes.json',
-        'morph.json',
-      ]) {
-        final bytes = File('test/fixtures/$name').readAsBytesSync();
-        final simdScene = RasterScene.compileBytes(
-          bytes,
-          const FastLottieOptions(useSimd: true),
-        );
-        final scalarScene = RasterScene.compileBytes(
-          bytes,
-          const FastLottieOptions(useSimd: false),
-        );
-        final restored = simdScene.fork(warm: true);
-
-        const w = 128, h = 128;
-        final ws1 = RasterWorkspace(initialHeight: h, preferNative: false);
-        final ws2 = RasterWorkspace(initialHeight: h, preferNative: false);
-        final px1 = NativePixelBuffer(w * h);
-        final px2 = NativePixelBuffer(w * h);
-        final midFrame = (simdScene.start + simdScene.end) * 0.5;
-        renderSceneSoftware(restored, midFrame, px1, w, h, ws1);
-        renderSceneSoftware(scalarScene, midFrame, px2, w, h, ws2);
-        expect(
-          _fnv32(px1.typedList),
-          _fnv32(px2.typedList),
-          reason: '$name snapshot vs scalar parity',
-        );
-
-        // Exercise BitstreamStore roundtrip.
-        final store = BitstreamStore(maximumRamBytes: 4 * 1024 * 1024);
-        final lz4 = Lz4Scratch();
-        final rawBytes = Uint8List.fromList(
-          Uint8List.sublistView(px1.typedList),
-        );
-        for (var f = 0; f < 4; f++) {
-          store.storeFrame(
-            entryKey: name,
-            width: w,
-            height: h,
-            totalFrames: 4,
-            poster: false,
-            frameIndex: f,
-            srcBgra: rawBytes,
-            scratch: lz4,
+    test(
+      'Fork warm, Track unroll4, and BitstreamStore keep exact pixel parity',
+      () {
+        for (final name in const [
+          'icon.json',
+          'features.json',
+          'many_shapes.json',
+          'morph.json',
+        ]) {
+          final bytes = File('test/fixtures/$name').readAsBytesSync();
+          final simdScene = RasterScene.compileBytes(
+            bytes,
+            const FastLottieOptions(useSimd: true),
           );
+          final scalarScene = RasterScene.compileBytes(
+            bytes,
+            const FastLottieOptions(useSimd: false),
+          );
+          final restored = simdScene.fork(warm: true);
+
+          const w = 128, h = 128;
+          final ws1 = RasterWorkspace(initialHeight: h, preferNative: false);
+          final ws2 = RasterWorkspace(initialHeight: h, preferNative: false);
+          final px1 = NativePixelBuffer(w * h);
+          final px2 = NativePixelBuffer(w * h);
+          final midFrame = (simdScene.start + simdScene.end) * 0.5;
+          renderSceneSoftware(restored, midFrame, px1, w, h, ws1);
+          renderSceneSoftware(scalarScene, midFrame, px2, w, h, ws2);
+          expect(
+            _fnv32(px1.typedList),
+            _fnv32(px2.typedList),
+            reason: '$name snapshot vs scalar parity',
+          );
+
+          // Exercise BitstreamStore roundtrip.
+          final store = BitstreamStore(maximumRamBytes: 4 * 1024 * 1024);
+          final lz4 = Lz4Scratch();
+          final rawBytes = Uint8List.fromList(
+            Uint8List.sublistView(px1.typedList),
+          );
+          for (var f = 0; f < 4; f++) {
+            store.storeFrame(
+              entryKey: name,
+              width: w,
+              height: h,
+              totalFrames: 4,
+              poster: false,
+              frameIndex: f,
+              srcBgra: rawBytes,
+              scratch: lz4,
+            );
+          }
+          final decoded = Uint8List(w * h * 4);
+          expect(
+            store.tryReadFrame(
+              entryKey: name,
+              width: w,
+              height: h,
+              totalFrames: 4,
+              poster: false,
+              frameIndex: 2,
+              dstBgra: decoded,
+            ),
+            isTrue,
+          );
+          expect(
+            decoded,
+            orderedEquals(rawBytes),
+            reason: '$name bitstream cache',
+          );
+          store.shrinkScratch();
+          store.dispose();
+          px1.dispose();
+          px2.dispose();
+          ws1.dispose();
+          ws2.dispose();
         }
-        final decoded = Uint8List(w * h * 4);
-        expect(
-          store.tryReadFrame(
-            entryKey: name,
-            width: w,
-            height: h,
-            totalFrames: 4,
-            poster: false,
-            frameIndex: 2,
-            dstBgra: decoded,
-          ),
-          isTrue,
-        );
-        expect(decoded, orderedEquals(rawBytes), reason: '$name bitstream cache');
-        store.shrinkScratch();
-        store.dispose();
-        px1.dispose();
-        px2.dispose();
-        ws1.dispose();
-        ws2.dispose();
-      }
-    });
+      },
+    );
 
     test('contentKey is deterministic for compiled JSON', () {
       final raw = utf8.encode(

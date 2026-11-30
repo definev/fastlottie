@@ -399,6 +399,7 @@ class _Layer {
     fillEffect = null;
     matte = null;
   }
+
   late final bool isLayerPropsStatic =
       transform.isStatic &&
       (timeRemap?.isStatic ?? true) &&
@@ -540,7 +541,9 @@ class _Layer {
       !hidden && (group != null || child != null) && frame >= ip && frame < op;
 
   int layerAlpha(double frame, int parentAlpha) =>
-      (parentAlpha * _clampOpacityPercent(transform.opacity.scalar(frame)) / 100)
+      (parentAlpha *
+              _clampOpacityPercent(transform.opacity.scalar(frame)) /
+              100)
           .toInt()
           .clamp(0, 255);
 
@@ -952,9 +955,10 @@ class _Group implements _PathSource, _Draw {
 
   @override
   void draw(Canvas canvas, double frame, int alpha) {
-    alpha = (alpha * _clampOpacityPercent(transform.opacity.scalar(frame)) / 100)
-        .round()
-        .clamp(0, 255);
+    alpha =
+        (alpha * _clampOpacityPercent(transform.opacity.scalar(frame)) / 100)
+            .round()
+            .clamp(0, 255);
     if (alpha == 0) return;
     if (transform.isSpatialIdentity) {
       for (final d in draws.reversed) {
@@ -1010,7 +1014,8 @@ class _MergePathSource implements _PathSource {
     }
     _last = frame;
     if (sources.length < 2) {
-      return _cached = sources.length == 1 && (mode == 1 || mode == 2 || mode == 5)
+      return _cached =
+          sources.length == 1 && (mode == 1 || mode == 2 || mode == 5)
           ? sources[0].path(frame)
           : Path();
     }
@@ -1088,7 +1093,8 @@ abstract class _Geometry implements _PathSource {
 
   bool writeBounds(double frame, Float64List out4) {
     final cb = _cachedBounds;
-    if (cb != null && ((isStatic && !_lastBoundsFrame.isNaN) || _lastBoundsFrame == frame)) {
+    if (cb != null &&
+        ((isStatic && !_lastBoundsFrame.isNaN) || _lastBoundsFrame == frame)) {
       out4[0] = cb.left;
       out4[1] = cb.top;
       out4[2] = cb.right;
@@ -1749,7 +1755,11 @@ class _StyleCanvasState {
     : paint = Paint()
         ..isAntiAlias = true
         ..style = stroke ? PaintingStyle.stroke : PaintingStyle.fill
-        ..strokeCap = [StrokeCap.butt, StrokeCap.round, StrokeCap.square][cap - 1]
+        ..strokeCap = [
+          StrokeCap.butt,
+          StrokeCap.round,
+          StrokeCap.square,
+        ][cap - 1]
         ..strokeJoin = [
           StrokeJoin.miter,
           StrokeJoin.round,

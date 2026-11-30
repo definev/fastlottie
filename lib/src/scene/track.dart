@@ -17,7 +17,9 @@ class Keyframes {
     this.easing,
     this.tangents,
     bool simd,
-  ) : simdValues = simd && !_isWeb && width >= 32 && _valuesSimdSafe(values)
+  ) : isFiniteSafe = _computeFiniteSafe(values, easing),
+      simdValues =
+          simd && !_isWeb && width >= 32 && _computeFiniteSafe(values, easing)
           ? values.buffer.asFloat32x4List(
               values.offsetInBytes,
               values.length ~/ 4,
@@ -34,6 +36,17 @@ class Keyframes {
     }
     return true;
   }
+
+  static bool _easingSafe(Float64List easing) {
+    for (var i = 1; i < easing.length; i += 2) {
+      final y = easing[i];
+      if (!y.isFinite || y.abs() > 1e15) return false;
+    }
+    return true;
+  }
+
+  static bool _computeFiniteSafe(Float32List values, Float64List easing) =>
+      _valuesSimdSafe(values) && _easingSafe(easing);
 
   static final _SpatialCurve _noSpatial = _SpatialCurve._none();
 
@@ -66,6 +79,7 @@ class Keyframes {
   final Float64List easing;
   final Float32List? tangents;
   final List<_SpatialCurve?>? _spatial;
+  final bool isFiniteSafe;
   final Float32x4List? simdValues;
   int get count => times.length;
   bool isHold(int key) => metadata[key] & holdFlag != 0;
@@ -291,29 +305,65 @@ class Track {
         : data.ease(easeOffset, fraction);
     if (spatial != null) {
       spatial.sample(t.isNaN ? 0.0 : t.clamp(0.0, 1.0), output);
-    } else if (simd &&
-        !_isWeb &&
-        len >= 32 &&
-        easeCount <= 1 &&
-        data.simdValues != null &&
-        t.isFinite &&
-        t.abs() <= 1e6) {
-      final tv = Float32x4.splat(t);
-      final vectors = data.simdValues!;
-      final av = a ~/ 4, bv = b ~/ 4;
-      final ov = _outputSimd ??= output.buffer.asFloat32x4List(0, len ~/ 4);
-      for (var i = 0; i < ov.length; i++) {
-        ov[i] = vectors[av + i] + (vectors[bv + i] - vectors[av + i]) * tv;
-      }
-      for (var i = ov.length * 4; i < len; i++) {
-        output[i] = _lerpFloat32(values[a + i], values[b + i], tv.x);
-      }
     } else if (gamma) {
       final clampedP = t.isNaN ? 0.0 : t.clamp(0.0, 1.0);
       for (var i = 0; i < len; i++) {
         final aLin = srgbToLinear(values[a + i]);
         final bLin = srgbToLinear(values[b + i]);
         output[i] = linearToSrgb(aLin + (bLin - aLin) * clampedP);
+      }
+    } else if (data.isFiniteSafe) {
+      if (easeCount <= 1 || linear) {
+        if (!linear) {
+          if (t == 0.0) {
+            output.setRange(0, len, values, a);
+            return output;
+          }
+          if (t == 1.0) {
+            output.setRange(0, len, values, b);
+            return output;
+          }
+        }
+        if (simd && !_isWeb && len >= 32 && data.simdValues != null) {
+          final tv = Float32x4.splat(t);
+          final vectors = data.simdValues!;
+          final av = a ~/ 4, bv = b ~/ 4;
+          final ov = _outputSimd ??= output.buffer.asFloat32x4List(0, len ~/ 4);
+          for (var i = 0; i < ov.length; i++) {
+            ov[i] = vectors[av + i] + (vectors[bv + i] - vectors[av + i]) * tv;
+          }
+          final t32 = tv.x;
+          for (var i = ov.length * 4; i < len; i++) {
+            final start = values[a + i];
+            output[i] = start + (values[b + i] - start) * t32;
+          }
+        } else {
+          var i = 0, ai = a, bi = b;
+          final len4 = len - 3;
+          while (i < len4) {
+            final s0 = values[ai];
+            final s1 = values[ai + 1];
+            final s2 = values[ai + 2];
+            final s3 = values[ai + 3];
+            output[i] = s0 + (values[bi] - s0) * t;
+            output[i + 1] = s1 + (values[bi + 1] - s1) * t;
+            output[i + 2] = s2 + (values[bi + 2] - s2) * t;
+            output[i + 3] = s3 + (values[bi + 3] - s3) * t;
+            i += 4;
+            ai += 4;
+            bi += 4;
+          }
+          for (; i < len; i++, ai++, bi++) {
+            final start = values[ai];
+            output[i] = start + (values[bi] - start) * t;
+          }
+        }
+      } else {
+        for (var i = 0; i < len; i++) {
+          final p = data.ease(easeOffset + 4 * (i % easeCount), fraction);
+          final start = values[a + i];
+          output[i] = start + (values[b + i] - start) * p;
+        }
       }
     } else if (easeCount <= 1 || linear) {
       var i = 0, ai = a, bi = b;
@@ -364,7 +414,9 @@ class _SpatialCurve {
       final nx = _coordinate(t, 0), ny = _coordinate(t, 1);
       final dx = nx - x, dy = ny - y;
       final seg = math.sqrt(dx * dx + dy * dy);
-      lengths[i] = Track._clampFloat32(lengths[i - 1] + (seg.isFinite ? seg : 0.0));
+      lengths[i] = Track._clampFloat32(
+        lengths[i - 1] + (seg.isFinite ? seg : 0.0),
+      );
       x = nx;
       y = ny;
     }

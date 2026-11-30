@@ -11,6 +11,7 @@ import '../cache/bitstream_cache.dart' show formatBitstreamEntryKey;
 import '../platform/platform_stub.dart'
     if (dart.library.io) '../platform/platform_io.dart'
     show isFlutterTestEnvironment;
+import '../platform/telemetry.dart';
 import '../raster/raster_core.dart' show RasterScene;
 import '../worker/worker_pool.dart';
 import 'composition.dart';

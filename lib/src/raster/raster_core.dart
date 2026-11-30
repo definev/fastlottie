@@ -10,6 +10,7 @@ import '../platform/raster_no_canvas.dart'
 import '../platform/simd_stub.dart'
     if (dart.library.ffi) '../platform/simd_io.dart'
     if (dart.library.js_interop) '../platform/simd_wasm.dart';
+import '../platform/telemetry.dart';
 import '../scene/lottie_json_reader.dart';
 import '../scene/options.dart';
 import '../scene/track.dart';
@@ -83,6 +84,7 @@ final class RasterScene {
   int get commands => _compiler.commands;
   FastLottieOptions get options => _compiler.options;
   bool get isStatic => _compiler.isStatic;
+  bool get hasCanonicalSourceFrames => _compiler.hasCanonicalSourceFrames;
   int canonicalSourceFrame(int index, int sourceTotalFrames) =>
       _compiler.canonicalSourceFrame(index, sourceTotalFrames);
   String get contentKey {

@@ -2,6 +2,8 @@ import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 
+import 'telemetry.dart';
+
 // Bind the fixed C ABI directly. A generic FFI marshaller can exceed
 // Chromium's WasmGC subtype-depth limit when Flutter builds in debug mode.
 @JS('WebAssembly.instantiate')
@@ -243,7 +245,9 @@ void nativeCancelSlotStore(int slot, int token) {}
 bool nativeCancelSlotClaim(int slot) => false;
 int nativeCancelSlotLoad(int slot) => 0;
 ({int calls, int copiedBytes}) readNativeKernelTelemetry() =>
-    (calls: _wasmKernelCalls, copiedBytes: _wasmCopiedBytes);
+    fastlottieTelemetryEnabled
+    ? (calls: _wasmKernelCalls, copiedBytes: _wasmCopiedBytes)
+    : const (calls: 0, copiedBytes: 0);
 
 Future<void> initializeWasmKernels(Uint8List bytes) async {
   if (!_allowWasmKernels) return;
@@ -405,7 +409,7 @@ void simdClearPixels(NativePixelBuffer dst, int count) {
     throw RangeError.range(count, 0, dst._count, 'count');
   }
   if (_allowWasmKernels && dst.ptr != null) {
-    _wasmKernelCalls++;
+    if (fastlottieTelemetryEnabled) _wasmKernelCalls++;
     _kernels!.clearPixels(dst.ptr!, count);
   } else {
     _clearU32Fast(dst.typedList, count);
@@ -428,7 +432,7 @@ bool simdFillSolidSpans(
       spanCount >= 0 &&
       spanCount * 2 <= spans._count) {
     if (spanCount == 0) return true;
-    _wasmKernelCalls++;
+    if (fastlottieTelemetryEnabled) _wasmKernelCalls++;
     _kernels!.fillSolidSpans(
       dst.ptr!,
       dst._count,
@@ -465,9 +469,25 @@ bool nativeBlendRect(
       offset + (height - 1) * stride + width > dst._count) {
     return false;
   }
-  _wasmKernelCalls++;
+  if (fastlottieTelemetryEnabled) _wasmKernelCalls++;
   _kernels!.blendRect(d, offset, stride, s, width, height, mode);
   return true;
+}
+
+bool nativeBlendRectAlpha(
+  NativePixelBuffer dst,
+  int offset,
+  int stride,
+  NativePixelBuffer src,
+  int width,
+  int height,
+  int mode,
+  int alpha255,
+) {
+  if (alpha255 >= 255) {
+    return nativeBlendRect(dst, offset, stride, src, width, height, mode);
+  }
+  return false;
 }
 
 bool nativeBlendSolid(
@@ -490,7 +510,7 @@ bool nativeBlendSolid(
     return false;
   }
   if (count == 0) return true;
-  _wasmKernelCalls++;
+  if (fastlottieTelemetryEnabled) _wasmKernelCalls++;
   _kernels!.blendSolid(
     d,
     dst._count,
@@ -541,7 +561,7 @@ bool nativeInnerShadow(
       offset + (h - 1) * stride + w > dst._count) {
     return false;
   }
-  _wasmKernelCalls++;
+  if (fastlottieTelemetryEnabled) _wasmKernelCalls++;
   _kernels!.innerShadow(
     d,
     offset,
@@ -596,7 +616,7 @@ bool nativeGradientSpans(
     return false;
   }
   if (count == 0) return true;
-  _wasmKernelCalls++;
+  if (fastlottieTelemetryEnabled) _wasmKernelCalls++;
   _kernels!.gradientSpans(
     dst.ptr!,
     dst._count,
@@ -657,7 +677,7 @@ bool nativeCompositeMatte(
       (boxX - dstOriginX) +
       width;
   if (firstOff < 0 || lastEnd > dst._count) return false;
-  _wasmKernelCalls++;
+  if (fastlottieTelemetryEnabled) _wasmKernelCalls++;
   _kernels!.compositeMatte(
     d,
     dst._count,
@@ -724,8 +744,10 @@ class NativeCoverageWorkspace {
     int nv,
     int nc,
   ) {
-    copiedDraws++;
-    _wasmCopiedBytes += nv * 8 + nc * 8;
+    if (fastlottieTelemetryEnabled) {
+      copiedDraws++;
+      _wasmCopiedBytes += nv * 8 + nc * 8;
+    }
     if (nv > _points) {
       if (_points > 0) {
         _kernels!.free(_x);
@@ -811,7 +833,7 @@ class NativeCoverageWorkspace {
     _uploadGeometry(vx, vy, s, e, nv, nc);
 
     int run() {
-      _wasmKernelCalls++;
+      if (fastlottieTelemetryEnabled) _wasmKernelCalls++;
       return _kernels!.denseRaster(
         _state,
         _x,
@@ -883,7 +905,7 @@ class NativeCoverageWorkspace {
     _uploadGeometry(vx, vy, s, e, nv, nc);
 
     int run() {
-      _wasmKernelCalls++;
+      if (fastlottieTelemetryEnabled) _wasmKernelCalls++;
       return _kernels!.denseRasterSolid(
         _state,
         _x,
@@ -963,8 +985,10 @@ class NativeCoverageWorkspace {
       _ptsCap = cap;
     }
     _heap.asFloat32List(_pts, _ptsCap).setRange(0, needed, pts);
-    _wasmCopiedBytes += needed * 4;
-    _wasmKernelCalls++;
+    if (fastlottieTelemetryEnabled) {
+      _wasmCopiedBytes += needed * 4;
+      _wasmKernelCalls++;
+    }
     return _kernels!.bezierFillSolid(
       _state,
       _pts,

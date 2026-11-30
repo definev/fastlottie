@@ -12,6 +12,7 @@ import '../platform/isolate_stub.dart'
 import '../platform/simd_stub.dart'
     if (dart.library.ffi) '../platform/simd_io.dart'
     if (dart.library.js_interop) '../platform/simd_wasm.dart';
+import '../platform/telemetry.dart';
 import '../raster/raster_core.dart';
 import '../scene/options.dart';
 import 'worker_messages.dart';
@@ -80,7 +81,9 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
       <String, Map<String, ({int requiredFrames, int lastTouch})>>{};
   final sceneTouchCounts = <String, int>{};
   const staleSceneEntryAge = 32;
-  final telemetryClock = Stopwatch()..start();
+  final telemetryClock = fastlottieTelemetryEnabled
+      ? (Stopwatch()..start())
+      : null;
   const defaultPixelCap = 256 * 256;
   const softPixelCap = 512 * 512;
   final pixels = NativePixelBuffer(defaultPixelCap);
@@ -136,9 +139,10 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
     ({int calls, int copiedBytes}) beforeNative,
     int beforeGeometryCalls,
   ) {
+    if (!fastlottieTelemetryEnabled) return const (0, 0, 0);
     final afterNative = readNativeKernelTelemetry();
     return (
-      telemetryClock.elapsedMicroseconds - startedMicros,
+      telemetryClock!.elapsedMicroseconds - startedMicros,
       afterNative.calls -
           beforeNative.calls +
           nativeGeometryKernelCalls -
@@ -413,7 +417,8 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           }
           scenes[contentKey] = scene;
 
-          final useCanon = !poster &&
+          final useCanon =
+              !poster &&
               totalFrames > 1 &&
               (startFrame - scene.start).abs() < 1e-9 &&
               srcIdx >= 0 &&
@@ -508,18 +513,26 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           final renderTarget = _isWasm
               ? ensureWasmSlotPixels(singleFramePx)
               : slot!;
-          final startedMicros = telemetryClock.elapsedMicroseconds;
-          final beforeNative = readNativeKernelTelemetry();
-          final beforeGeometryCalls = nativeGeometryKernelCalls;
+          final startedMicros = fastlottieTelemetryEnabled
+              ? telemetryClock!.elapsedMicroseconds
+              : 0;
+          final beforeNative = fastlottieTelemetryEnabled
+              ? readNativeKernelTelemetry()
+              : const (calls: 0, copiedBytes: 0);
+          final beforeGeometryCalls = fastlottieTelemetryEnabled
+              ? nativeGeometryKernelCalls
+              : 0;
           renderSceneSoftware(scene, scnFrame, renderTarget, width, height, ws);
-          final telemetry = frameTelemetry(
-            startedMicros,
-            beforeNative,
-            beforeGeometryCalls,
-          );
-          renderMicros += telemetry.$1;
-          kernelCalls += telemetry.$2;
-          geometryCopyBytes += telemetry.$3;
+          if (fastlottieTelemetryEnabled) {
+            final telemetry = frameTelemetry(
+              startedMicros,
+              beforeNative,
+              beforeGeometryCalls,
+            );
+            renderMicros += telemetry.$1;
+            kernelCalls += telemetry.$2;
+            geometryCopyBytes += telemetry.$3;
+          }
           vectorRenderedCount++;
 
           final Uint8List renderedSlotBytes;
@@ -781,8 +794,10 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           }
           scenes[contentKey] = scene;
 
-          final useCanon = !poster &&
+          final useCanon =
+              !poster &&
               totalFrames > 1 &&
+              scene.hasCanonicalSourceFrames &&
               ((frame - frameIndex) - scene.start).abs() < 1e-9 &&
               frameIndex >= 0 &&
               frameIndex < totalFrames;
@@ -830,15 +845,19 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           final renderFrame = canonIdx != frameIndex
               ? scene.start + canonIdx
               : frame;
-          final startedMicros = telemetryClock.elapsedMicroseconds;
-          final beforeNative = readNativeKernelTelemetry();
-          final beforeGeometryCalls = nativeGeometryKernelCalls;
+          final startedMicros = fastlottieTelemetryEnabled
+              ? telemetryClock!.elapsedMicroseconds
+              : 0;
+          final beforeNative = fastlottieTelemetryEnabled
+              ? readNativeKernelTelemetry()
+              : const (calls: 0, copiedBytes: 0);
+          final beforeGeometryCalls = fastlottieTelemetryEnabled
+              ? nativeGeometryKernelCalls
+              : 0;
           renderSceneSoftware(scene, renderFrame, pixels, width, height, ws);
-          final telemetry = frameTelemetry(
-            startedMicros,
-            beforeNative,
-            beforeGeometryCalls,
-          );
+          final telemetry = fastlottieTelemetryEnabled
+              ? frameTelemetry(startedMicros, beforeNative, beforeGeometryCalls)
+              : const (0, 0, 0);
           final Uint8List renderedBytes;
           if (_isWasm) {
             _unpackU32ToU8(pixels.typedList, pxCount, dstBytes);

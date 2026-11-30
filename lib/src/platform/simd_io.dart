@@ -3,10 +3,14 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+import 'telemetry.dart';
+
 int _kernelCalls = 0;
 int _geometryCopyBytes = 0;
 ({int calls, int copiedBytes}) readNativeKernelTelemetry() =>
-    (calls: _kernelCalls, copiedBytes: _geometryCopyBytes);
+    fastlottieTelemetryEnabled
+    ? (calls: _kernelCalls, copiedBytes: _geometryCopyBytes)
+    : const (calls: 0, copiedBytes: 0);
 
 @ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Uint32>, ffi.Int32)>(
   assetId: 'package:fastlottie/fastlottie_simd.dart',
@@ -65,6 +69,35 @@ external void _blendRect(
   int width,
   int height,
   int mode,
+);
+
+@ffi.Native<
+  ffi.Void Function(
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fastlottie_blend_rect_alpha',
+  isLeaf: true,
+)
+external void _blendRectAlpha(
+  ffi.Pointer<ffi.Uint32> dst,
+  int dstLen,
+  int offset,
+  int stride,
+  ffi.Pointer<ffi.Uint32> src,
+  int width,
+  int height,
+  int mode,
+  int alpha255,
 );
 
 @ffi.Native<
@@ -244,7 +277,7 @@ bool nativeGradientSpans(
     ex,
     ey,
   );
-  _kernelCalls++;
+  if (fastlottieTelemetryEnabled) _kernelCalls++;
   return true;
 }
 
@@ -345,7 +378,7 @@ bool nativeInnerShadow(
     tint,
     opacity,
   );
-  _kernelCalls++;
+  if (fastlottieTelemetryEnabled) _kernelCalls++;
   return true;
 }
 
@@ -371,7 +404,50 @@ bool nativeBlendRect(
     return false;
   }
   _blendRect(d, offset, stride, s, width, height, mode);
-  _kernelCalls++;
+  if (fastlottieTelemetryEnabled) _kernelCalls++;
+  return true;
+}
+
+bool nativeBlendRectAlpha(
+  NativePixelBuffer dst,
+  int offset,
+  int stride,
+  NativePixelBuffer src,
+  int width,
+  int height,
+  int mode,
+  int alpha255,
+) {
+  final d = dst.ptr, s = src.ptr;
+  final dstLen = dst.typedList.length;
+  if (!isSimdSupported ||
+      d == null ||
+      s == null ||
+      width <= 0 ||
+      height <= 0 ||
+      stride <= 0 ||
+      offset < 0 ||
+      alpha255 <= 0 ||
+      src.typedList.length < width * height ||
+      offset + (height - 1) * stride + width > dstLen) {
+    return false;
+  }
+  if (alpha255 >= 255) {
+    _blendRect(d, offset, stride, s, width, height, mode);
+  } else {
+    _blendRectAlpha(
+      d,
+      dstLen,
+      offset,
+      stride,
+      s,
+      width,
+      height,
+      mode,
+      alpha255,
+    );
+  }
+  if (fastlottieTelemetryEnabled) _kernelCalls++;
   return true;
 }
 
@@ -386,6 +462,7 @@ bool nativeBlendSolid(
   int mode,
 ) {
   final d = dst.ptr, s = spans.ptr;
+  final dstLen = dst.typedList.length;
   if (!isSimdSupported ||
       d == null ||
       s == null ||
@@ -395,18 +472,8 @@ bool nativeBlendSolid(
     return false;
   }
   if (count == 0) return true;
-  _blendSolid(
-    d,
-    dst.typedList.length,
-    originX,
-    originY,
-    stride,
-    s,
-    count,
-    color,
-    mode,
-  );
-  _kernelCalls++;
+  _blendSolid(d, dstLen, originX, originY, stride, s, count, color, mode);
+  if (fastlottieTelemetryEnabled) _kernelCalls++;
   return true;
 }
 
@@ -457,7 +524,7 @@ bool nativeCompositeMatte(
     dstOut ? 1 : 0,
     luma ? 1 : 0,
   );
-  _kernelCalls++;
+  if (fastlottieTelemetryEnabled) _kernelCalls++;
   return true;
 }
 
@@ -599,7 +666,7 @@ void simdClearPixels(NativePixelBuffer dst, int count) {
   final p = dst.ptr;
   if (p != null) {
     _nativeClearPixelsAsset(p, count);
-    _kernelCalls++;
+    if (fastlottieTelemetryEnabled) _kernelCalls++;
     return;
   }
   dst.typedList.fillRange(0, count, 0);
@@ -631,7 +698,7 @@ bool simdFillSolidSpans(
       spanCount,
       srcPremul,
     );
-    _kernelCalls++;
+    if (fastlottieTelemetryEnabled) _kernelCalls++;
     return true;
   }
   return false;
@@ -780,7 +847,10 @@ external int _denseSolidBorrowed(
     ffi.Int32,
     ffi.Uint32,
   )
->(assetId: 'package:fastlottie/fastlottie_simd.dart', symbol: 'fl_dense_raster_solid')
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_dense_raster_solid',
+)
 external int _denseSolid(
   ffi.Pointer<ffi.Void> state,
   ffi.Pointer<ffi.Float> x,
@@ -884,7 +954,10 @@ external int _bezierFillSolidLeaf(
     ffi.Int32,
     ffi.Uint32,
   )
->(assetId: 'package:fastlottie/fastlottie_simd.dart', symbol: 'fl_bezier_fill_solid')
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_bezier_fill_solid',
+)
 external int _bezierFillSolid(
   ffi.Pointer<ffi.Void> state,
   ffi.Pointer<ffi.Float> pts,
@@ -1010,7 +1083,7 @@ class NativeCoverageWorkspace {
     int nv,
     int nc,
   ) {
-    copiedDraws++;
+    if (fastlottieTelemetryEnabled) copiedDraws++;
     _reservePointScratch(nv);
     if (nc > _contours) {
       if (_contours > 0) {
@@ -1027,7 +1100,7 @@ class NativeCoverageWorkspace {
     _ys.setRange(0, nv, vy);
     _ss.setRange(0, nc, s);
     _es.setRange(0, nc, e);
-    _geometryCopyBytes += nv * 8 + nc * 8;
+    if (fastlottieTelemetryEnabled) _geometryCopyBytes += nv * 8 + nc * 8;
   }
 
   int raster(
@@ -1073,7 +1146,7 @@ class NativeCoverageWorkspace {
       final reserved = cells <= _borrowedCells && words <= _borrowedWords;
       if (reserved || _denseReserve(_state, x1 - x0, y1 - y0) != 0) {
         if (!reserved) {
-          _kernelCalls++;
+          if (fastlottieTelemetryEnabled) _kernelCalls++;
           if (cells > _borrowedCells) _borrowedCells = cells;
           if (words > _borrowedWords) _borrowedWords = words;
         }
@@ -1095,14 +1168,14 @@ class NativeCoverageWorkspace {
           _bounds,
         );
         var n = run();
-        _kernelCalls++;
+        if (fastlottieTelemetryEnabled) _kernelCalls++;
         while (n == -1) {
           out.reallocate(out.typedList.length * 2, 0);
           n = run();
-          _kernelCalls++;
+          if (fastlottieTelemetryEnabled) _kernelCalls++;
         }
         if (n >= 0) {
-          borrowedDraws++;
+          if (fastlottieTelemetryEnabled) borrowedDraws++;
           return n;
         }
       }
@@ -1125,11 +1198,11 @@ class NativeCoverageWorkspace {
       _bounds,
     );
     var n = run();
-    _kernelCalls++;
+    if (fastlottieTelemetryEnabled) _kernelCalls++;
     while (n == -1) {
       out.reallocate(out.typedList.length * 2, 0);
       n = run();
-      _kernelCalls++;
+      if (fastlottieTelemetryEnabled) _kernelCalls++;
     }
     return n;
   }
@@ -1175,18 +1248,19 @@ class NativeCoverageWorkspace {
     }
     final dstLen = dst.typedList.length;
     final cells = (x1 - x0) * (y1 - y0);
-    if (cells > 262144 || (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
+    if (cells > 262144 ||
+        (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
       return -2;
     }
     if (cells > _peakCells) _peakCells = cells;
     final words = ((x1 - x0 + 63) ~/ 64) * (y1 - y0);
     final reserved = cells <= _borrowedCells && words <= _borrowedWords;
     if (!reserved && _denseReserve(_state, x1 - x0, y1 - y0) == 0) {
-      _kernelCalls++;
+      if (fastlottieTelemetryEnabled) _kernelCalls++;
       return -2;
     }
     if (!reserved) {
-      _kernelCalls++;
+      if (fastlottieTelemetryEnabled) _kernelCalls++;
       if (cells > _borrowedCells) _borrowedCells = cells;
       if (words > _borrowedWords) _borrowedWords = words;
     }
@@ -1219,14 +1293,14 @@ class NativeCoverageWorkspace {
         color,
       );
       var n = run();
-      _kernelCalls++;
+      if (fastlottieTelemetryEnabled) _kernelCalls++;
       while (out != null && n == -1) {
         out.reallocate(out.typedList.length * 2, 0);
         n = run();
-        _kernelCalls++;
+        if (fastlottieTelemetryEnabled) _kernelCalls++;
       }
       if (n >= 0) {
-        borrowedDraws++;
+        if (fastlottieTelemetryEnabled) borrowedDraws++;
         return n;
       }
     }
@@ -1254,11 +1328,11 @@ class NativeCoverageWorkspace {
       color,
     );
     var n = runFallback();
-    _kernelCalls++;
+    if (fastlottieTelemetryEnabled) _kernelCalls++;
     while (out != null && n == -1) {
       out.reallocate(out.typedList.length * 2, 0);
       n = runFallback();
-      _kernelCalls++;
+      if (fastlottieTelemetryEnabled) _kernelCalls++;
     }
     return n;
   }
@@ -1303,18 +1377,19 @@ class NativeCoverageWorkspace {
     }
     final dstLen = dst.typedList.length;
     final cells = (x1 - x0) * (y1 - y0);
-    if (cells > 262144 || (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
+    if (cells > 262144 ||
+        (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
       return -2;
     }
     if (cells > _peakCells) _peakCells = cells;
     final words = ((x1 - x0 + 63) ~/ 64) * (y1 - y0);
     final reserved = cells <= _borrowedCells && words <= _borrowedWords;
     if (!reserved && _denseReserve(_state, x1 - x0, y1 - y0) == 0) {
-      _kernelCalls++;
+      if (fastlottieTelemetryEnabled) _kernelCalls++;
       return -2;
     }
     if (!reserved) {
-      _kernelCalls++;
+      if (fastlottieTelemetryEnabled) _kernelCalls++;
       if (cells > _borrowedCells) _borrowedCells = cells;
       if (words > _borrowedWords) _borrowedWords = words;
     }
@@ -1373,8 +1448,10 @@ class NativeCoverageWorkspace {
         color,
       );
     }
-    _kernelCalls++;
-    if (res >= 0) borrowedDraws++;
+    if (fastlottieTelemetryEnabled) {
+      _kernelCalls++;
+      if (res >= 0) borrowedDraws++;
+    }
     return res;
   }
 

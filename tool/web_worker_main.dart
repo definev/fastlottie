@@ -91,12 +91,14 @@ void main() {
         _scope.postMessage(data, transfer);
       } else {
         Object? decoded = message.decodeRequest();
-        if (decoded case (
-          opRegisterScene,
-          contentKey: final String key,
-          bytes: final Uint8List bytes,
-          useSimd: final bool simd,
-        ) when bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
+        if (decoded
+            case (
+              opRegisterScene,
+              contentKey: final String key,
+              bytes: final Uint8List bytes,
+              useSimd: final bool simd,
+            )
+            when bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
           try {
             final gunzipped = await _gunzipBrowser(bytes, 16 * 1024 * 1024);
             decoded = (

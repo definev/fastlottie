@@ -30,63 +30,101 @@ void main() {
         table,
       );
 
-  test('64-bit frame fingerprints stay consistent across store, RAM, and disk', () {
-    const width = 48, height = 48, totalFrames = 4;
-    const frameBytes = width * height * 4;
-    final rng = Random(30);
-    final base = Uint8List.fromList(
-      List.generate(frameBytes, (_) => rng.nextInt(256)),
-    );
-    final frames = List.generate(totalFrames, (i) {
-      final copy = Uint8List.fromList(base);
-      copy[i * 4] = i + 1;
-      return copy;
-    });
-
-    final dir = Directory.systemTemp.createTempSync('fastlottie-fp-');
-    addTearDown(() {
-      if (dir.existsSync()) dir.deleteSync(recursive: true);
-    });
-    final store = BitstreamStore(
-      diskCacheDirectory: dir.path,
-      maximumRamBytes: 512 * 1024,
-    );
-    addTearDown(store.dispose);
-    final scratch = Lz4Scratch();
-    final storedFps = <(int, int)>[];
-    for (var i = 0; i < totalFrames; i++) {
-      final res = store.storeFrame(
-        entryKey: 'fp_clip',
-        width: width,
-        height: height,
-        totalFrames: totalFrames,
-        poster: false,
-        frameIndex: i,
-        srcBgra: frames[i],
-        scratch: scratch,
+  test(
+    '64-bit frame fingerprints stay consistent across store, RAM, and disk',
+    () {
+      const width = 48, height = 48, totalFrames = 4;
+      const frameBytes = width * height * 4;
+      final rng = Random(30);
+      final base = Uint8List.fromList(
+        List.generate(frameBytes, (_) => rng.nextInt(256)),
       );
-      expect(res.fpHi != 0 || res.fpLo != 0, isTrue);
-      storedFps.add((res.fpHi, res.fpLo));
-    }
-    expect(storedFps.toSet().length, totalFrames);
+      final frames = List.generate(totalFrames, (i) {
+        final copy = Uint8List.fromList(base);
+        copy[i * 4] = i + 1;
+        return copy;
+      });
 
-    // Order sensitivity when folding per-slot fingerprints into a strip.
-    (int, int) foldStrip(List<(int, int)> slots) {
-      var hi = 0x9E3779B9, lo = 0x85EBCA6B;
-      for (final (sHi, sLo) in slots) {
-        (hi, lo) = BitstreamStore.mixStripFingerprint(hi, lo, sHi, sLo);
+      final dir = Directory.systemTemp.createTempSync('fastlottie-fp-');
+      addTearDown(() {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      final store = BitstreamStore(
+        diskCacheDirectory: dir.path,
+        maximumRamBytes: 512 * 1024,
+      );
+      addTearDown(store.dispose);
+      final scratch = Lz4Scratch();
+      final storedFps = <(int, int)>[];
+      for (var i = 0; i < totalFrames; i++) {
+        final res = store.storeFrame(
+          entryKey: 'fp_clip',
+          width: width,
+          height: height,
+          totalFrames: totalFrames,
+          poster: false,
+          frameIndex: i,
+          srcBgra: frames[i],
+          scratch: scratch,
+        );
+        expect(res.fpHi != 0 || res.fpLo != 0, isTrue);
+        storedFps.add((res.fpHi, res.fpLo));
       }
-      return BitstreamStore.finalizeStripFingerprint(hi, lo, slots.length);
-    }
+      expect(storedFps.toSet().length, totalFrames);
 
-    expect(
-      foldStrip([storedFps[0], storedFps[1]]),
-      isNot(foldStrip([storedFps[1], storedFps[0]])),
-    );
+      // Order sensitivity when folding per-slot fingerprints into a strip.
+      (int, int) foldStrip(List<(int, int)> slots) {
+        var hi = 0x9E3779B9, lo = 0x85EBCA6B;
+        for (final (sHi, sLo) in slots) {
+          (hi, lo) = BitstreamStore.mixStripFingerprint(hi, lo, sHi, sLo);
+        }
+        return BitstreamStore.finalizeStripFingerprint(hi, lo, slots.length);
+      }
 
-    // RAM hits must match stored fingerprints.
-    final dst = Uint8List(frameBytes);
-    for (var i = 0; i < totalFrames; i++) {
+      expect(
+        foldStrip([storedFps[0], storedFps[1]]),
+        isNot(foldStrip([storedFps[1], storedFps[0]])),
+      );
+
+      // RAM hits must match stored fingerprints.
+      final dst = Uint8List(frameBytes);
+      for (var i = 0; i < totalFrames; i++) {
+        expect(
+          store.tryReadFrame(
+            entryKey: 'fp_clip',
+            width: width,
+            height: height,
+            totalFrames: totalFrames,
+            poster: false,
+            frameIndex: i,
+            dstBgra: dst,
+          ),
+          isTrue,
+        );
+        expect((store.lastFrameFpHi, store.lastFrameFpLo), storedFps[i]);
+      }
+
+      // Disk hits after clearing RAM must recompute identical 64-bit fingerprints.
+      store.clearRam();
+      for (var i = 0; i < totalFrames; i++) {
+        expect(
+          store.tryReadFrame(
+            entryKey: 'fp_clip',
+            width: width,
+            height: height,
+            totalFrames: totalFrames,
+            poster: false,
+            frameIndex: i,
+            dstBgra: dst,
+          ),
+          isTrue,
+        );
+        expect((store.lastFrameFpHi, store.lastFrameFpLo), storedFps[i]);
+      }
+
+      // Disabling fingerprints suppresses computation cleanly.
+      store.computeFingerprints = false;
+      store.clearRam();
       expect(
         store.tryReadFrame(
           entryKey: 'fp_clip',
@@ -94,49 +132,14 @@ void main() {
           height: height,
           totalFrames: totalFrames,
           poster: false,
-          frameIndex: i,
+          frameIndex: 0,
           dstBgra: dst,
         ),
         isTrue,
       );
-      expect((store.lastFrameFpHi, store.lastFrameFpLo), storedFps[i]);
-    }
-
-    // Disk hits after clearing RAM must recompute identical 64-bit fingerprints.
-    store.clearRam();
-    for (var i = 0; i < totalFrames; i++) {
-      expect(
-        store.tryReadFrame(
-          entryKey: 'fp_clip',
-          width: width,
-          height: height,
-          totalFrames: totalFrames,
-          poster: false,
-          frameIndex: i,
-          dstBgra: dst,
-        ),
-        isTrue,
-      );
-      expect((store.lastFrameFpHi, store.lastFrameFpLo), storedFps[i]);
-    }
-
-    // Disabling fingerprints suppresses computation cleanly.
-    store.computeFingerprints = false;
-    store.clearRam();
-    expect(
-      store.tryReadFrame(
-        entryKey: 'fp_clip',
-        width: width,
-        height: height,
-        totalFrames: totalFrames,
-        poster: false,
-        frameIndex: 0,
-        dstBgra: dst,
-      ),
-      isTrue,
-    );
-    expect((store.lastFrameFpHi, store.lastFrameFpLo), (0, 0));
-  });
+      expect((store.lastFrameFpHi, store.lastFrameFpLo), (0, 0));
+    },
+  );
 
   test('native FLC1 encode preserves Dart payload and CRC', () {
     final rng = Random(609);

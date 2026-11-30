@@ -76,18 +76,20 @@ Size _resolveCompositionSize(
   return Size(composition.width, composition.height);
 }
 
-Widget _wrapSemantics(
+Widget _wrapCanvas(
   Widget child, {
+  required bool repaintBoundary,
   required String? semanticLabel,
   required bool excludeFromSemantics,
 }) {
+  final boxed = repaintBoundary ? RepaintBoundary(child: child) : child;
   if (excludeFromSemantics) {
-    return ExcludeSemantics(child: child);
+    return ExcludeSemantics(child: boxed);
   }
   if (semanticLabel != null) {
-    return Semantics(label: semanticLabel, image: true, child: child);
+    return Semantics(label: semanticLabel, image: true, child: boxed);
   }
-  return child;
+  return boxed;
 }
 
 /// Shared playback and layout configuration for compiled and loading widgets.
@@ -109,6 +111,7 @@ abstract class _FastLottieWidget extends StatefulWidget {
     this.resolutionScale,
     this.maximumFrameRate,
     this.usePipeline = true,
+    this.repaintBoundary = false,
     this.semanticLabel,
     this.excludeFromSemantics = false,
   });
@@ -160,6 +163,10 @@ abstract class _FastLottieWidget extends StatefulWidget {
   /// when [rasterCache] is omitted and [cache] allows caching.
   final bool usePipeline;
 
+  /// Isolates canvas repaints inside a [RepaintBoundary] so animation ticks
+  /// and parent scrolls do not invalidate each other.
+  final bool repaintBoundary;
+
   /// Optional accessibility label exposed via [Semantics] with `image: true`.
   final String? semanticLabel;
 
@@ -188,6 +195,7 @@ class FastLottie extends _FastLottieWidget {
     super.resolutionScale,
     super.maximumFrameRate,
     super.usePipeline,
+    super.repaintBoundary,
     super.semanticLabel,
     super.excludeFromSemantics,
   });
@@ -229,6 +237,7 @@ class FastLottie extends _FastLottieWidget {
     double? resolutionScale,
     double? maximumFrameRate,
     bool usePipeline = true,
+    bool repaintBoundary = false,
     String? semanticLabel,
     bool excludeFromSemantics = false,
     WidgetBuilder? placeholderBuilder,
@@ -257,6 +266,7 @@ class FastLottie extends _FastLottieWidget {
     resolutionScale: resolutionScale,
     maximumFrameRate: maximumFrameRate,
     usePipeline: usePipeline,
+    repaintBoundary: repaintBoundary,
     semanticLabel: semanticLabel,
     excludeFromSemantics: excludeFromSemantics,
     placeholderBuilder: placeholderBuilder,
@@ -360,7 +370,6 @@ class _FastLottieState extends State<FastLottie>
     }
     return null;
   }
-
 
   @override
   void didChangeDependencies() {
@@ -594,23 +603,29 @@ class _FastLottieState extends State<FastLottie>
       widget.height,
       widget.composition,
     );
-    final child = _playback == FastLottiePlayback.hidden
-        ? SizedBox(width: size.width, height: size.height)
-        : CustomPaint(
-            size: size,
-            painter: _FastPainter(
-              _player,
-              _paintAnimation,
-              widget.fit,
-              widget.alignment,
-              widget.useFrameRate,
-              widget.controller == null && _reducedMotion,
-              MediaQuery.devicePixelRatioOf(context),
-              repaint: _repaint!,
-            ),
-          );
-    return _wrapSemantics(
-      child,
+    if (_playback == FastLottiePlayback.hidden) {
+      return _wrapCanvas(
+        SizedBox(width: size.width, height: size.height),
+        repaintBoundary: false,
+        semanticLabel: widget.semanticLabel,
+        excludeFromSemantics: widget.excludeFromSemantics,
+      );
+    }
+    return _wrapCanvas(
+      CustomPaint(
+        size: size,
+        painter: _FastPainter(
+          _player,
+          _paintAnimation,
+          widget.fit,
+          widget.alignment,
+          widget.useFrameRate,
+          widget.controller == null && _reducedMotion,
+          MediaQuery.devicePixelRatioOf(context),
+          repaint: _repaint!,
+        ),
+      ),
+      repaintBoundary: widget.repaintBoundary,
       semanticLabel: widget.semanticLabel,
       excludeFromSemantics: widget.excludeFromSemantics,
     );
@@ -939,6 +954,7 @@ class FastLottieView extends StatefulWidget {
     this.fit = BoxFit.contain,
     this.alignment = Alignment.center,
     this.useFrameRate = true,
+    this.repaintBoundary = false,
     this.semanticLabel,
     this.excludeFromSemantics = false,
   });
@@ -963,6 +979,10 @@ class FastLottieView extends StatefulWidget {
 
   /// Whether to sample authored frames; false allows vector subframes.
   final bool useFrameRate;
+
+  /// Isolates canvas repaints inside a [RepaintBoundary] so animation ticks
+  /// and parent scrolls do not invalidate each other.
+  final bool repaintBoundary;
 
   /// Optional accessibility label exposed via [Semantics] with `image: true`.
   final String? semanticLabel;
@@ -1007,7 +1027,7 @@ class _FastLottieViewState extends State<FastLottieView> {
       widget.height,
       widget.player.composition,
     );
-    return _wrapSemantics(
+    return _wrapCanvas(
       CustomPaint(
         size: size,
         painter: _FastPainter(
@@ -1021,6 +1041,7 @@ class _FastLottieViewState extends State<FastLottieView> {
           repaint: _repaint,
         ),
       ),
+      repaintBoundary: widget.repaintBoundary,
       semanticLabel: widget.semanticLabel,
       excludeFromSemantics: widget.excludeFromSemantics,
     );

@@ -115,7 +115,7 @@ class FastLottieRasterCache {
     this.reservedPosterBytes = 0,
     this.resolutionScale = 1,
     this.maximumInFlight = 8,
-    this.disposalBatchSize = 8,
+    this.disposalBatchSize = 16,
     this.maximumCompressedMemoryBytes = 32 * 1024 * 1024,
     this.maximumDiskBytes = 128 * 1024 * 1024,
     this.framesPerStrip,
@@ -251,6 +251,9 @@ class FastLottieRasterCache {
   final _disposalQueue = <ui.Image>[];
   int _disposalHead = 0, _deadBytes = 0;
   bool _disposed = false, _disposalScheduled = false;
+  Timer? _idleDisposalTimer;
+  int _frameUploadedBytes = 0, _frameUploadedImages = 0;
+  final _disposalWatch = Stopwatch();
   _RasterCacheLifecycleObserver? _lifecycleObserver;
   int _touchSeq = 0;
   bool _enabled = true;
@@ -320,9 +323,8 @@ class FastLottieRasterCache {
   int _vectorRasterizedFrames = 0, _compressedCacheHits = 0, _bufferSwaps = 0;
   int _workerRenderMicros = 0,
       _nativeKernelCalls = 0,
-      _geometryCopyBytes = 0,
       _isolateTransferBytes = 0;
-  final _decodeMicros = <int>[];
+  final _decodeMicros = fastlottieTelemetryEnabled ? <int>[] : const <int>[];
   int _posterWeight = 0,
       _unpinnedAnimBytes = 0,
       _unpinnedPosterBytes = 0,
@@ -421,15 +423,12 @@ class FastLottieRasterCache {
   /// Native/Wasm kernel transitions made by vector-rendered frames.
   int get nativeKernelCalls => _nativeKernelCalls;
 
-  /// Geometry bytes copied into native coverage scratch buffers.
-  int get geometryCopyBytes => _geometryCopyBytes;
-
   /// BGRA bytes transferred from raster workers to the UI isolate.
   int get isolateTransferBytes => _isolateTransferBytes;
 
   /// Rolling p95 latency of the latest 128 `decodeImageFromPixels` uploads.
   int get decodeImageP95Micros {
-    if (_decodeMicros.isEmpty) return 0;
+    if (!fastlottieTelemetryEnabled || _decodeMicros.isEmpty) return 0;
     final sorted = List<int>.from(_decodeMicros)..sort();
     return sorted[((sorted.length * 95 + 99) ~/ 100 - 1).clamp(
       0,
@@ -438,6 +437,7 @@ class FastLottieRasterCache {
   }
 
   void _recordDecodeMicros(int micros) {
+    if (!fastlottieTelemetryEnabled) return;
     if (_decodeMicros.length == 128) _decodeMicros.removeAt(0);
     _decodeMicros.add(micros);
   }
@@ -509,7 +509,7 @@ class FastLottieRasterCache {
   _RasterEntry? _acquire(FastLottiePlayer player, Size size) {
     if (_disposed) return null;
     _ensureLifecycleObserver();
-    _admissionAttempts++;
+    if (fastlottieTelemetryEnabled) _admissionAttempts++;
     final c = player.composition;
     final poster = player.rasterMode == FastLottieRasterMode.poster;
     final step = poster || c.isStatic ? 1.0 : _step(c, player.maximumFrameRate);
@@ -519,7 +519,8 @@ class FastLottieRasterCache {
     final key = (c.contentKey, size, poster, rateKey);
     var entry = _entries[key];
     if (entry != null) {
-      if (entry.users.isEmpty) {
+      final wasUnpinned = entry.users.isEmpty;
+      if (wasUnpinned) {
         if (poster) {
           if (_unpinnedPosters.remove(entry)) {
             _unpinnedPosterBytes -= entry.weight;
@@ -533,6 +534,7 @@ class FastLottieRasterCache {
       }
       entry.lastTouched = ++_touchSeq;
       entry.users.add(player);
+      if (wasUnpinned) _coordinator.onEntryPinned(entry);
       return entry;
     }
 
@@ -639,6 +641,7 @@ class FastLottieRasterCache {
       _totalDemotableBytes += demotable;
     }
     entry.users.add(player);
+    _coordinator.onEntryPinned(entry);
     return entry;
   }
 
@@ -747,6 +750,7 @@ class FastLottieRasterCache {
     player._rasterEntry = null;
     player._completePrewarmWaiters();
     if (entry.users.isNotEmpty || entry.retired) return;
+    _coordinator.onEntryUnpinned(entry);
     if (entry.rasterError != null) {
       _evict(entry);
       return;
@@ -810,8 +814,12 @@ class FastLottieRasterCache {
     }
   }
 
-  int get _disposalByteCap =>
-      math.max(1024 * 1024, math.min(4 * 1024 * 1024, maximumBytes ~/ 8));
+  int get _liveFootprint => math.max(_reserved, _bytes);
+
+  void _recordFrameUpload(int imageBytes) {
+    _frameUploadedBytes += imageBytes;
+    _frameUploadedImages++;
+  }
 
   void _enqueueDisposal(ui.Image image, int imgBytes) {
     // Never call image.dispose() synchronously here: enqueue may run inside
@@ -820,7 +828,7 @@ class FastLottieRasterCache {
     // the same frame references it. Always drain after paint finishes.
     _disposalQueue.add(image);
     _deadBytes += imgBytes;
-    _scheduleDisposal();
+    _scheduleDisposal(urgent: _liveFootprint + _deadBytes > maximumBytes);
   }
 
   void _compactDisposalQueue() {
@@ -835,55 +843,122 @@ class FastLottieRasterCache {
     }
   }
 
-  void _drainDisposalBatch(int count) {
+  void _disposeQueuedOne() {
+    final image = _disposalQueue[_disposalHead++];
+    _deadBytes -= image.width * image.height * 4;
+    image.dispose();
+  }
+
+  void _drainDisposalBatch(int count, {int maxMicros = 0}) {
+    if (count <= 0 || _disposalHead >= _disposalQueue.length) return;
+    if (maxMicros > 0) {
+      _disposalWatch
+        ..reset()
+        ..start();
+    }
     var drained = 0;
     while (_disposalHead < _disposalQueue.length && drained < count) {
-      final image = _disposalQueue[_disposalHead++];
-      _deadBytes -= image.width * image.height * 4;
-      image.dispose();
+      _disposeQueuedOne();
+      drained++;
+      if (maxMicros > 0 &&
+          drained < count &&
+          _disposalWatch.elapsedMicroseconds >= maxMicros) {
+        break;
+      }
+    }
+    if (maxMicros > 0) _disposalWatch.stop();
+    _compactDisposalQueue();
+  }
+
+  void _drainByPressure() {
+    const int maxBurstCount = 64;
+    var drained = 0;
+    while (_disposalHead < _disposalQueue.length &&
+        drained < maxBurstCount &&
+        _liveFootprint + _deadBytes > maximumBytes) {
+      _disposeQueuedOne();
       drained++;
     }
     _compactDisposalQueue();
   }
 
-  void _drainDisposalUntilBytes(int cap) {
-    while (_disposalHead < _disposalQueue.length && _deadBytes > cap) {
-      final image = _disposalQueue[_disposalHead++];
-      _deadBytes -= image.width * image.height * 4;
-      image.dispose();
+  void _drainScheduledDisposals() {
+    _idleDisposalTimer?.cancel();
+    _idleDisposalTimer = null;
+    final remaining = _disposalQueue.length - _disposalHead;
+    final uploadedBytes = _frameUploadedBytes;
+    final uploadedImages = _frameUploadedImages;
+    _frameUploadedBytes = 0;
+    _frameUploadedImages = 0;
+    if (remaining <= 0) return;
+
+    if (_liveFootprint + _deadBytes > maximumBytes) {
+      _drainByPressure();
+    } else {
+      final uploadHeavy =
+          uploadedBytes >= 2 * 1024 * 1024 || uploadedImages >= 4;
+      if (remaining <= disposalBatchSize && !uploadHeavy) {
+        _drainDisposalBatch(remaining);
+      } else {
+        final batch = uploadHeavy
+            ? math.max(1, disposalBatchSize ~/ 4)
+            : disposalBatchSize;
+        _drainDisposalBatch(batch, maxMicros: 350);
+      }
     }
-    _compactDisposalQueue();
+    if (_disposalHead < _disposalQueue.length) {
+      _scheduleDisposal(
+        urgent: _liveFootprint + _deadBytes > maximumBytes,
+        allowIdleWakeup: false,
+      );
+    }
   }
 
-  void _scheduleDisposal() {
+  void _scheduleIdleDrain() {
     if (_disposed ||
-        _disposalScheduled ||
+        _idleDisposalTimer != null ||
         _disposalHead >= _disposalQueue.length) {
       return;
     }
-    _ensureLifecycleObserver();
-    _disposalScheduled = true;
-    SchedulerBinding.instance.addPostFrameCallback((_) {
-      _disposalScheduled = false;
-      if (_disposed) return;
-      final remaining = _disposalQueue.length - _disposalHead;
-      if (remaining <= 0) return;
-      final cap = _disposalByteCap;
-      if (_deadBytes > cap) {
-        _drainDisposalUntilBytes(cap);
-      } else {
-        final batch = math.min(
-          disposalBatchSize * 4,
-          math.max(disposalBatchSize, (remaining + 7) ~/ 8),
-        );
-        _drainDisposalBatch(batch);
+    _idleDisposalTimer = Timer(const Duration(milliseconds: 120), () {
+      _idleDisposalTimer = null;
+      if (_disposed || _disposalHead >= _disposalQueue.length) return;
+      _drainDisposalBatch(disposalBatchSize, maxMicros: 350);
+      if (_disposalHead < _disposalQueue.length) {
+        _scheduleIdleDrain();
       }
-      if (_disposalHead < _disposalQueue.length) _scheduleDisposal();
     });
-    SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
+  void _scheduleDisposal({bool urgent = false, bool allowIdleWakeup = true}) {
+    if (_disposed || _disposalHead >= _disposalQueue.length) {
+      return;
+    }
+    _ensureLifecycleObserver();
+    if (!_disposalScheduled) {
+      _disposalScheduled = true;
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _disposalScheduled = false;
+        if (_disposed) return;
+        _drainScheduledDisposals();
+      });
+    }
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (urgent || (allowIdleWakeup && phase == SchedulerPhase.idle)) {
+      _idleDisposalTimer?.cancel();
+      _idleDisposalTimer = null;
+      SchedulerBinding.instance.ensureVisualUpdate();
+    } else if (phase == SchedulerPhase.idle ||
+        phase == SchedulerPhase.postFrameCallbacks) {
+      _scheduleIdleDrain();
+    }
   }
 
   void _flushAllDisposals() {
+    _idleDisposalTimer?.cancel();
+    _idleDisposalTimer = null;
+    _frameUploadedBytes = 0;
+    _frameUploadedImages = 0;
     while (_disposalHead < _disposalQueue.length) {
       _disposalQueue[_disposalHead++].dispose();
     }
@@ -936,6 +1011,7 @@ class FastLottieRasterCache {
     entry.backgroundStripCount = 0;
 
     if (entry.users.isNotEmpty) {
+      _coordinator.onEntryUnpinned(entry);
       if (entry.users.length == 1) {
         entry.users.first._rasterInvalidated(entry);
       } else {

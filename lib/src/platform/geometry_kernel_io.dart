@@ -2,6 +2,7 @@ import 'dart:ffi';
 import 'dart:typed_data';
 
 import 'simd_io.dart' show isSimdSupported;
+import 'telemetry.dart';
 
 const bool isGeometryKernelSupported = true;
 
@@ -48,7 +49,8 @@ external int _flatten(
 
 int nativeBezierCalls = 0, nativeBezierFallbacks = 0;
 int _geometryFfiCalls = 0;
-int get nativeGeometryKernelCalls => _geometryFfiCalls;
+int get nativeGeometryKernelCalls =>
+    fastlottieTelemetryEnabled ? _geometryFfiCalls : 0;
 
 /// Returns the new vertex count, -1 for output growth, or -2 for Dart fallback.
 /// The caller owns disjoint input/output, and ignores partial writes on failure.
@@ -72,13 +74,13 @@ int flattenBezierNative(
       start > y.length ||
       flatnessSq < 0 ||
       !flatnessSq.isFinite) {
-    nativeBezierFallbacks++;
+    if (fastlottieTelemetryEnabled) nativeBezierFallbacks++;
     return -2;
   }
   final available = x.length < y.length ? x.length : y.length;
   final capacity = available - start > 8192 ? start + 8192 : available;
   final (a, b, c, d, tx, ty) = transform ?? (1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-  _geometryFfiCalls++;
+  if (fastlottieTelemetryEnabled) _geometryFfiCalls++;
   final result = _flatten(
     pts.address,
     count,
@@ -96,10 +98,12 @@ int flattenBezierNative(
     tx,
     ty,
   );
-  if (result >= 0) {
-    nativeBezierCalls++;
-  } else if (result == -2) {
-    nativeBezierFallbacks++;
+  if (fastlottieTelemetryEnabled) {
+    if (result >= 0) {
+      nativeBezierCalls++;
+    } else if (result == -2) {
+      nativeBezierFallbacks++;
+    }
   }
   return result;
 }
@@ -198,7 +202,7 @@ int expandStrokeNative(
   final outputContours = outputStarts.length
       .clamp(0, outputEnds.length)
       .clamp(0, nativeStrokeContourLimit * 2);
-  _geometryFfiCalls++;
+  if (fastlottieTelemetryEnabled) _geometryFfiCalls++;
   final result = _stroke(
     sourceX.address,
     sourceY.address,
@@ -220,6 +224,6 @@ int expandStrokeNative(
     outputEnds.address,
     outputContours,
   );
-  if (result >= 0) nativeStrokeCalls++;
+  if (fastlottieTelemetryEnabled && result >= 0) nativeStrokeCalls++;
   return result;
 }

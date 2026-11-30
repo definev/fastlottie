@@ -22,6 +22,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
 
   final _highPriorityQueue = LinkedHashSet<_RasterEntry>.identity();
   final _lowPriorityQueue = LinkedHashSet<_RasterEntry>.identity();
+  final _activeDiskKeyRefs = <String, int>{};
   final _activeDiskKeys = <String>{};
   final _activeWorkerShards = <int, int>{};
   final _inFlightShards = Map<_RasterEntry, int>.identity();
@@ -30,9 +31,32 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
   // accepted buffer. Reused only while `image` is still a front/back buffer;
   // independent clone handles keep normal disposal intact.
   final _duplicateFrames = <_RasterEntry, (int, int, ui.Image)>{};
-  final _decodeStarts = <_RasterEntry, int>{};
-  final _telemetryClock = Stopwatch()..start();
+  final _decodeStarts = fastlottieTelemetryEnabled
+      ? <_RasterEntry, int>{}
+      : null;
+  final _telemetryClock = fastlottieTelemetryEnabled
+      ? (Stopwatch()..start())
+      : null;
   int skippedImageUploads = 0;
+
+  void onEntryPinned(_RasterEntry entry) {
+    final key = entry.entryKey;
+    final next = (_activeDiskKeyRefs[key] ?? 0) + 1;
+    _activeDiskKeyRefs[key] = next;
+    if (next == 1) _activeDiskKeys.add(key);
+  }
+
+  void onEntryUnpinned(_RasterEntry entry) {
+    final key = entry.entryKey;
+    final current = _activeDiskKeyRefs[key];
+    if (current == null) return;
+    if (current <= 1) {
+      _activeDiskKeyRefs.remove(key);
+      _activeDiskKeys.remove(key);
+    } else {
+      _activeDiskKeyRefs[key] = current - 1;
+    }
+  }
 
   void _forgetDuplicate(_RasterEntry entry) {
     _duplicateFrames.remove(entry);
@@ -78,8 +102,9 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
   bool _canDispatch(_RasterEntry entry) {
     if (_activeJobs >= _maximumInFlight) return false;
     final shard = _workerShard(entry);
-    // Keep first-image work cancelable during viewport churn. Once an entry
-    // has an image, one queued lookahead keeps the native shard fed.
+    // Keep first-image work cancelable during viewport churn; cold entries
+    // spread across idle workers via shardForKey. Once an entry has an image,
+    // allow 2-deep per native shard so lookahead stays fed.
     final shardLimit = kIsWeb || entry.renderingImage == null ? 1 : 2;
     if ((_activeWorkerShards[shard] ?? 0) >= shardLimit) return false;
     if (!kIsWeb) return true;
@@ -139,13 +164,19 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     }
   }
 
+  void _releaseEntryShardWeight(_RasterEntry entry) {
+    if (entry.workerShard != null) {
+      workerPool.releaseEntryShard(entry.entryKey);
+      entry.workerShard = null;
+    }
+  }
+
   void onEntryReleased(_RasterEntry entry) {
     _forgetDuplicate(entry);
     if (entry.inFlightStripStart >= 0) {
       workerPool.cancelInFlight(entry);
-    }
-    if (entry.retired && entry.workerShard != null) {
-      workerPool.releaseEntryShard(entry.entryKey);
+    } else {
+      _releaseEntryShardWeight(entry);
     }
     if (entry.queuedForRaster) {
       _highPriorityQueue.remove(entry);
@@ -651,11 +682,12 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     required int fpLo,
   }) {
     entry.retriedWorkerFailure = false;
-    cache
-      .._workerRenderMicros += renderMicros
-      .._nativeKernelCalls += kernelCalls
-      .._geometryCopyBytes += geometryCopyBytes
-      .._isolateTransferBytes += transferBytes;
+    if (fastlottieTelemetryEnabled) {
+      cache
+        .._workerRenderMicros += renderMicros
+        .._nativeKernelCalls += kernelCalls;
+    }
+    cache._isolateTransferBytes += transferBytes;
     if (_disposed || entry.retired || entry.users.isEmpty) {
       _finishJob(entry, scheduleFollowup: false);
       return;
@@ -667,12 +699,6 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
       cache._compressedCacheHits += compressedCount;
     }
     if (entryDiskBytes > 0 && workerPool.needsDiskBudgetEnforcement) {
-      _activeDiskKeys.clear();
-      for (final e in cache._entries.values) {
-        if (e.users.isNotEmpty) {
-          _activeDiskKeys.add(e.entryKey);
-        }
-      }
       workerPool.enforceDiskBudget(_activeDiskKeys);
     }
 
@@ -742,7 +768,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
           previous.$1 == fpHi &&
           previous.$2 == fpLo) {
         final image = previous.$3.clone();
-        skippedImageUploads++;
+        if (fastlottieTelemetryEnabled) skippedImageUploads++;
         _onImageDecoded(
           entry,
           stripStart,
@@ -751,6 +777,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
           image,
           fpHi: fpHi,
           fpLo: fpLo,
+          fromDecodeQueue: false,
         );
         return;
       }
@@ -760,7 +787,9 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
         _awaitingImages.add(entry);
         _pumpPending();
       }
-      _decodeStarts[entry] = _telemetryClock.elapsedMicroseconds;
+      if (fastlottieTelemetryEnabled) {
+        _decodeStarts![entry] = _telemetryClock!.elapsedMicroseconds;
+      }
       ui.decodeImageFromPixels(
         bgraBytes,
         stripWidth,
@@ -838,12 +867,18 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     ui.Image image, {
     int fpHi = 0,
     int fpLo = 0,
+    bool fromDecodeQueue = true,
   }) {
-    final decodeStartedMicros = _decodeStarts.remove(entry);
-    if (decodeStartedMicros != null) {
-      cache._recordDecodeMicros(
-        _telemetryClock.elapsedMicroseconds - decodeStartedMicros,
-      );
+    if (fromDecodeQueue && !_disposed) {
+      cache._recordFrameUpload(image.width * image.height * 4);
+    }
+    if (fastlottieTelemetryEnabled) {
+      final decodeStartedMicros = _decodeStarts!.remove(entry);
+      if (decodeStartedMicros != null) {
+        cache._recordDecodeMicros(
+          _telemetryClock!.elapsedMicroseconds - decodeStartedMicros,
+        );
+      }
     }
     if (_disposed ||
         entry.retired ||
@@ -994,7 +1029,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
   }
 
   void _finishJob(_RasterEntry entry, {required bool scheduleFollowup}) {
-    _decodeStarts.remove(entry);
+    if (fastlottieTelemetryEnabled) _decodeStarts!.remove(entry);
     final activeShard = _inFlightShards.remove(entry);
     if (!_disposed && !_awaitingImages.remove(entry)) {
       _releaseWorker(activeShard ?? _workerShard(entry));
@@ -1002,6 +1037,9 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     if (_activeJobs > 0) _activeJobs--;
     entry.inFlightStripStart = -1;
     entry.inFlightStripCount = 0;
+    if (entry.users.isEmpty) {
+      _releaseEntryShardWeight(entry);
+    }
     final nextPending = entry.pendingStripStart;
     final nextPendingCount = entry.pendingStripCount;
     final wasHigh = entry.queuedHighPriority;
@@ -1137,6 +1175,8 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
 
   void clear({bool clearWorkerMemory = false}) {
     clearPending();
+    _activeDiskKeyRefs.clear();
+    _activeDiskKeys.clear();
     if (clearWorkerMemory) {
       workerPool.clearMemoryCaches();
     }
@@ -1146,6 +1186,8 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     if (_disposed) return;
     _disposed = true;
     _duplicateFrames.clear();
+    _activeDiskKeyRefs.clear();
+    _activeDiskKeys.clear();
     clearPending();
     _activeWorkerShards.clear();
     _awaitingImages.clear();

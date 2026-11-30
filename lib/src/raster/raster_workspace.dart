@@ -45,8 +45,25 @@ class RasterWorkspace {
   static const _coverageByteBudget = 1024 * 1024;
   static const _coverageEntryLimit = 256;
   final _coverage = Map<Object, _CoverageEntry>.identity();
+  final _retiredCoverageSpans = <RleSpans>[];
   int _coverageBytes = 0;
   _Compiler? _renderingScene;
+
+  void _disposeOrDeferCoverageSpans(RleSpans spans) {
+    if (_renderingScene != null) {
+      _retiredCoverageSpans.add(spans);
+    } else {
+      spans.dispose();
+    }
+  }
+
+  void _drainRetiredCoverageSpans() {
+    if (_retiredCoverageSpans.isEmpty) return;
+    for (var i = 0; i < _retiredCoverageSpans.length; i++) {
+      _retiredCoverageSpans[i].dispose();
+    }
+    _retiredCoverageSpans.clear();
+  }
 
   NativeCoverageWorkspace? get _native {
     if (!_triedNative && preferNative) {
@@ -70,7 +87,8 @@ class RasterWorkspace {
       if (path.vertexCount > 4096 || path.contourCount > 256) {
         _usedLargeNativeGeometry = true;
       }
-      final borrowed = native.borrowedDraws, copied = native.copiedDraws;
+      final borrowed = fastlottieTelemetryEnabled ? native.borrowedDraws : 0;
+      final copied = fastlottieTelemetryEnabled ? native.copiedDraws : 0;
       final n = native.raster(
         path.vx,
         path.vy,
@@ -85,8 +103,10 @@ class RasterWorkspace {
         y1,
         out.buffer,
       );
-      borrowedCoverageDraws += native.borrowedDraws - borrowed;
-      copiedCoverageDraws += native.copiedDraws - copied;
+      if (fastlottieTelemetryEnabled) {
+        borrowedCoverageDraws += native.borrowedDraws - borrowed;
+        copiedCoverageDraws += native.copiedDraws - copied;
+      }
       if (n >= 0) {
         final bounds = native.bounds;
         out
@@ -124,8 +144,8 @@ class RasterWorkspace {
     if (path.vertexCount > 4096 || path.contourCount > 256) {
       _usedLargeNativeGeometry = true;
     }
-    final borrowed = native.borrowedDraws;
-    final copied = native.copiedDraws;
+    final borrowed = fastlottieTelemetryEnabled ? native.borrowedDraws : 0;
+    final copied = fastlottieTelemetryEnabled ? native.copiedDraws : 0;
     final n = native.rasterSolid(
       path.vx,
       path.vy,
@@ -145,8 +165,10 @@ class RasterWorkspace {
       stride,
       color,
     );
-    borrowedCoverageDraws += native.borrowedDraws - borrowed;
-    copiedCoverageDraws += native.copiedDraws - copied;
+    if (fastlottieTelemetryEnabled) {
+      borrowedCoverageDraws += native.borrowedDraws - borrowed;
+      copiedCoverageDraws += native.copiedDraws - copied;
+    }
     if (n < 0) return false;
     if (out != null) {
       final bounds = native.bounds;
@@ -157,7 +179,7 @@ class RasterWorkspace {
         ..maxX = bounds[2]
         ..maxY = bounds[3];
     }
-    fusedNativeSolidDraws++;
+    if (fastlottieTelemetryEnabled) fusedNativeSolidDraws++;
     return true;
   }
 
@@ -185,7 +207,7 @@ class RasterWorkspace {
   ) {
     final native = _native;
     if (native == null || color == 0) return false;
-    final borrowed = native.borrowedDraws;
+    final borrowed = fastlottieTelemetryEnabled ? native.borrowedDraws : 0;
     final n = native.bezierFillSolid(
       pts,
       count,
@@ -208,10 +230,14 @@ class RasterWorkspace {
       stride,
       color,
     );
-    borrowedCoverageDraws += native.borrowedDraws - borrowed;
+    if (fastlottieTelemetryEnabled) {
+      borrowedCoverageDraws += native.borrowedDraws - borrowed;
+    }
     if (n < 0) return false;
-    fusedFillDraws++;
-    fusedNativeSolidDraws++;
+    if (fastlottieTelemetryEnabled) {
+      fusedFillDraws++;
+      fusedNativeSolidDraws++;
+    }
     return true;
   }
 
@@ -271,7 +297,7 @@ class RasterWorkspace {
       return entry.spans;
     }
     _coverageBytes -= entry.bytes;
-    entry.spans.dispose();
+    _disposeOrDeferCoverageSpans(entry.spans);
     return null;
   }
 
@@ -295,7 +321,7 @@ class RasterWorkspace {
         _coverage.length >= _coverageEntryLimit) {
       final old = _coverage.remove(_coverage.keys.first)!;
       _coverageBytes -= old.bytes;
-      old.spans.dispose();
+      _disposeOrDeferCoverageSpans(old.spans);
     }
     _coverage[owner] = _CoverageEntry(
       _renderingScene!,
@@ -607,7 +633,7 @@ class RasterWorkspace {
     _coverage.removeWhere((_, entry) {
       if (!identical(entry.scene, compiler)) return false;
       _coverageBytes -= entry.bytes;
-      entry.spans.dispose();
+      _disposeOrDeferCoverageSpans(entry.spans);
       return true;
     });
     _staticPaths.removeWhere((_, entry) => identical(entry.scene, compiler));
@@ -623,6 +649,7 @@ class RasterWorkspace {
 
   void resetCaches() {
     _clearTrimPrefixCache();
+    _drainRetiredCoverageSpans();
     for (final entry in _coverage.values) {
       entry.spans.dispose();
     }
