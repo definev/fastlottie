@@ -2,6 +2,12 @@
 #include <stdint.h>
 #include <string.h>
 
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 #if defined(_WIN32)
 #define FL_EXPORT __declspec(dllexport)
 #else
@@ -302,4 +308,176 @@ FL_EXPORT int32_t fastlottie_decode_cache_frame(
         out += match;
     }
     return out == dst_len;
+}
+
+static inline int row_has_nonzero_u32(const uint32_t *row, int32_t width) {
+    int32_t x = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    while (x + 16 <= width) {
+        uint32x4_t v0 = vld1q_u32(row + x);
+        uint32x4_t v1 = vld1q_u32(row + x + 4);
+        uint32x4_t v2 = vld1q_u32(row + x + 8);
+        uint32x4_t v3 = vld1q_u32(row + x + 12);
+        uint32x4_t acc = vorrq_u32(vorrq_u32(v0, v1), vorrq_u32(v2, v3));
+        uint64x2_t acc64 = vreinterpretq_u64_u32(acc);
+        if ((vgetq_lane_u64(acc64, 0) | vgetq_lane_u64(acc64, 1)) != 0u) return 1;
+        x += 16;
+    }
+    while (x + 4 <= width) {
+        uint32x4_t v = vld1q_u32(row + x);
+        uint64x2_t v64 = vreinterpretq_u64_u32(v);
+        if ((vgetq_lane_u64(v64, 0) | vgetq_lane_u64(v64, 1)) != 0u) return 1;
+        x += 4;
+    }
+#elif defined(__SSE2__)
+    const __m128i zero = _mm_setzero_si128();
+    while (x + 16 <= width) {
+        __m128i v0 = _mm_loadu_si128((const __m128i *)(row + x));
+        __m128i v1 = _mm_loadu_si128((const __m128i *)(row + x + 4));
+        __m128i v2 = _mm_loadu_si128((const __m128i *)(row + x + 8));
+        __m128i v3 = _mm_loadu_si128((const __m128i *)(row + x + 12));
+        __m128i acc = _mm_or_si128(_mm_or_si128(v0, v1), _mm_or_si128(v2, v3));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(acc, zero)) != 0xFFFF) return 1;
+        x += 16;
+    }
+    while (x + 4 <= width) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(row + x));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(v, zero)) != 0xFFFF) return 1;
+        x += 4;
+    }
+#endif
+    uint32_t acc = 0;
+    while (x < width) acc |= row[x++];
+    return acc != 0u;
+}
+
+static inline int32_t find_first_nonzero_in_row(const uint32_t *row, int32_t limit) {
+    int32_t x = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    while (x + 4 <= limit) {
+        uint32x4_t v = vld1q_u32(row + x);
+        uint64x2_t v64 = vreinterpretq_u64_u32(v);
+        if ((vgetq_lane_u64(v64, 0) | vgetq_lane_u64(v64, 1)) != 0u) break;
+        x += 4;
+    }
+#elif defined(__SSE2__)
+    const __m128i zero = _mm_setzero_si128();
+    while (x + 4 <= limit) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(row + x));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(v, zero)) != 0xFFFF) break;
+        x += 4;
+    }
+#endif
+    while (x < limit) {
+        if (row[x] != 0u) return x;
+        ++x;
+    }
+    return limit;
+}
+
+static inline int32_t find_last_nonzero_in_row(const uint32_t *row,
+                                               int32_t width,
+                                               int32_t min_limit) {
+    int32_t x = width;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    while (x - 4 > min_limit) {
+        uint32x4_t v = vld1q_u32(row + x - 4);
+        uint64x2_t v64 = vreinterpretq_u64_u32(v);
+        if ((vgetq_lane_u64(v64, 0) | vgetq_lane_u64(v64, 1)) != 0u) break;
+        x -= 4;
+    }
+#elif defined(__SSE2__)
+    const __m128i zero = _mm_setzero_si128();
+    while (x - 4 > min_limit) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(row + x - 4));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(v, zero)) != 0xFFFF) break;
+        x -= 4;
+    }
+#endif
+    while (x - 1 > min_limit) {
+        --x;
+        if (row[x] != 0u) return x;
+    }
+    return min_limit;
+}
+
+// Finds inclusive non-zero pixel bounds {minX, minY, maxX, maxY}.
+// Returns 1 if any non-zero pixel exists, 0 if the entire frame is transparent.
+FL_EXPORT int32_t fastlottie_find_nonzero_bbox(
+    const uint32_t *pixels, int32_t pixel_offset, int32_t width, int32_t height,
+    int32_t *out_bounds4
+) {
+    if (!pixels || !out_bounds4 || width <= 0 || height <= 0 || pixel_offset < 0) {
+        return 0;
+    }
+    pixels += (size_t)pixel_offset;
+    int32_t min_y = 0;
+    while (min_y < height &&
+           !row_has_nonzero_u32(pixels + (size_t)min_y * (size_t)width, width)) {
+        ++min_y;
+    }
+    if (min_y == height) {
+        out_bounds4[0] = 0;
+        out_bounds4[1] = 0;
+        out_bounds4[2] = 0;
+        out_bounds4[3] = 0;
+        return 0;
+    }
+    int32_t max_y = height - 1;
+    while (max_y > min_y &&
+           !row_has_nonzero_u32(pixels + (size_t)max_y * (size_t)width, width)) {
+        --max_y;
+    }
+    int32_t min_x = width - 1;
+    int32_t max_x = 0;
+    for (int32_t y = min_y; y <= max_y; ++y) {
+        const uint32_t *row = pixels + (size_t)y * (size_t)width;
+        if (min_x > 0) {
+            const int32_t left = find_first_nonzero_in_row(row, min_x);
+            if (left < min_x) min_x = left;
+        }
+        if (max_x < width - 1) {
+            const int32_t right = find_last_nonzero_in_row(row, width, max_x);
+            if (right > max_x) max_x = right;
+        }
+        if (min_x == 0 && max_x == width - 1) break;
+    }
+    out_bounds4[0] = min_x;
+    out_bounds4[1] = min_y;
+    out_bounds4[2] = max_x;
+    out_bounds4[3] = max_y;
+    return 1;
+}
+
+FL_EXPORT void fastlottie_copy_cropped_u32(
+    const uint32_t *src, int32_t src_base_offset, int32_t src_stride,
+    uint32_t *dst, int32_t dst_base_offset, int32_t dst_stride,
+    int32_t crop_x, int32_t crop_y, int32_t crop_w, int32_t crop_h
+) {
+    if (!src || !dst || crop_w <= 0 || crop_h <= 0 ||
+        src_base_offset < 0 || dst_base_offset < 0 ||
+        crop_x < 0 || crop_y < 0 ||
+        src_stride < crop_x + crop_w || dst_stride < crop_w) {
+        return;
+    }
+    const uint32_t *sp = src + (size_t)src_base_offset +
+                         (size_t)crop_y * (size_t)src_stride + (size_t)crop_x;
+    uint32_t *dp = dst + (size_t)dst_base_offset;
+    const size_t row_bytes = (size_t)crop_w * sizeof(uint32_t);
+    for (int32_t y = 0; y < crop_h; ++y) {
+        memcpy(dp, sp, row_bytes);
+        sp += (size_t)src_stride;
+        dp += (size_t)dst_stride;
+    }
+}
+
+FL_EXPORT int32_t fastlottie_pixels_equal_u32(
+    const uint32_t *a, int32_t a_offset,
+    const uint32_t *b, int32_t b_offset,
+    int32_t count
+) {
+    if (count <= 0) return 1;
+    if (!a || !b || a_offset < 0 || b_offset < 0) return 0;
+    return memcmp(a + (size_t)a_offset, b + (size_t)b_offset,
+                  (size_t)count * sizeof(uint32_t)) == 0 ? 1 : 0;
 }

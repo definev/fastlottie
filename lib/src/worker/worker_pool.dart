@@ -54,6 +54,12 @@ abstract interface class RasterWorkerListener<T> {
     required int transferBytes,
     required int fpHi,
     required int fpLo,
+    required int cropX,
+    required int cropY,
+    required int cropW,
+    required int cropH,
+    required int uniqueCount,
+    required Uint8List? slotMap,
   });
 
   void onStripError(T context, Object error);
@@ -437,53 +443,33 @@ final class RasterWorkerPool<T> {
       scenes.add(request.contentKey);
     }
     final handle = _handles[shard];
-    if (request.stripCount > 1) {
-      if (!isBrowserRasterWorker(handle) && request.cancelSlot >= 0) {
-        handle.send((
-          opRenderStripNative,
-          requestId: request.reqId,
-          entryKey: request.entryKey,
-          contentKey: request.contentKey,
-          stripStart: request.stripStart,
-          stripCount: request.stripCount,
-          startFrame: request.startFrame,
-          frameStep: request.frameStep,
-          width: request.width,
-          height: request.height,
-          totalFrames: request.totalFrames,
-          poster: request.poster,
-          cancelSlot: request.cancelSlot,
-          cancelToken: _claimedCancelToken,
-        ));
-      } else {
-        handle.send((
-          opRenderStrip,
-          requestId: request.reqId,
-          entryKey: request.entryKey,
-          contentKey: request.contentKey,
-          stripStart: request.stripStart,
-          stripCount: request.stripCount,
-          startFrame: request.startFrame,
-          frameStep: request.frameStep,
-          width: request.width,
-          height: request.height,
-          totalFrames: request.totalFrames,
-          poster: request.poster,
-        ));
-      }
-    } else {
-      final index = resolveWorkerSourceIndex(
-        request.stripStart,
-        request.totalFrames,
-        request.frameStep,
-      );
+    if (!isBrowserRasterWorker(handle) && request.cancelSlot >= 0) {
       handle.send((
-        opRenderFrame,
+        opRenderStripNative,
         requestId: request.reqId,
         entryKey: request.entryKey,
         contentKey: request.contentKey,
-        frame: request.startFrame + index,
-        frameIndex: index,
+        stripStart: request.stripStart,
+        stripCount: request.stripCount,
+        startFrame: request.startFrame,
+        frameStep: request.frameStep,
+        width: request.width,
+        height: request.height,
+        totalFrames: request.totalFrames,
+        poster: request.poster,
+        cancelSlot: request.cancelSlot,
+        cancelToken: _claimedCancelToken,
+      ));
+    } else {
+      handle.send((
+        opRenderStrip,
+        requestId: request.reqId,
+        entryKey: request.entryKey,
+        contentKey: request.contentKey,
+        stripStart: request.stripStart,
+        stripCount: request.stripCount,
+        startFrame: request.startFrame,
+        frameStep: request.frameStep,
         width: request.width,
         height: request.height,
         totalFrames: request.totalFrames,
@@ -699,6 +685,12 @@ final class RasterWorkerPool<T> {
           transferBytes: transferBytes,
           fpHi: fpHi,
           fpLo: fpLo,
+          cropX: 0,
+          cropY: 0,
+          cropW: pending.width,
+          cropH: pending.height,
+          uniqueCount: 1,
+          slotMap: null,
         );
       case (
         repStripReady,
@@ -719,6 +711,12 @@ final class RasterWorkerPool<T> {
         transferBytes: final int transferBytes,
         fpHi: final int fpHi,
         fpLo: final int fpLo,
+        cropX: final int cropX,
+        cropY: final int cropY,
+        cropW: final int cropW,
+        cropH: final int cropH,
+        uniqueCount: final int uniqueCount,
+        slotMap: final Uint8List? slotMap,
       ):
         final pending = _takeRequest(reqId);
         if (pending == null) return;
@@ -752,6 +750,12 @@ final class RasterWorkerPool<T> {
           transferBytes: transferBytes,
           fpHi: fpHi,
           fpLo: fpLo,
+          cropX: cropX,
+          cropY: cropY,
+          cropW: cropW,
+          cropH: cropH,
+          uniqueCount: uniqueCount,
+          slotMap: slotMap,
         );
       case (
         repFrameError,

@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import '../../decoding.dart';
 import '../cache/bitstream_cache.dart';
+import '../cache/cache_codec_stub.dart'
+    if (dart.library.ffi) '../cache/cache_codec_io.dart';
 import '../cache/lz4.dart';
 import '../platform/geometry_kernel_stub.dart'
     if (dart.library.ffi) '../platform/geometry_kernel_io.dart'
@@ -87,6 +89,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
   const defaultPixelCap = 256 * 256;
   const softPixelCap = 512 * 512;
   final pixels = NativePixelBuffer(defaultPixelCap);
+  NativePixelBuffer? croppedPixels;
   var smallPixelStreak = 0;
   // Reusable concrete WasmGC byte/pixel scratch buffers so dart2wasm avoids
   // cross-type Uint8List.sublistView(Uint32List) (6x-40x slower) and
@@ -94,6 +97,24 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
   var wasmFrameBytes = Uint8List(0);
   var wasmStripBytes = Uint8List(0);
   NativePixelBuffer? wasmSlotPixels;
+
+  NativePixelBuffer ensureCroppedPixels(int count) {
+    var buf = croppedPixels;
+    if (buf == null) {
+      return croppedPixels = NativePixelBuffer(
+        math.max(defaultPixelCap, count),
+      );
+    }
+    if (buf.typedList.length < count) {
+      var cap = math.max(defaultPixelCap, buf.typedList.length);
+      while (cap < count) {
+        cap *= 2;
+      }
+      smallPixelStreak = 0;
+      buf.reallocate(cap, 0);
+    }
+    return buf;
+  }
 
   Uint8List ensureWasmFrameBytes(int byteCount) {
     if (wasmFrameBytes.length < byteCount) {
@@ -166,7 +187,9 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
       Uint8List.sublistView(pixels.typedList, 0, count);
 
   void recordPixelUse(int pxCount) {
-    final oversizedPixels = pixels.typedList.length > softPixelCap;
+    final oversizedPixels =
+        pixels.typedList.length > softPixelCap ||
+        (croppedPixels?.typedList.length ?? 0) > softPixelCap;
     final oversizedWasm =
         _isWasm &&
         (wasmFrameBytes.length > softPixelCap * 4 ||
@@ -179,7 +202,12 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
     if (pxCount <= defaultPixelCap) {
       if (++smallPixelStreak >= 16) {
         smallPixelStreak = 0;
-        if (oversizedPixels) pixels.reallocate(defaultPixelCap, 0);
+        if (pixels.typedList.length > softPixelCap) {
+          pixels.reallocate(defaultPixelCap, 0);
+        }
+        if ((croppedPixels?.typedList.length ?? 0) > softPixelCap) {
+          croppedPixels!.reallocate(defaultPixelCap, 0);
+        }
         if (_isWasm) {
           if (wasmFrameBytes.length > softPixelCap * 4) {
             wasmFrameBytes = Uint8List(defaultPixelCap * 4);
@@ -298,34 +326,19 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         return;
       }
       final padY = stripCount > 1 ? 1 : 0;
-      final stripHeight = stripCount * height + (stripCount - 1) * padY;
-      final pxCount = width * stripHeight;
+      final fullStripHeight = stripCount * height + (stripCount - 1) * padY;
+      final fullPxCount = width * fullStripHeight;
       final singleFramePx = width * height;
+      final singleFrameBytes = singleFramePx << 2;
       final Uint8List? wasmStripOut;
       final Uint8List? wasmSlotByteBuf;
       if (_isWasm) {
-        wasmStripOut = ensureWasmStripBytes(pxCount * 4);
-        wasmSlotByteBuf = ensureWasmFrameBytes(singleFramePx * 4);
-        if (padY > 0) {
-          for (var j = 1; j < stripCount; j++) {
-            final padByteStart = ((j * (height + padY) - 1) * width) << 2;
-            wasmStripOut.fillRange(
-              padByteStart,
-              padByteStart + (width << 2),
-              0,
-            );
-          }
-        }
+        wasmStripOut = ensureWasmStripBytes(fullPxCount << 2);
+        wasmSlotByteBuf = ensureWasmFrameBytes(singleFrameBytes);
       } else {
         wasmStripOut = null;
         wasmSlotByteBuf = null;
-        ensurePixels(pxCount);
-        if (padY > 0) {
-          for (var j = 1; j < stripCount; j++) {
-            final padStart = (j * (height + padY) - 1) * width;
-            pixels.typedList.fillRange(padStart, padStart + width, 0);
-          }
-        }
+        ensurePixels(fullPxCount);
       }
 
       var vectorRenderedCount = 0;
@@ -334,29 +347,119 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
       var renderMicros = 0;
       var kernelCalls = 0;
       var geometryCopyBytes = 0;
-      var hasStripFp = store.computeFingerprints;
-      var stripFpHi = 0x9E3779B9;
-      var stripFpLo = 0x85EBCA6B;
 
-      void mixSlotFingerprint(int slotHi, int slotLo) {
-        if (!hasStripFp) return;
-        if (stripCount == 1) {
-          stripFpHi = slotHi;
-          stripFpLo = slotLo;
-        } else if (slotHi == 0 && slotLo == 0) {
-          hasStripFp = false;
-        } else {
-          (stripFpHi, stripFpLo) = BitstreamStore.mixStripFingerprint(
-            stripFpHi,
-            stripFpLo,
-            slotHi,
-            slotLo,
-          );
+      // Per-strip unique-slot compaction state (bounded by stripCount).
+      final slotMap = Uint8List(stripCount);
+      final uniqueSlotPxOffsets = List<int>.filled(stripCount, 0);
+      final uniqueFpHi = List<int>.filled(stripCount, 0);
+      final uniqueFpLo = List<int>.filled(stripCount, 0);
+      final uniqueEmpty = List<bool>.filled(stripCount, false);
+      final uniqueMinX = List<int>.filled(stripCount, 0);
+      final uniqueMinY = List<int>.filled(stripCount, 0);
+      final uniqueMaxX = List<int>.filled(stripCount, 0);
+      final uniqueMaxY = List<int>.filled(stripCount, 0);
+      var uniqueCount = 0;
+      var firstEmptyUnique = -1;
+      var hasNonEmpty = false;
+      var unionMinX = width;
+      var unionMinY = height;
+      var unionMaxX = -1;
+      var unionMaxY = -1;
+
+      bool wasmSlotsEqual(int byteOffA, int byteOffB, int len) {
+        final buf = wasmStripOut!;
+        for (var i = 0; i < len; i++) {
+          if (buf[byteOffA + i] != buf[byteOffB + i]) return false;
         }
+        return true;
+      }
+
+      int findMatchingUniqueSlot({
+        required int curSlotPxOffset,
+        required int curFpHi,
+        required int curFpLo,
+        required bool isEmpty,
+        required int minX,
+        required int minY,
+        required int maxX,
+        required int maxY,
+      }) {
+        if (isEmpty) return firstEmptyUnique;
+        if (curFpHi == 0 && curFpLo == 0) return -1;
+        for (var u = 0; u < uniqueCount; u++) {
+          if (uniqueEmpty[u] ||
+              uniqueFpHi[u] != curFpHi ||
+              uniqueFpLo[u] != curFpLo ||
+              uniqueMinX[u] != minX ||
+              uniqueMinY[u] != minY ||
+              uniqueMaxX[u] != maxX ||
+              uniqueMaxY[u] != maxY) {
+            continue;
+          }
+          final prevOff = uniqueSlotPxOffsets[u];
+          final equal = _isWasm
+              ? wasmSlotsEqual(
+                  prevOff << 2,
+                  curSlotPxOffset << 2,
+                  singleFrameBytes,
+                )
+              : pixelsEqualU32(
+                  pixels.typedList,
+                  prevOff,
+                  pixels.typedList,
+                  curSlotPxOffset,
+                  singleFramePx,
+                );
+          if (equal) return u;
+        }
+        return -1;
+      }
+
+      int acceptSlot({
+        required int curSlotPxOffset,
+        required int curFpHi,
+        required int curFpLo,
+        required bool isEmpty,
+        required int minX,
+        required int minY,
+        required int maxX,
+        required int maxY,
+      }) {
+        final dup = findMatchingUniqueSlot(
+          curSlotPxOffset: curSlotPxOffset,
+          curFpHi: curFpHi,
+          curFpLo: curFpLo,
+          isEmpty: isEmpty,
+          minX: minX,
+          minY: minY,
+          maxX: maxX,
+          maxY: maxY,
+        );
+        if (dup >= 0) return dup;
+        final u = uniqueCount++;
+        uniqueSlotPxOffsets[u] = curSlotPxOffset;
+        uniqueFpHi[u] = curFpHi;
+        uniqueFpLo[u] = curFpLo;
+        uniqueEmpty[u] = isEmpty;
+        uniqueMinX[u] = minX;
+        uniqueMinY[u] = minY;
+        uniqueMaxX[u] = maxX;
+        uniqueMaxY[u] = maxY;
+        if (isEmpty) {
+          if (firstEmptyUnique < 0) firstEmptyUnique = u;
+        } else {
+          hasNonEmpty = true;
+          if (minX < unionMinX) unionMinX = minX;
+          if (minY < unionMinY) unionMinY = minY;
+          if (maxX > unionMaxX) unionMaxX = maxX;
+          if (maxY > unionMaxY) unionMaxY = maxY;
+        }
+        return u;
       }
 
       RasterScene? scene;
-      Map<int, int>? renderedSlotByCanon;
+      Map<int, int>? uniqueBySrcIdx;
+      Map<int, int>? uniqueByCanonIdx;
       touchSceneEntry(contentKey, entryKey, totalFrames, poster: poster);
 
       store.beginDiskBatch();
@@ -369,7 +472,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
               requestId: reqId,
               workerRamBytes: store.ramBytes,
             ));
-            recordPixelUse(pxCount);
+            recordPixelUse(fullPxCount);
             return;
           }
           final srcIdx = resolveWorkerSourceIndex(
@@ -377,8 +480,15 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
             totalFrames,
             frameStep,
           );
-          final slotY = j * (height + padY);
-          final slotPxOffset = slotY * width;
+          final priorSrcUnique = uniqueBySrcIdx?[srcIdx];
+          if (priorSrcUnique != null) {
+            slotMap[j] = priorSrcUnique;
+            compressedHitCount++;
+            continue;
+          }
+
+          final candidateSlotY = uniqueCount * (height + padY);
+          final slotPxOffset = candidateSlotY * width;
           final NativePixelBuffer? slot = _isWasm
               ? null
               : pixels.slice(slotPxOffset, singleFramePx);
@@ -401,12 +511,23 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
               final byteOff = slotPxOffset << 2;
               wasmStripOut!.setRange(
                 byteOff,
-                byteOff + (singleFramePx << 2),
+                byteOff + singleFrameBytes,
                 slotDstBytes,
               );
             }
             compressedHitCount++;
-            mixSlotFingerprint(store.lastFrameFpHi, store.lastFrameFpLo);
+            final u = acceptSlot(
+              curSlotPxOffset: slotPxOffset,
+              curFpHi: store.lastFrameFpHi,
+              curFpLo: store.lastFrameFpLo,
+              isEmpty: store.lastFrameIsEmpty,
+              minX: store.lastFrameMinX,
+              minY: store.lastFrameMinY,
+              maxX: store.lastFrameMaxX,
+              maxY: store.lastFrameMaxY,
+            );
+            slotMap[j] = u;
+            (uniqueBySrcIdx ??= <int, int>{})[srcIdx] = u;
             continue;
           }
 
@@ -428,7 +549,10 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
               : srcIdx;
 
           if (canonIdx != srcIdx) {
-            void recordAliasResult(Uint8List dst) {
+            void recordAliasResult(
+              Uint8List? dstForFallback,
+              ({bool isEmpty, int minX, int minY, int maxX, int maxY}) bbox,
+            ) {
               final aliased = store.aliasFrame(
                 entryKey: entryKey,
                 width: width,
@@ -443,8 +567,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
                   latestDiskBytes = aliased.entryDiskBytes;
                 }
                 compressedHitCount++;
-                mixSlotFingerprint(aliased.fpHi, aliased.fpLo);
-              } else {
+              } else if (dstForFallback != null) {
                 final storedAlias = store.storeFrame(
                   entryKey: entryKey,
                   width: width,
@@ -452,38 +575,48 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
                   totalFrames: totalFrames,
                   poster: poster,
                   frameIndex: srcIdx,
-                  srcBgra: dst,
+                  srcBgra: dstForFallback,
                   scratch: lz4,
+                  bbox: bbox,
                 );
                 if (storedAlias.entryDiskBytes > latestDiskBytes) {
                   latestDiskBytes = storedAlias.entryDiskBytes;
                 }
                 compressedHitCount++;
-                mixSlotFingerprint(storedAlias.fpHi, storedAlias.fpLo);
+              } else {
+                compressedHitCount++;
               }
             }
 
-            final priorPxOffset = renderedSlotByCanon?[canonIdx];
-            if (priorPxOffset != null) {
+            final priorCanonUnique =
+                uniqueByCanonIdx?[canonIdx] ?? uniqueBySrcIdx?[canonIdx];
+            if (priorCanonUnique != null) {
+              final prevOff = uniqueSlotPxOffsets[priorCanonUnique];
+              final Uint8List fallbackSrc;
               if (_isWasm) {
-                final byteOff = slotPxOffset << 2;
-                final byteCount = singleFramePx << 2;
-                wasmStripOut!.setRange(
-                  byteOff,
-                  byteOff + byteCount,
-                  wasmStripOut,
-                  priorPxOffset << 2,
+                slotDstBytes.setRange(
+                  0,
+                  singleFrameBytes,
+                  wasmStripOut!,
+                  prevOff << 2,
                 );
-                slotDstBytes.setRange(0, byteCount, wasmStripOut, byteOff);
+                fallbackSrc = slotDstBytes;
               } else {
-                pixels.typedList.setRange(
-                  slotPxOffset,
-                  slotPxOffset + singleFramePx,
+                fallbackSrc = Uint8List.sublistView(
                   pixels.typedList,
-                  priorPxOffset,
+                  prevOff,
+                  prevOff + singleFramePx,
                 );
               }
-              recordAliasResult(slotDstBytes);
+              recordAliasResult(fallbackSrc, (
+                isEmpty: uniqueEmpty[priorCanonUnique],
+                minX: uniqueMinX[priorCanonUnique],
+                minY: uniqueMinY[priorCanonUnique],
+                maxX: uniqueMaxX[priorCanonUnique],
+                maxY: uniqueMaxY[priorCanonUnique],
+              ));
+              slotMap[j] = priorCanonUnique;
+              (uniqueBySrcIdx ??= <int, int>{})[srcIdx] = priorCanonUnique;
               continue;
             }
             if (store.tryReadFrame(
@@ -499,12 +632,33 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
                 final byteOff = slotPxOffset << 2;
                 wasmStripOut!.setRange(
                   byteOff,
-                  byteOff + (singleFramePx << 2),
+                  byteOff + singleFrameBytes,
                   slotDstBytes,
                 );
               }
-              (renderedSlotByCanon ??= <int, int>{})[canonIdx] = slotPxOffset;
-              recordAliasResult(slotDstBytes);
+              final fpHi = store.lastFrameFpHi;
+              final fpLo = store.lastFrameFpLo;
+              final bbox = (
+                isEmpty: store.lastFrameIsEmpty,
+                minX: store.lastFrameMinX,
+                minY: store.lastFrameMinY,
+                maxX: store.lastFrameMaxX,
+                maxY: store.lastFrameMaxY,
+              );
+              recordAliasResult(slotDstBytes, bbox);
+              final u = acceptSlot(
+                curSlotPxOffset: slotPxOffset,
+                curFpHi: fpHi,
+                curFpLo: fpLo,
+                isEmpty: bbox.isEmpty,
+                minX: bbox.minX,
+                minY: bbox.minY,
+                maxX: bbox.maxX,
+                maxY: bbox.maxY,
+              );
+              slotMap[j] = u;
+              (uniqueBySrcIdx ??= <int, int>{})[srcIdx] = u;
+              (uniqueByCanonIdx ??= <int, int>{})[canonIdx] = u;
               continue;
             }
           }
@@ -535,15 +689,17 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           }
           vectorRenderedCount++;
 
+          final bbox = findNonZeroBboxU32(
+            renderTarget.typedList,
+            width,
+            height,
+          );
           final Uint8List renderedSlotBytes;
           if (_isWasm) {
             _unpackU32ToU8(renderTarget.typedList, singleFramePx, slotDstBytes);
             renderedSlotBytes = slotDstBytes;
           } else {
             renderedSlotBytes = Uint8List.sublistView(slot!.typedList);
-          }
-          if (useCanon) {
-            (renderedSlotByCanon ??= <int, int>{})[canonIdx] = slotPxOffset;
           }
           final stored = store.storeFrame(
             entryKey: entryKey,
@@ -554,12 +710,13 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
             frameIndex: canonIdx,
             srcBgra: renderedSlotBytes,
             scratch: lz4,
+            bbox: bbox,
           );
           if (_isWasm) {
             final byteOff = slotPxOffset << 2;
             wasmStripOut!.setRange(
               byteOff,
-              byteOff + (singleFramePx << 2),
+              byteOff + singleFrameBytes,
               renderedSlotBytes,
             );
           }
@@ -580,34 +737,202 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
               latestDiskBytes = aliased.entryDiskBytes;
             }
           }
-          mixSlotFingerprint(stored.fpHi, stored.fpLo);
+          final u = acceptSlot(
+            curSlotPxOffset: slotPxOffset,
+            curFpHi: stored.fpHi,
+            curFpLo: stored.fpLo,
+            isEmpty: bbox.isEmpty,
+            minX: bbox.minX,
+            minY: bbox.minY,
+            maxX: bbox.maxX,
+            maxY: bbox.maxY,
+          );
+          slotMap[j] = u;
+          (uniqueBySrcIdx ??= <int, int>{})[srcIdx] = u;
+          if (useCanon) {
+            (uniqueByCanonIdx ??= <int, int>{})[canonIdx] = u;
+          }
         }
       } finally {
         store.endDiskBatch();
       }
 
+      // Completely transparent strip -> zero-texture empty sentinel.
+      if (!hasNonEmpty) {
+        endpoint.send((
+          repStripReady,
+          requestId: reqId,
+          entryKey: entryKey,
+          stripStart: stripStart,
+          stripCount: stripCount,
+          pixels: Uint8List(0),
+          vectorCount: vectorRenderedCount,
+          compressedCount: compressedHitCount,
+          entryDiskBytes: latestDiskBytes,
+          workerRamBytes: store.ramBytes,
+          stripWidth: 0,
+          stripHeight: 0,
+          renderMicros: renderMicros,
+          kernelCalls: kernelCalls,
+          geometryCopyBytes: geometryCopyBytes,
+          transferBytes: 0,
+          fpHi: 0,
+          fpLo: 0,
+          cropX: 0,
+          cropY: 0,
+          cropW: 0,
+          cropH: 0,
+          uniqueCount: 0,
+          slotMap: null,
+        ));
+        recordPixelUse(fullPxCount);
+        releaseSceneIfCached(contentKey, entryKey, totalFrames, poster: poster);
+        return;
+      }
+
+      // Expand tight union bbox by 1px transparent guard margin for bilinear
+      // filtering (FilterQuality.low / resolutionScale < 1), then quantize
+      // width/height to 16px (8px for <=64px) buckets so Metal/Skia/Impeller
+      // texture pools recycle allocations by exact size and keep 64B row pitch.
+      var cropX = math.max(0, unionMinX - 1);
+      var cropY = math.max(0, unionMinY - 1);
+      final rawCropW = math.min(width, unionMaxX + 2) - cropX;
+      final rawCropH = math.min(height, unionMaxY + 2) - cropY;
+      final alignW = width <= 64 ? 8 : 16;
+      final alignH = height <= 64 ? 8 : 16;
+      final cropW = math.min(
+        width,
+        ((rawCropW + alignW - 1) ~/ alignW) * alignW,
+      );
+      final cropH = math.min(
+        height,
+        ((rawCropH + alignH - 1) ~/ alignH) * alignH,
+      );
+      if (cropX + cropW > width) cropX = width - cropW;
+      if (cropY + cropH > height) cropY = height - cropH;
+      final outPadY = uniqueCount > 1 ? 1 : 0;
+      final outStripHeight = uniqueCount * cropH + (uniqueCount - 1) * outPadY;
+      final outPxCount = cropW * outStripHeight;
+      final outByteCount = outPxCount << 2;
+
+      var isIdentitySlotMap = uniqueCount == stripCount;
+      if (isIdentitySlotMap) {
+        for (var j = 0; j < stripCount; j++) {
+          if (slotMap[j] != j) {
+            isIdentitySlotMap = false;
+            break;
+          }
+        }
+      }
+      final Uint8List? outSlotMap = isIdentitySlotMap ? null : slotMap;
+
+      final fullFrameZeroCopy =
+          cropX == 0 &&
+          cropY == 0 &&
+          cropW == width &&
+          cropH == height &&
+          uniqueCount == stripCount;
+
       final Object packed;
       if (_isWasm) {
-        final stripByteLen = pxCount << 2;
-        packed = Uint8List(stripByteLen)
-          ..setRange(0, stripByteLen, wasmStripOut!);
+        final outBytes = Uint8List(outByteCount);
+        if (fullFrameZeroCopy) {
+          if (outPadY > 0) {
+            for (var u = 1; u < uniqueCount; u++) {
+              final padByteStart = ((u * (height + outPadY) - 1) * width) << 2;
+              wasmStripOut!.fillRange(
+                padByteStart,
+                padByteStart + (width << 2),
+                0,
+              );
+            }
+          }
+          outBytes.setRange(0, outByteCount, wasmStripOut!);
+        } else {
+          final srcRowBytes = width << 2;
+          final cropRowBytes = cropW << 2;
+          final cropXBytes = cropX << 2;
+          for (var u = 0; u < uniqueCount; u++) {
+            final srcBase = (uniqueSlotPxOffsets[u] << 2) + cropXBytes;
+            final dstSlotY = u * (cropH + outPadY);
+            for (var y = 0; y < cropH; y++) {
+              final s = srcBase + (cropY + y) * srcRowBytes;
+              final d = (dstSlotY + y) * cropRowBytes;
+              outBytes.setRange(d, d + cropRowBytes, wasmStripOut!, s);
+            }
+          }
+        }
+        packed = outBytes;
+      } else if (fullFrameZeroCopy) {
+        if (outPadY > 0) {
+          for (var u = 1; u < uniqueCount; u++) {
+            final padStart = (u * (height + outPadY) - 1) * width;
+            pixels.typedList.fillRange(padStart, padStart + width, 0);
+          }
+        }
+        packed = packBytesForIsolate(pixelBytes(outPxCount));
       } else {
-        final stripBytes = pixelBytes(pxCount);
-        packed = packBytesForIsolate(stripBytes);
+        final outBuf = ensureCroppedPixels(outPxCount);
+        final outU32 = outBuf.typedList;
+        for (var u = 0; u < uniqueCount; u++) {
+          final dstOffset = u * (cropH + outPadY) * cropW;
+          copyCroppedU32(
+            pixels.typedList,
+            uniqueSlotPxOffsets[u],
+            width,
+            outU32,
+            dstOffset,
+            cropW,
+            cropX,
+            cropY,
+            cropW,
+            cropH,
+          );
+          if (outPadY > 0 && u + 1 < uniqueCount) {
+            final padStart = dstOffset + cropH * cropW;
+            outU32.fillRange(padStart, padStart + cropW, 0);
+          }
+        }
+        packed = packBytesForIsolate(
+          Uint8List.sublistView(outU32, 0, outPxCount),
+        );
+      }
+
+      var hasStripFp = store.computeFingerprints;
+      var stripFpHi = 0x9E3779B9;
+      var stripFpLo = 0x85EBCA6B;
+      if (hasStripFp) {
+        for (var u = 0; u < uniqueCount; u++) {
+          final sHi = uniqueFpHi[u];
+          final sLo = uniqueFpLo[u];
+          if (sHi == 0 && sLo == 0) {
+            hasStripFp = false;
+            break;
+          }
+          (stripFpHi, stripFpLo) = BitstreamStore.mixStripFingerprint(
+            stripFpHi,
+            stripFpLo,
+            sHi,
+            sLo,
+          );
+        }
       }
       final int fpHi;
       final int fpLo;
       if (!hasStripFp) {
         fpHi = 0;
         fpLo = 0;
-      } else if (stripCount == 1) {
-        fpHi = stripFpHi;
-        fpLo = stripFpLo;
       } else {
+        (stripFpHi, stripFpLo) = BitstreamStore.mixStripFingerprint(
+          stripFpHi,
+          stripFpLo,
+          (cropX & 0xFFFF) | ((cropY & 0xFFFF) << 16),
+          (cropW & 0xFFFF) | ((cropH & 0xFFFF) << 16),
+        );
         (fpHi, fpLo) = BitstreamStore.finalizeStripFingerprint(
           stripFpHi,
           stripFpLo,
-          stripCount,
+          uniqueCount,
         );
       }
       endpoint.send((
@@ -621,16 +946,22 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         compressedCount: compressedHitCount,
         entryDiskBytes: latestDiskBytes,
         workerRamBytes: store.ramBytes,
-        stripWidth: width,
-        stripHeight: stripHeight,
+        stripWidth: cropW,
+        stripHeight: outStripHeight,
         renderMicros: renderMicros,
         kernelCalls: kernelCalls,
         geometryCopyBytes: geometryCopyBytes,
-        transferBytes: pxCount * 4,
+        transferBytes: outByteCount,
         fpHi: fpHi,
         fpLo: fpLo,
+        cropX: cropX,
+        cropY: cropY,
+        cropW: cropW,
+        cropH: cropH,
+        uniqueCount: uniqueCount,
+        slotMap: outSlotMap,
       ));
-      recordPixelUse(pxCount);
+      recordPixelUse(fullPxCount);
       releaseSceneIfCached(contentKey, entryKey, totalFrames, poster: poster);
     } catch (error) {
       endpoint.send((
@@ -650,6 +981,8 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         sceneTouchCounts.clear();
         ws.dispose();
         pixels.dispose();
+        croppedPixels?.dispose();
+        croppedPixels = null;
         wasmSlotPixels?.dispose();
         wasmSlotPixels = null;
         endpoint.close();

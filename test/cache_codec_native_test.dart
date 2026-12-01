@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:fastlottie/src/cache/bitstream_cache.dart';
 import 'package:fastlottie/src/cache/cache_codec_io.dart';
+import 'package:fastlottie/src/cache/cache_codec_stub.dart' as stub;
 import 'package:fastlottie/src/cache/lz4.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -516,6 +517,98 @@ void main() {
       } finally {
         cache.dispose();
         directory.deleteSync(recursive: true);
+      }
+    }
+  });
+
+  test('native SIMD findNonZeroBboxU32, copyCroppedU32 and pixelsEqualU32 match Dart', () {
+    for (final (w, h) in const [
+      (1, 1),
+      (3, 5),
+      (17, 13),
+      (32, 24),
+      (65, 33),
+      (128, 96),
+    ]) {
+      final count = w * h;
+      const baseOff = 7;
+      final buf = Uint32List(baseOff + count + 5);
+
+      // 1. Completely transparent buffer.
+      expect(findNonZeroBboxU32(buf, w, h, baseOff).isEmpty, isTrue);
+      expect(stub.findNonZeroBboxU32(buf, w, h, baseOff).isEmpty, isTrue);
+
+      // 2. Single pixel at each corner and center.
+      for (final (px, py) in [
+        (0, 0),
+        (w - 1, 0),
+        (0, h - 1),
+        (w - 1, h - 1),
+        (w ~/ 2, h ~/ 2),
+      ]) {
+        buf.fillRange(0, buf.length, 0);
+        // Dirty outside the slice to ensure pixelOffset bounds are respected.
+        buf[0] = 0xFFFFFFFF;
+        buf[buf.length - 1] = 0xFFFFFFFF;
+        buf[baseOff + py * w + px] = 0xFF112233;
+        final nativeBbox = findNonZeroBboxU32(buf, w, h, baseOff);
+        final dartBbox = stub.findNonZeroBboxU32(buf, w, h, baseOff);
+        expect(nativeBbox, (
+          isEmpty: false,
+          minX: px,
+          minY: py,
+          maxX: px,
+          maxY: py,
+        ));
+        expect(nativeBbox, dartBbox);
+      }
+
+      // 3. Random sparse pixels + copyCroppedU32 + pixelsEqualU32 parity.
+      final rng = Random(w * 997 + h);
+      buf.fillRange(0, buf.length, 0);
+      for (var k = 0; k < 20; k++) {
+        final rx = rng.nextInt(w);
+        final ry = rng.nextInt(h);
+        buf[baseOff + ry * w + rx] = 0xFF000000 | rng.nextInt(0xFFFFFF);
+      }
+      final nativeBbox = findNonZeroBboxU32(buf, w, h, baseOff);
+      final dartBbox = stub.findNonZeroBboxU32(buf, w, h, baseOff);
+      expect(nativeBbox, dartBbox);
+      if (!nativeBbox.isEmpty) {
+        final cw = nativeBbox.maxX - nativeBbox.minX + 1;
+        final ch = nativeBbox.maxY - nativeBbox.minY + 1;
+        final dstNative = Uint32List(cw * ch + 6)
+          ..fillRange(0, cw * ch + 6, 0xA5A5A5A5);
+        final dstDart = Uint32List(cw * ch + 6)
+          ..fillRange(0, cw * ch + 6, 0xA5A5A5A5);
+        copyCroppedU32(
+          buf,
+          baseOff,
+          w,
+          dstNative,
+          3,
+          cw,
+          nativeBbox.minX,
+          nativeBbox.minY,
+          cw,
+          ch,
+        );
+        stub.copyCroppedU32(
+          buf,
+          baseOff,
+          w,
+          dstDart,
+          3,
+          cw,
+          nativeBbox.minX,
+          nativeBbox.minY,
+          cw,
+          ch,
+        );
+        expect(dstNative, orderedEquals(dstDart));
+        expect(pixelsEqualU32(dstNative, 3, dstDart, 3, cw * ch), isTrue);
+        dstDart[3 + (cw * ch) ~/ 2] ^= 1;
+        expect(pixelsEqualU32(dstNative, 3, dstDart, 3, cw * ch), isFalse);
       }
     }
   });

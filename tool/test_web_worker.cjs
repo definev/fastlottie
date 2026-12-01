@@ -71,17 +71,36 @@ async function smoke(asset, wasmBytes = fs.readFileSync(WASM_ASSET), expectedWas
     assert.ok(dirty[3].some(byte => byte !== 0));
 
     const strip = await exchange([5, 102, 'entry', 'scene', 1, 3, 0, 1, width, height, 60, false]);
-    const stripHeight = height * 3 + 2;
+    const cropX = strip[18];
+    const cropY = strip[19];
+    const cropW = strip[20];
+    const cropH = strip[21];
+    const uniqueCount = strip[22];
+    const slotMap = strip[23];
+    const stripHeight = uniqueCount * cropH + (uniqueCount - 1);
+    const cropRowBytes = cropW * 4;
     assert.deepEqual(strip.slice(0, 5), [4, 102, 'entry', 1, 3]);
-    assert.deepEqual(strip.slice(10, 12), [width, stripHeight]);
-    assert.equal(strip[5].length, rowBytes * stripHeight);
+    assert.ok(cropW > 0 && cropW <= width, `Unexpected cropW=${cropW}`);
+    assert.ok(cropH > 0 && cropH <= height, `Unexpected cropH=${cropH}`);
+    assert.ok(uniqueCount >= 1 && uniqueCount <= 3, `Unexpected uniqueCount=${uniqueCount}`);
+    assert.deepEqual(strip.slice(10, 12), [cropW, stripHeight]);
+    assert.equal(strip[5].length, cropRowBytes * stripHeight);
     assert.ok(strip[16] !== 0 || strip[17] !== 0, 'Expected non-zero 64-bit strip fingerprint');
-    const secondSlot = frameBytes + rowBytes;
-    assert.deepEqual(strip[5].subarray(secondSlot, secondSlot + frameBytes), frame[3]);
-    // Verify 1px transparent gutter rows between adjacent slots are zeroed.
-    for (let j = 1; j < 3; j++) {
-      const padStart = (j * (height + 1) - 1) * rowBytes;
-      const padRow = strip[5].subarray(padStart, padStart + rowBytes);
+    // Verify slot for frame 2 matches the corresponding cropped sub-rect of frame[3].
+    const slot2 = slotMap ? slotMap[1] : 1;
+    const slot2Base = slot2 * (cropH + 1) * cropRowBytes;
+    for (let y = 0; y < cropH; y++) {
+      const sOff = slot2Base + y * cropRowBytes;
+      const fOff = ((cropY + y) * width + cropX) * 4;
+      assert.deepEqual(
+        strip[5].subarray(sOff, sOff + cropRowBytes),
+        frame[3].subarray(fOff, fOff + cropRowBytes),
+      );
+    }
+    // Verify 1px transparent gutter rows between adjacent unique slots are zeroed.
+    for (let j = 1; j < uniqueCount; j++) {
+      const padStart = (j * (cropH + 1) - 1) * cropRowBytes;
+      const padRow = strip[5].subarray(padStart, padStart + cropRowBytes);
       assert.ok(padRow.every(byte => byte === 0), `Padding row ${j} must be transparent`);
     }
 

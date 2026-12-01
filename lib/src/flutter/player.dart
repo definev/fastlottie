@@ -196,12 +196,8 @@ class FastLottiePlayer extends ChangeNotifier {
     }
     final entry = _rasterEntry;
     if (entry != null && !entry.retired) {
-      var total = 0;
-      final front = entry.renderingImage;
-      if (front != null) total += front.width * front.height * 4;
-      final back = entry.backgroundImage;
-      if (back != null) total += back.width * back.height * 4;
-      return total;
+      return (entry.rendering?.byteSize ?? 0) +
+          (entry.background?.byteSize ?? 0);
     }
     return 0;
   }
@@ -448,27 +444,69 @@ class FastLottiePlayer extends ChangeNotifier {
         _layoutDpr = devicePixelRatio;
         _layoutScale = scale;
       }
-      final (image, entry, slotOffsetY) = shared._lookup(
+      final (strip, entry, slot) = shared._lookup(
         this,
         pixels,
         rasterRelative,
         requestRaster: requestRaster,
       );
-      if (image != null) {
+      if (strip != null) {
+        final image = strip.image;
+        if (image == null || strip.isEmpty) {
+          _sceneState = null;
+          composition.discardPreparedScene();
+          return;
+        }
         final pw = entry?.key.$2.width ?? image.width.toDouble();
         final ph = entry?.key.$2.height ?? image.height.toDouble();
         final sx = pw / c.width;
         final sy = ph / c.height;
+        final physLeft = source.left * sx;
+        final physTop = source.top * sy;
+        final physRight = source.right * sx;
+        final physBottom = source.bottom * sy;
+        final visLeft = math.max(physLeft, strip.cropX.toDouble());
+        final visTop = math.max(physTop, strip.cropY.toDouble());
+        final visRight = math.min(
+          physRight,
+          (strip.cropX + strip.cropW).toDouble(),
+        );
+        final visBottom = math.min(
+          physBottom,
+          (strip.cropY + strip.cropH).toDouble(),
+        );
+        if (visRight <= visLeft || visBottom <= visTop) {
+          _sceneState = null;
+          composition.discardPreparedScene();
+          return;
+        }
+        final slotOffsetY = strip.slotOffsetY(slot);
+        final Rect dstRect;
+        if (visLeft == physLeft &&
+            visTop == physTop &&
+            visRight == physRight &&
+            visBottom == physBottom) {
+          dstRect = target;
+        } else {
+          final invPhysW = target.width / (physRight - physLeft);
+          final invPhysH = target.height / (physBottom - physTop);
+          dstRect = Rect.fromLTRB(
+            target.left + (visLeft - physLeft) * invPhysW,
+            target.top + (visTop - physTop) * invPhysH,
+            target.left + (visRight - physLeft) * invPhysW,
+            target.top + (visBottom - physTop) * invPhysH,
+          );
+        }
         try {
           canvas.drawImageRect(
             image,
             Rect.fromLTRB(
-              source.left * sx,
-              slotOffsetY + source.top * sy,
-              source.right * sx,
-              slotOffsetY + source.bottom * sy,
+              visLeft - strip.cropX,
+              slotOffsetY + (visTop - strip.cropY),
+              visRight - strip.cropX,
+              slotOffsetY + (visBottom - strip.cropY),
             ),
-            target,
+            dstRect,
             shared._paintForScale(scale, filterQuality),
           );
           _sceneState = null;
@@ -614,7 +652,7 @@ class FastLottiePlayer extends ChangeNotifier {
     final entry = _rasterEntry;
     if (entry == null ||
         entry.retired ||
-        entry.renderingImage != null ||
+        entry.rendering != null ||
         entry.rasterError != null ||
         (!entry.queuedForRaster && entry.inFlightStripStart < 0)) {
       return Future<void>.value();
@@ -636,7 +674,7 @@ class FastLottiePlayer extends ChangeNotifier {
           shared._disposed ||
           current == null ||
           current.retired ||
-          current.renderingImage != null ||
+          current.rendering != null ||
           current.rasterError != null ||
           (!current.queuedForRaster && current.inFlightStripStart < 0)) {
         finish();

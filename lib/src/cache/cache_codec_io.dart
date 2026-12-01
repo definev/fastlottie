@@ -138,3 +138,298 @@ final Uint32List _encodeMetaScratch = Uint32List(4);
     fpLo: _encodeMetaScratch[3],
   );
 }
+
+@Native<Int32 Function(Pointer<Uint32>, Int32, Int32, Int32, Pointer<Int32>)>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fastlottie_find_nonzero_bbox',
+  isLeaf: true,
+)
+external int _findNonZeroBboxNative(
+  Pointer<Uint32> pixels,
+  int pixelOffset,
+  int width,
+  int height,
+  Pointer<Int32> outBounds4,
+);
+
+@Native<
+  Void Function(
+    Pointer<Uint32>,
+    Int32,
+    Int32,
+    Pointer<Uint32>,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fastlottie_copy_cropped_u32',
+  isLeaf: true,
+)
+external void _copyCroppedU32Native(
+  Pointer<Uint32> src,
+  int srcBaseOffset,
+  int srcStride,
+  Pointer<Uint32> dst,
+  int dstBaseOffset,
+  int dstStride,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+);
+
+@Native<Int32 Function(Pointer<Uint32>, Int32, Pointer<Uint32>, Int32, Int32)>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fastlottie_pixels_equal_u32',
+  isLeaf: true,
+)
+external int _pixelsEqualU32Native(
+  Pointer<Uint32> a,
+  int aOffset,
+  Pointer<Uint32> b,
+  int bOffset,
+  int count,
+);
+
+final Int32List _bboxScratch = Int32List(4);
+
+/// Finds inclusive non-zero pixel bounds `{minX, minY, maxX, maxY}` in
+/// `pixels[pixelOffset .. pixelOffset + width * height)`.
+({bool isEmpty, int minX, int minY, int maxX, int maxY}) findNonZeroBboxU32(
+  Uint32List pixels,
+  int width,
+  int height, [
+  int pixelOffset = 0,
+]) {
+  final pxCount = width * height;
+  if (width <= 0 ||
+      height <= 0 ||
+      pixelOffset < 0 ||
+      pixelOffset + pxCount > pixels.length) {
+    return (isEmpty: true, minX: 0, minY: 0, maxX: 0, maxY: 0);
+  }
+  if (isSimdSupported && pxCount <= (nativeCacheMaxBytes >> 2)) {
+    final nonEmpty = _findNonZeroBboxNative(
+      pixels.address,
+      pixelOffset,
+      width,
+      height,
+      _bboxScratch.address,
+    );
+    if (nonEmpty == 0) {
+      return (isEmpty: true, minX: 0, minY: 0, maxX: 0, maxY: 0);
+    }
+    return (
+      isEmpty: false,
+      minX: _bboxScratch[0],
+      minY: _bboxScratch[1],
+      maxX: _bboxScratch[2],
+      maxY: _bboxScratch[3],
+    );
+  }
+  return _findNonZeroBboxU32Dart(pixels, pixelOffset, width, height);
+}
+
+({bool isEmpty, int minX, int minY, int maxX, int maxY})
+_findNonZeroBboxU32Dart(Uint32List pixels, int base, int width, int height) {
+  var minY = 0;
+  while (minY < height) {
+    final rowStart = base + minY * width;
+    final rowEnd = rowStart + width;
+    var found = false;
+    for (var i = rowStart; i < rowEnd; i++) {
+      if (pixels[i] != 0) {
+        found = true;
+        break;
+      }
+    }
+    if (found) break;
+    minY++;
+  }
+  if (minY == height) {
+    return (isEmpty: true, minX: 0, minY: 0, maxX: 0, maxY: 0);
+  }
+  var maxY = height - 1;
+  while (maxY > minY) {
+    final rowStart = base + maxY * width;
+    final rowEnd = rowStart + width;
+    var found = false;
+    for (var i = rowStart; i < rowEnd; i++) {
+      if (pixels[i] != 0) {
+        found = true;
+        break;
+      }
+    }
+    if (found) break;
+    maxY--;
+  }
+  var minX = width - 1;
+  var maxX = 0;
+  for (var y = minY; y <= maxY; y++) {
+    final rowStart = base + y * width;
+    for (var x = 0; x < minX; x++) {
+      if (pixels[rowStart + x] != 0) {
+        minX = x;
+        break;
+      }
+    }
+    for (var x = width - 1; x > maxX; x--) {
+      if (pixels[rowStart + x] != 0) {
+        maxX = x;
+        break;
+      }
+    }
+    if (minX == 0 && maxX == width - 1) break;
+  }
+  return (isEmpty: false, minX: minX, minY: minY, maxX: maxX, maxY: maxY);
+}
+
+/// Finds inclusive non-zero pixel bounds from a BGRA8888 `Uint8List`.
+({bool isEmpty, int minX, int minY, int maxX, int maxY}) findNonZeroBboxBgra(
+  Uint8List bgra,
+  int width,
+  int height,
+) {
+  final pxCount = width * height;
+  final byteCount = pxCount << 2;
+  if (width <= 0 || height <= 0 || bgra.length < byteCount) {
+    return (isEmpty: true, minX: 0, minY: 0, maxX: 0, maxY: 0);
+  }
+  if ((bgra.offsetInBytes & 3) == 0) {
+    final u32 = bgra.buffer.asUint32List(bgra.offsetInBytes, pxCount);
+    return findNonZeroBboxU32(u32, width, height);
+  }
+  var minY = 0;
+  final rowBytes = width << 2;
+  while (minY < height) {
+    final start = minY * rowBytes;
+    final end = start + rowBytes;
+    var found = false;
+    for (var i = start; i < end; i++) {
+      if (bgra[i] != 0) {
+        found = true;
+        break;
+      }
+    }
+    if (found) break;
+    minY++;
+  }
+  if (minY == height) {
+    return (isEmpty: true, minX: 0, minY: 0, maxX: 0, maxY: 0);
+  }
+  var maxY = height - 1;
+  while (maxY > minY) {
+    final start = maxY * rowBytes;
+    final end = start + rowBytes;
+    var found = false;
+    for (var i = start; i < end; i++) {
+      if (bgra[i] != 0) {
+        found = true;
+        break;
+      }
+    }
+    if (found) break;
+    maxY--;
+  }
+  var minX = width - 1;
+  var maxX = 0;
+  for (var y = minY; y <= maxY; y++) {
+    final rowStart = y * rowBytes;
+    for (var x = 0; x < minX; x++) {
+      final p = rowStart + (x << 2);
+      if ((bgra[p] | bgra[p + 1] | bgra[p + 2] | bgra[p + 3]) != 0) {
+        minX = x;
+        break;
+      }
+    }
+    for (var x = width - 1; x > maxX; x--) {
+      final p = rowStart + (x << 2);
+      if ((bgra[p] | bgra[p + 1] | bgra[p + 2] | bgra[p + 3]) != 0) {
+        maxX = x;
+        break;
+      }
+    }
+    if (minX == 0 && maxX == width - 1) break;
+  }
+  return (isEmpty: false, minX: minX, minY: minY, maxX: maxX, maxY: maxY);
+}
+
+void copyCroppedU32(
+  Uint32List src,
+  int srcBaseOffset,
+  int srcStride,
+  Uint32List dst,
+  int dstBaseOffset,
+  int dstStride,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+) {
+  if (cropW <= 0 || cropH <= 0) return;
+  if (isSimdSupported &&
+      cropW * cropH <= (nativeCacheMaxBytes >> 2) &&
+      srcBaseOffset >= 0 &&
+      dstBaseOffset >= 0 &&
+      cropX >= 0 &&
+      cropY >= 0 &&
+      srcStride >= cropX + cropW &&
+      dstStride >= cropW &&
+      srcBaseOffset + (cropY + cropH - 1) * srcStride + cropX + cropW <=
+          src.length &&
+      dstBaseOffset + (cropH - 1) * dstStride + cropW <= dst.length) {
+    _copyCroppedU32Native(
+      src.address,
+      srcBaseOffset,
+      srcStride,
+      dst.address,
+      dstBaseOffset,
+      dstStride,
+      cropX,
+      cropY,
+      cropW,
+      cropH,
+    );
+    return;
+  }
+  for (var y = 0; y < cropH; y++) {
+    final s = srcBaseOffset + (cropY + y) * srcStride + cropX;
+    final d = dstBaseOffset + y * dstStride;
+    dst.setRange(d, d + cropW, src, s);
+  }
+}
+
+bool pixelsEqualU32(
+  Uint32List a,
+  int aOffset,
+  Uint32List b,
+  int bOffset,
+  int count,
+) {
+  if (count <= 0) return true;
+  if (aOffset < 0 ||
+      bOffset < 0 ||
+      aOffset + count > a.length ||
+      bOffset + count > b.length) {
+    return false;
+  }
+  if (isSimdSupported && count <= (nativeCacheMaxBytes >> 2)) {
+    return _pixelsEqualU32Native(
+          a.address,
+          aOffset,
+          b.address,
+          bOffset,
+          count,
+        ) !=
+        0;
+  }
+  for (var i = 0; i < count; i++) {
+    if (a[aOffset + i] != b[bOffset + i]) return false;
+  }
+  return true;
+}

@@ -105,7 +105,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     // Keep first-image work cancelable during viewport churn; cold entries
     // spread across idle workers via shardForKey. Once an entry has an image,
     // allow 2-deep per native shard so lookahead stays fed.
-    final shardLimit = kIsWeb || entry.renderingImage == null ? 1 : 2;
+    final shardLimit = kIsWeb || entry.rendering == null ? 1 : 2;
     if ((_activeWorkerShards[shard] ?? 0) >= shardLimit) return false;
     if (!kIsWeb) return true;
     // Multiple browser workers can fail asynchronously. Keep new inline
@@ -139,14 +139,14 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     if (notifyInFlight) {
       for (final entry in _inFlightShards.keys) {
         if (!entry.retired &&
-            entry.renderingImage == null &&
+            entry.rendering == null &&
             entry.users.isNotEmpty) {
           cleared.add(entry);
         }
       }
       for (final entry in _awaitingImages) {
         if (!entry.retired &&
-            entry.renderingImage == null &&
+            entry.rendering == null &&
             entry.users.isNotEmpty) {
           cleared.add(entry);
         }
@@ -195,7 +195,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     }
     if (entry.pendingStripStart >= 0) {
       if (entry.desiredFrameIndex >= 0 &&
-          (entry.queuedHighPriority || entry.renderingImage == null)) {
+          (entry.queuedHighPriority || entry.rendering == null)) {
         final start = _stripStartFor(entry, entry.desiredFrameIndex);
         entry.pendingStripStart = start;
         entry.pendingStripCount = _stripCountFor(
@@ -218,7 +218,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
         );
       }
     }
-    if (entry.renderingImage == null &&
+    if (entry.rendering == null &&
         entry.inFlightStripStart < 0 &&
         !entry.queuedForRaster &&
         entry.desiredFrameIndex >= 0 &&
@@ -239,7 +239,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
 
   bool _needsFirstFrame(_RasterEntry entry) =>
       cache.progressiveFirstFrame &&
-      entry.renderingImage == null &&
+      entry.rendering == null &&
       entry.framesPerStrip > 1 &&
       entry.totalFrames > entry.framesPerStrip;
 
@@ -308,9 +308,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
         player._rasterRejectedKey = null;
       }
     }
-    if (entry.renderingImage != null ||
-        entry.retired ||
-        entry.rasterError != null) {
+    if (entry.rendering != null || entry.retired || entry.rasterError != null) {
       return;
     }
     workerPool.touchDiskEntry(entry.entryKey);
@@ -322,14 +320,13 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     }
   }
 
-  (ui.Image?, _RasterEntry?, int) lookup(
+  (_StripBuffer?, _RasterEntry?, int) lookup(
     FastLottiePlayer player,
     Size rawPixels,
     double relative, {
     required bool requestRaster,
   }) {
     final keySize = FastLottieRasterCache._rasterPixelSize(rawPixels);
-    final ph = keySize.height.toInt();
     final c = player.composition;
     final poster = player.rasterMode == FastLottieRasterMode.poster;
     final rateKey = poster || c.isStatic
@@ -375,101 +372,72 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
 
     workerPool.touchDiskEntry(entry.entryKey);
 
-    int offsetYForSlot(int slot) =>
-        entry!.framesPerStrip <= 1 ? 0 : slot * (ph + 1);
-
     // 1. Exact front-buffer hit.
-    if (entry.renderingImage != null &&
-        _stripContains(
-          entry.renderingStripStart,
-          entry.renderingStripCount,
-          index,
-        )) {
+    final front = entry.rendering;
+    if (front != null && _stripContains(front.start, front.count, index)) {
       if (entry.desiredFrameIndex >= 0 && index != entry.desiredFrameIndex) {
         entry.hasPlayedAdvance = true;
       }
       entry.desiredFrameIndex = index;
-      final slot = index - entry.renderingStripStart;
+      final slot = index - front.start;
       entry.lastRenderingSlot = slot;
       cache._hits++;
       if (requestRaster &&
           !entry.poster &&
-          total > entry.renderingStripCount &&
+          total > front.count &&
           entry.hasPlayedAdvance) {
         final nextStart = _nextStripStart(
           entry,
-          entry.renderingStripStart,
-          entry.renderingStripCount,
+          front.start,
+          front.count,
           total,
         );
         _ensurePrefetch(entry, nextStart);
       }
-      return (entry.renderingImage, entry, offsetYForSlot(slot));
+      return (front, entry, slot);
     }
 
     // 2. O(1) Back-buffer pointer swap when lookahead strip matches.
-    if (entry.backgroundImage != null &&
-        _stripContains(
-          entry.backgroundStripStart,
-          entry.backgroundStripCount,
-          index,
-        )) {
-      final promoted = entry.backgroundImage!;
-      final displaced = entry.renderingImage;
-      entry.renderingImage = promoted;
-      entry.renderingStripStart = entry.backgroundStripStart;
-      entry.renderingStripCount = entry.backgroundStripCount;
-      entry.backgroundImage = null;
-      entry.backgroundStripStart = -1;
-      entry.backgroundStripCount = 0;
+    final back = entry.background;
+    if (back != null && _stripContains(back.start, back.count, index)) {
+      final displaced = entry.rendering;
+      entry.rendering = back;
+      entry.background = null;
       entry.desiredFrameIndex = index;
-      final slot = index - entry.renderingStripStart;
+      final slot = index - back.start;
       entry.lastRenderingSlot = slot;
       entry.hasPlayedAdvance = true;
       cache._bufferSwaps++;
       cache._hits++;
 
-      if (displaced != null) {
-        final dBytes = displaced.width * displaced.height * 4;
+      final displacedImg = displaced?.image;
+      if (displacedImg != null) {
+        final dBytes = displaced!.byteSize;
         cache._bytes -= dBytes;
-        cache._enqueueDisposal(displaced, dBytes);
+        cache._enqueueDisposal(displacedImg, dBytes);
       }
-      if (requestRaster && !entry.poster && total > entry.renderingStripCount) {
-        final nextStart = _nextStripStart(
-          entry,
-          entry.renderingStripStart,
-          entry.renderingStripCount,
-          total,
-        );
+      if (requestRaster && !entry.poster && total > back.count) {
+        final nextStart = _nextStripStart(entry, back.start, back.count, total);
         _ensurePrefetch(entry, nextStart);
       }
-      return (promoted, entry, offsetYForSlot(slot));
+      return (back, entry, slot);
     }
 
     // 3. Miss on exact index (seek, startup, or worker still in flight).
     cache._misses++;
-    if (entry.renderingImage != null &&
-        !_stripContains(
-          entry.renderingStripStart,
-          entry.renderingStripCount,
-          index,
-        )) {
+    if (front != null && !_stripContains(front.start, front.count, index)) {
       entry.hasPlayedAdvance = true;
     }
     if (requestRaster &&
-        entry.backgroundImage != null &&
-        !_stripContains(
-          entry.backgroundStripStart,
-          entry.backgroundStripCount,
-          index,
-        )) {
-      final stale = entry.backgroundImage!;
-      entry.backgroundImage = null;
-      entry.backgroundStripStart = -1;
-      entry.backgroundStripCount = 0;
-      final sBytes = stale.width * stale.height * 4;
-      cache._bytes -= sBytes;
-      cache._enqueueDisposal(stale, sBytes);
+        back != null &&
+        !_stripContains(back.start, back.count, index)) {
+      entry.background = null;
+      final staleImg = back.image;
+      if (staleImg != null) {
+        final sBytes = back.byteSize;
+        cache._bytes -= sBytes;
+        cache._enqueueDisposal(staleImg, sBytes);
+      }
     }
 
     entry.desiredFrameIndex = index;
@@ -481,12 +449,9 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
 
     // If a valid front buffer already exists, hold the last rendered slot
     // to avoid stalling the UI thread with costly vector rasterization.
-    if (entry.renderingImage != null && entry.renderingStripCount > 0) {
-      final fallbackSlot = entry.lastRenderingSlot.clamp(
-        0,
-        entry.renderingStripCount - 1,
-      );
-      return (entry.renderingImage, entry, offsetYForSlot(fallbackSlot));
+    if (front != null && front.count > 0) {
+      final fallbackSlot = entry.lastRenderingSlot.clamp(0, front.count - 1);
+      return (front, entry, fallbackSlot);
     }
 
     return (null, null, 0);
@@ -499,12 +464,8 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
         entry.users.isEmpty) {
       return;
     }
-    if (entry.backgroundImage != null &&
-        _stripContains(
-          entry.backgroundStripStart,
-          entry.backgroundStripCount,
-          nextStart,
-        )) {
+    final back = entry.background;
+    if (back != null && _stripContains(back.start, back.count, nextStart)) {
       return;
     }
     if (entry.inFlightStripStart == nextStart &&
@@ -535,7 +496,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
       // an urgent miss supersedes it (e.g. seek or fast scroll); on cold start
       // let the initial strip finish rather than starving first-frame delivery.
       if (highPriority &&
-          entry.renderingImage != null &&
+          entry.rendering != null &&
           entry.inFlightStripCount > 1 &&
           !_stripContains(
             entry.inFlightStripStart,
@@ -680,6 +641,12 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     required int transferBytes,
     required int fpHi,
     required int fpLo,
+    required int cropX,
+    required int cropY,
+    required int cropW,
+    required int cropH,
+    required int uniqueCount,
+    required Uint8List? slotMap,
   }) {
     entry.retriedWorkerFailure = false;
     if (fastlottieTelemetryEnabled) {
@@ -703,17 +670,14 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     }
 
     // If the entry was demoted to a smaller strip size while in flight,
-    // skip GPU upload of the oversized texture (worker LZ4/disk cache
-    // already recorded the rendered frames) and schedule the new strip.
+    // skip GPU upload of the oversized texture (worker cache already recorded
+    // the rendered frames) and schedule the new strip.
     if (dispatchedGen != entry.stripGeneration) {
       if (entry.pendingStripStart < 0 && entry.desiredFrameIndex >= 0) {
         final desired = entry.desiredFrameIndex;
-        if (entry.renderingImage == null ||
-            !_stripContains(
-              entry.renderingStripStart,
-              entry.renderingStripCount,
-              desired,
-            )) {
+        final front = entry.rendering;
+        if (front == null ||
+            !_stripContains(front.start, front.count, desired)) {
           final start = _stripStartFor(entry, desired);
           entry.pendingStripStart = start;
           entry.pendingStripCount = _stripCountFor(
@@ -731,16 +695,10 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     // Skip expensive GPU upload if a front buffer already exists and
     // caller moved past this strip (unless it matches next lookahead).
     final total = entry.totalFrames;
+    final front = entry.rendering;
     final expectedLookahead =
-        entry.renderingImage != null &&
-            !entry.poster &&
-            total > entry.renderingStripCount
-        ? _nextStripStart(
-            entry,
-            entry.renderingStripStart,
-            entry.renderingStripCount,
-            total,
-          )
+        front != null && !entry.poster && total > front.count
+        ? _nextStripStart(entry, front.start, front.count, total)
         : -1;
     final wantedNow = _stripContains(
       stripStart,
@@ -751,8 +709,33 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
         entry.pendingStripStart >= 0 &&
         entry.pendingStripStart != stripStart &&
         (entry.queuedHighPriority || stripStart != expectedLookahead);
-    if (entry.renderingImage != null && queuedOverride && !wantedNow) {
+    if (front != null && queuedOverride && !wantedNow) {
       _finishJob(entry, scheduleFollowup: true);
+      return;
+    }
+
+    // Zero-texture fast path for all-transparent strips.
+    if (cropW <= 0 ||
+        cropH <= 0 ||
+        uniqueCount <= 0 ||
+        stripWidth <= 0 ||
+        stripHeight <= 0) {
+      _onImageDecoded(
+        entry,
+        stripStart,
+        stripCount,
+        dispatchedGen,
+        null,
+        cropX: 0,
+        cropY: 0,
+        cropW: 0,
+        cropH: 0,
+        uniqueCount: 0,
+        slotMap: null,
+        fpHi: 0,
+        fpLo: 0,
+        fromDecodeQueue: false,
+      );
       return;
     }
 
@@ -761,8 +744,8 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
           cache.deduplicateImageUploads && (fpHi != 0 || fpLo != 0);
       final previous = hasFingerprint ? _duplicateFrames[entry] : null;
       if (previous != null &&
-          (identical(previous.$3, entry.renderingImage) ||
-              identical(previous.$3, entry.backgroundImage)) &&
+          (identical(previous.$3, entry.rendering?.image) ||
+              identical(previous.$3, entry.background?.image)) &&
           previous.$3.width == stripWidth &&
           previous.$3.height == stripHeight &&
           previous.$1 == fpHi &&
@@ -775,6 +758,12 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
           stripCount,
           dispatchedGen,
           image,
+          cropX: cropX,
+          cropY: cropY,
+          cropW: cropW,
+          cropH: cropH,
+          uniqueCount: uniqueCount,
+          slotMap: slotMap,
           fpHi: fpHi,
           fpLo: fpLo,
           fromDecodeQueue: false,
@@ -801,6 +790,12 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
           stripCount,
           dispatchedGen,
           image,
+          cropX: cropX,
+          cropY: cropY,
+          cropW: cropW,
+          cropH: cropH,
+          uniqueCount: uniqueCount,
+          slotMap: slotMap,
           fpHi: hasFingerprint ? fpHi : 0,
           fpLo: hasFingerprint ? fpLo : 0,
         ),
@@ -819,13 +814,11 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     entry.retriedWorkerFailure = true;
     if (entry.pendingStripStart < 0) {
       final desired = entry.desiredFrameIndex;
+      final front = entry.rendering;
       final start =
           desired >= 0 &&
-              !_stripContains(
-                entry.renderingStripStart,
-                entry.renderingStripCount,
-                desired,
-              )
+              (front == null ||
+                  !_stripContains(front.start, front.count, desired))
           ? _stripStartFor(entry, desired)
           : _stripStartFor(entry, entry.inFlightStripStart);
       entry.pendingStripStart = start;
@@ -864,13 +857,20 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     int stripStart,
     int stripCount,
     int dispatchedGen,
-    ui.Image image, {
+    ui.Image? image, {
+    required int cropX,
+    required int cropY,
+    required int cropW,
+    required int cropH,
+    required int uniqueCount,
+    required Uint8List? slotMap,
     int fpHi = 0,
     int fpLo = 0,
     bool fromDecodeQueue = true,
   }) {
-    if (fromDecodeQueue && !_disposed) {
-      cache._recordFrameUpload(image.width * image.height * 4);
+    final imgBytes = image == null ? 0 : image.width * image.height * 4;
+    if (fromDecodeQueue && !_disposed && image != null) {
+      cache._recordFrameUpload(imgBytes);
     }
     if (fastlottieTelemetryEnabled) {
       final decodeStartedMicros = _decodeStarts!.remove(entry);
@@ -884,16 +884,17 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
         entry.retired ||
         entry.users.isEmpty ||
         dispatchedGen != entry.stripGeneration) {
-      image.dispose();
+      image?.dispose();
       final active = !_disposed && !entry.retired && entry.users.isNotEmpty;
+      final front = entry.rendering;
       if (active &&
           dispatchedGen != entry.stripGeneration &&
           entry.pendingStripStart < 0 &&
           entry.desiredFrameIndex >= 0 &&
-          (entry.renderingImage == null ||
+          (front == null ||
               !_stripContains(
-                entry.renderingStripStart,
-                entry.renderingStripCount,
+                front.start,
+                front.count,
                 entry.desiredFrameIndex,
               ))) {
         final start = _stripStartFor(entry, entry.desiredFrameIndex);
@@ -909,37 +910,39 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
       return;
     }
 
-    final imgBytes = image.width * image.height * 4;
     final total = entry.totalFrames;
+    final front = entry.rendering;
     final wantedNow = _stripContains(
       stripStart,
       stripCount,
       entry.desiredFrameIndex,
     );
-    final isEmptyFront = entry.renderingImage == null;
-    final expectedNext =
-        entry.renderingImage != null &&
-            !entry.poster &&
-            total > entry.renderingStripCount
-        ? _nextStripStart(
-            entry,
-            entry.renderingStripStart,
-            entry.renderingStripCount,
-            total,
-          )
+    final isEmptyFront = front == null;
+    final expectedNext = front != null && !entry.poster && total > front.count
+        ? _nextStripStart(entry, front.start, front.count, total)
         : -1;
     final isLookahead =
         !entry.poster &&
         total > 1 &&
-        entry.renderingImage != null &&
+        front != null &&
         stripStart == expectedNext &&
         !wantedNow;
 
+    final nextStrip = _StripBuffer(
+      image: image,
+      start: stripStart,
+      count: stripCount,
+      cropX: cropX,
+      cropY: cropY,
+      cropW: cropW,
+      cropH: cropH,
+      uniqueCount: uniqueCount,
+      slotMap: slotMap,
+    );
+
     if (isEmptyFront || wantedNow) {
-      final displaced = entry.renderingImage;
-      entry.renderingImage = image;
-      entry.renderingStripStart = stripStart;
-      entry.renderingStripCount = stripCount;
+      final displaced = entry.rendering;
+      entry.rendering = nextStrip;
       if (wantedNow) {
         entry.lastRenderingSlot = (entry.desiredFrameIndex - stripStart).clamp(
           0,
@@ -952,76 +955,77 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
       cache._renderedFrames += stripCount;
       if (displaced != null) {
         cache._bufferSwaps++;
-        final dBytes = displaced.width * displaced.height * 4;
-        cache._bytes -= dBytes;
-        cache._enqueueDisposal(displaced, dBytes);
+        final displacedImg = displaced.image;
+        if (displacedImg != null) {
+          final dBytes = displaced.byteSize;
+          cache._bytes -= dBytes;
+          cache._enqueueDisposal(displacedImg, dBytes);
+        }
       }
       _notifyUsers(entry);
 
       if (!entry.poster &&
-          total > entry.renderingStripCount &&
+          total > stripCount &&
           entry.hasPlayedAdvance &&
           entry.pendingStripStart < 0) {
         final nextStart = _nextStripStart(entry, stripStart, stripCount, total);
-        if (entry.backgroundImage == null ||
-            !_stripContains(
-              entry.backgroundStripStart,
-              entry.backgroundStripCount,
-              nextStart,
-            )) {
+        final back = entry.background;
+        if (back == null ||
+            !_stripContains(back.start, back.count, nextStart)) {
           entry.pendingStripStart = nextStart;
           entry.pendingStripCount = _stripCountFor(entry, nextStart, total);
         }
       }
     } else if (isLookahead) {
-      final oldBack = entry.backgroundImage;
-      entry.backgroundImage = image;
-      entry.backgroundStripStart = stripStart;
-      entry.backgroundStripCount = stripCount;
+      final oldBack = entry.background;
+      entry.background = nextStrip;
       cache._bytes += imgBytes;
       cache._renderedFrames += stripCount;
-      if (oldBack != null) {
-        final oBytes = oldBack.width * oldBack.height * 4;
+      final oldBackImg = oldBack?.image;
+      if (oldBackImg != null) {
+        final oBytes = oldBack!.byteSize;
         cache._bytes -= oBytes;
-        cache._enqueueDisposal(oldBack, oBytes);
+        cache._enqueueDisposal(oldBackImg, oBytes);
       }
-    } else if (!(_stripContains(
-          entry.renderingStripStart,
-          entry.renderingStripCount,
+    } else if (!_stripContains(
+          front.start,
+          front.count,
           entry.desiredFrameIndex,
-        )) &&
+        ) &&
         (entry.pendingStripStart < 0 ||
             entry.pendingStripStart == stripStart)) {
-      final displaced = entry.renderingImage;
-      entry.renderingImage = image;
-      entry.renderingStripStart = stripStart;
-      entry.renderingStripCount = stripCount;
+      final displaced = entry.rendering;
+      entry.rendering = nextStrip;
       entry.lastRenderingSlot = 0;
       cache._bytes += imgBytes;
       cache._renderedFrames += stripCount;
       if (displaced != null) {
         cache._bufferSwaps++;
-        final dBytes = displaced.width * displaced.height * 4;
-        cache._bytes -= dBytes;
-        cache._enqueueDisposal(displaced, dBytes);
+        final displacedImg = displaced.image;
+        if (displacedImg != null) {
+          final dBytes = displaced.byteSize;
+          cache._bytes -= dBytes;
+          cache._enqueueDisposal(displacedImg, dBytes);
+        }
       }
       _notifyUsers(entry);
     } else {
-      image.dispose();
+      image?.dispose();
     }
 
-    if ((fpHi != 0 || fpLo != 0) &&
+    if (image != null &&
+        (fpHi != 0 || fpLo != 0) &&
         !_disposed &&
         !entry.retired &&
         entry.users.isNotEmpty &&
-        (identical(image, entry.renderingImage) ||
-            identical(image, entry.backgroundImage))) {
+        (identical(image, entry.rendering?.image) ||
+            identical(image, entry.background?.image))) {
       _rememberDuplicate(entry, fpHi, fpLo, image);
     } else {
       final current = _duplicateFrames[entry];
       if (current != null &&
-          !identical(current.$3, entry.renderingImage) &&
-          !identical(current.$3, entry.backgroundImage)) {
+          !identical(current.$3, entry.rendering?.image) &&
+          !identical(current.$3, entry.background?.image)) {
         _forgetDuplicate(entry);
       }
     }
@@ -1047,6 +1051,8 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     entry.pendingStripCount = 0;
     entry.queuedHighPriority = false;
 
+    final front = entry.rendering;
+    final back = entry.background;
     if (scheduleFollowup &&
         !_disposed &&
         cache._enabled &&
@@ -1054,18 +1060,15 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
         entry.rasterError == null &&
         entry.users.isNotEmpty &&
         nextPending >= 0 &&
-        !_coversStrip(
-          entry.renderingStripStart,
-          entry.renderingStripCount,
-          nextPending,
-          nextPendingCount,
-        ) &&
-        !(entry.backgroundImage != null &&
-            _stripContains(
-              entry.backgroundStripStart,
-              entry.backgroundStripCount,
+        !(front != null &&
+            _coversStrip(
+              front.start,
+              front.count,
               nextPending,
-            ))) {
+              nextPendingCount,
+            )) &&
+        !(back != null &&
+            _stripContains(back.start, back.count, nextPending))) {
       final resolvedCount = nextPendingCount > 0
           ? nextPendingCount
           : _stripCountFor(entry, nextPending, entry.totalFrames);
@@ -1075,7 +1078,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
         resolvedCount,
         highPriority:
             wasHigh ||
-            entry.renderingImage == null ||
+            front == null ||
             _stripContains(nextPending, resolvedCount, entry.desiredFrameIndex),
       );
     }
@@ -1083,7 +1086,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
         !entry.retired &&
         entry.rasterError == null &&
         entry.users.isNotEmpty &&
-        entry.renderingImage == null &&
+        entry.rendering == null &&
         entry.inFlightStripStart < 0 &&
         !entry.queuedForRaster) {
       scheduleMicrotask(() {
@@ -1136,19 +1139,12 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
             : _stripCountFor(entry, idx, entry.totalFrames);
         entry.pendingStripStart = -1;
         entry.pendingStripCount = 0;
+        final front = entry.rendering;
+        final back = entry.background;
         if (idx < 0 ||
-            _coversStrip(
-              entry.renderingStripStart,
-              entry.renderingStripCount,
-              idx,
-              count,
-            ) ||
-            (entry.backgroundImage != null &&
-                _stripContains(
-                  entry.backgroundStripStart,
-                  entry.backgroundStripCount,
-                  idx,
-                ))) {
+            (front != null &&
+                _coversStrip(front.start, front.count, idx, count)) ||
+            (back != null && _stripContains(back.start, back.count, idx))) {
           continue;
         }
         _dispatchEntryStrip(entry, idx, count);
