@@ -676,26 +676,28 @@ class FastLottieRasterCache {
       _demotableEntries.add(entry);
     }
 
-    final bg = entry.backgroundImage;
+    final bg = entry.background;
     if (bg != null) {
-      final bBytes = bg.width * bg.height * 4;
-      _bytes -= bBytes;
-      _enqueueDisposal(bg, bBytes);
-      entry.backgroundImage = null;
-      entry.backgroundStripStart = -1;
-      entry.backgroundStripCount = 0;
+      final bgImg = bg.image;
+      if (bgImg != null) {
+        final bBytes = bg.byteSize;
+        _bytes -= bBytes;
+        _enqueueDisposal(bgImg, bBytes);
+      }
+      entry.background = null;
     }
 
-    final front = entry.renderingImage;
+    final front = entry.rendering;
     if (front != null) {
-      final fBytes = front.width * front.height * 4;
+      final fBytes = front.byteSize;
       // The retained front must fit in one buffer so lookahead can use the other.
       if (fBytes > _stripBufferBytes(pw, ph, newK)) {
-        _bytes -= fBytes;
-        _enqueueDisposal(front, fBytes);
-        entry.renderingImage = null;
-        entry.renderingStripStart = -1;
-        entry.renderingStripCount = 0;
+        final frontImg = front.image;
+        if (frontImg != null) {
+          _bytes -= fBytes;
+          _enqueueDisposal(frontImg, fBytes);
+        }
+        entry.rendering = null;
         entry.lastRenderingSlot = 0;
       }
     }
@@ -704,23 +706,25 @@ class FastLottieRasterCache {
   }
 
   void _releaseFailedEntryResources(_RasterEntry entry) {
-    final bg = entry.backgroundImage;
+    final bg = entry.background;
     if (bg != null) {
-      final bBytes = bg.width * bg.height * 4;
-      _bytes -= bBytes;
-      _enqueueDisposal(bg, bBytes);
-      entry.backgroundImage = null;
-      entry.backgroundStripStart = -1;
-      entry.backgroundStripCount = 0;
+      final bgImg = bg.image;
+      if (bgImg != null) {
+        final bBytes = bg.byteSize;
+        _bytes -= bBytes;
+        _enqueueDisposal(bgImg, bBytes);
+      }
+      entry.background = null;
     }
-    final front = entry.renderingImage;
+    final front = entry.rendering;
     if (front != null) {
-      final fBytes = front.width * front.height * 4;
-      _bytes -= fBytes;
-      _enqueueDisposal(front, fBytes);
-      entry.renderingImage = null;
-      entry.renderingStripStart = -1;
-      entry.renderingStripCount = 0;
+      final frontImg = front.image;
+      if (frontImg != null) {
+        final fBytes = front.byteSize;
+        _bytes -= fBytes;
+        _enqueueDisposal(frontImg, fBytes);
+      }
+      entry.rendering = null;
       entry.lastRenderingSlot = 0;
     }
     final oldWeight = entry.weight;
@@ -768,7 +772,7 @@ class FastLottieRasterCache {
     _coordinator.onEntryReleased(entry);
   }
 
-  (ui.Image?, _RasterEntry?, int) _lookup(
+  (_StripBuffer?, _RasterEntry?, int) _lookup(
     FastLottiePlayer player,
     Size size,
     double relative, {
@@ -1001,14 +1005,10 @@ class FastLottieRasterCache {
       }
     }
 
-    disposeImage(entry.renderingImage);
-    entry.renderingImage = null;
-    entry.renderingStripStart = -1;
-    entry.renderingStripCount = 0;
-    disposeImage(entry.backgroundImage);
-    entry.backgroundImage = null;
-    entry.backgroundStripStart = -1;
-    entry.backgroundStripCount = 0;
+    disposeImage(entry.rendering?.image);
+    entry.rendering = null;
+    disposeImage(entry.background?.image);
+    entry.background = null;
 
     if (entry.users.isNotEmpty) {
       _coordinator.onEntryUnpinned(entry);
@@ -1100,6 +1100,45 @@ final class _RasterCacheLifecycleObserver with WidgetsBindingObserver {
   }
 }
 
+final class _StripBuffer {
+  const _StripBuffer({
+    required this.image,
+    required this.start,
+    required this.count,
+    required this.cropX,
+    required this.cropY,
+    required this.cropW,
+    required this.cropH,
+    required this.uniqueCount,
+    required this.slotMap,
+  });
+
+  /// Cropped and slot-compacted GPU strip texture, or null for an all-blank strip.
+  final ui.Image? image;
+  final int start;
+  final int count;
+  final int cropX;
+  final int cropY;
+  final int cropW;
+  final int cropH;
+  final int uniqueCount;
+  final Uint8List? slotMap;
+
+  bool get isEmpty =>
+      image == null || cropW <= 0 || cropH <= 0 || uniqueCount <= 0;
+
+  int get byteSize {
+    final img = image;
+    return img == null ? 0 : img.width * img.height * 4;
+  }
+
+  int slotOffsetY(int slot) {
+    final map = slotMap;
+    final u = map != null ? map[slot] : slot;
+    return uniqueCount <= 1 ? 0 : u * (cropH + 1);
+  }
+}
+
 class _RasterEntry {
   _RasterEntry(
     this.key,
@@ -1134,13 +1173,9 @@ class _RasterEntry {
   int lastTouched = 0;
 
   // Ping-pong double-buffer strip state.
-  ui.Image? renderingImage;
-  int renderingStripStart = -1;
-  int renderingStripCount = 0;
+  _StripBuffer? rendering;
   int lastRenderingSlot = 0;
-  ui.Image? backgroundImage;
-  int backgroundStripStart = -1;
-  int backgroundStripCount = 0;
+  _StripBuffer? background;
   int inFlightStripStart = -1;
   int inFlightStripCount = 0;
   int desiredFrameIndex = -1;

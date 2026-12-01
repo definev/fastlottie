@@ -226,7 +226,8 @@ void main() {
       _record(player, .6);
       await _drain(tester, cache);
       expect(cache.vectorRasterizedFrames, 1);
-      expect(cache.gpuBytes, 64 * 64 * 4);
+      expect(cache.gpuBytes, greaterThan(0));
+      expect(cache.gpuBytes, lessThan(64 * 64 * 4));
       final dispatches = cache.workerDispatches;
       _record(player, .6);
       await _drain(tester, cache);
@@ -284,8 +285,10 @@ void main() {
       expect(cache.debugWorkerDispatches, 1);
       await _drain(tester, cache);
       expect(cache.debugEntryFramesPerStrip(player), 4);
-      // 1 strip height = 4 * 64 + 3 (1px gutters between 4 slots) = 259px.
-      expect(cache.gpuBytes, 64 * 259 * 4);
+      // Tight union bbox strip is strictly smaller than uncropped 64 * 259 * 4.
+      expect(cache.gpuBytes, greaterThan(0));
+      expect(cache.gpuBytes, lessThan(64 * 259 * 4));
+      expect(cache.gpuBytes, lessThanOrEqualTo(cache.reservedBytes));
       expect(cache.vectorRasterizedFrames, 4);
 
       // Draw frame 1 -> intra-strip hit! Triggers lookahead prefetch for Strip 1 (4..7).
@@ -454,7 +457,8 @@ void main() {
 
       final stripBytes = 48 * (4 * 48 + 3) * 4;
       expect(cache.reservedBytes, stripBytes);
-      expect(cache.gpuBytes, stripBytes);
+      expect(cache.gpuBytes, greaterThan(0));
+      expect(cache.gpuBytes, lessThan(stripBytes));
       final dispatchesAfterWarm = cache.debugWorkerDispatches;
 
       // Loop 3 full cycles -> 0 swaps, 0 extra worker dispatches, 100% cache hits.
@@ -964,18 +968,17 @@ void main() {
     () async {
       if (!isNativeCancelSupported || !isIsolatePoolSupported) return;
       final composition = FastLottieComposition.fromJson(fixture('icon'));
-      final pool =
-          RasterWorkerPool<Completer<({Uint8List bytes, int fpHi, int fpLo})>>(
-            listener: _StripTestListener(),
-            workerCount: 1,
-            maximumCompressedMemoryBytes: 1024 * 1024,
-            maximumDiskBytes: 0,
-          );
+      final pool = RasterWorkerPool<Completer<_StripReply>>(
+        listener: _StripTestListener(),
+        workerCount: 1,
+        maximumCompressedMemoryBytes: 1024 * 1024,
+        maximumDiskBytes: 0,
+      );
       addTearDown(pool.dispose);
       const key = 'shared';
       final shard = pool.shardForKey(key);
-      final cancelled = Completer<({Uint8List bytes, int fpHi, int fpLo})>();
-      final kept = Completer<({Uint8List bytes, int fpHi, int fpLo})>();
+      final cancelled = Completer<_StripReply>();
+      final kept = Completer<_StripReply>();
       final cancellation = expectLater(
         cancelled.future,
         throwsA(isA<StateError>()),
@@ -1012,17 +1015,15 @@ void main() {
     final comp = FastLottieComposition.fromJson(fixture('icon'));
     const w = 32, h = 24, stripCount = 4;
     final stripH = h * stripCount + (stripCount - 1);
-    final frameBytes = w * h * 4;
-    final rowBytes = w * 4;
 
-    Future<({Uint8List bytes, int fpHi, int fpLo})> runStrip(
-      RasterWorkerPool<Completer<({Uint8List bytes, int fpHi, int fpLo})>> pool,
+    Future<_StripReply> runStrip(
+      RasterWorkerPool<Completer<_StripReply>> pool,
       String entryKey,
       int count,
       int width,
       int height,
     ) {
-      final done = Completer<({Uint8List bytes, int fpHi, int fpLo})>();
+      final done = Completer<_StripReply>();
       pool.dispatchStrip(
         context: done,
         shard: pool.shardForKey(entryKey),
@@ -1045,7 +1046,23 @@ void main() {
 
     final listener = _StripTestListener();
     final pool =
-        RasterWorkerPool<Completer<({Uint8List bytes, int fpHi, int fpLo})>>(
+        RasterWorkerPool<
+          Completer<
+            ({
+              Uint8List bytes,
+              int fpHi,
+              int fpLo,
+              int stripWidth,
+              int stripHeight,
+              int cropX,
+              int cropY,
+              int cropW,
+              int cropH,
+              int uniqueCount,
+              Uint8List? slotMap,
+            })
+          >
+        >(
           listener: listener,
           workerCount: 1,
           maximumCompressedMemoryBytes: 4 * 1024 * 1024,
@@ -1061,27 +1078,64 @@ void main() {
     // Render a 4-frame strip cold, then warm from RAM cache.
     final cold = await runStrip(pool, 'strip_entry', stripCount, w, h);
     final warm = await runStrip(pool, 'strip_entry', stripCount, w, h);
-    expect(cold.bytes.length, rowBytes * stripH);
+    final croppedRowBytes = cold.cropW * 4;
+    final expectedStripH =
+        cold.uniqueCount * cold.cropH + (cold.uniqueCount - 1);
+    expect(cold.stripWidth, cold.cropW);
+    expect(cold.stripHeight, expectedStripH);
+    expect(cold.cropW, lessThanOrEqualTo(w));
+    expect(cold.cropH, lessThanOrEqualTo(h));
+    expect(cold.bytes.length, croppedRowBytes * expectedStripH);
     expect(cold.bytes, orderedEquals(warm.bytes));
     expect(cold.fpHi != 0 || cold.fpLo != 0, isTrue);
     expect((warm.fpHi, warm.fpLo), (cold.fpHi, cold.fpLo));
 
-    // Verify every 1px gutter row between slots is strictly transparent.
-    for (var j = 1; j < stripCount; j++) {
-      final padStart = (j * (h + 1) - 1) * rowBytes;
+    // Verify every 1px gutter row between unique slots is strictly transparent.
+    for (var j = 1; j < cold.uniqueCount; j++) {
+      final padStart = (j * (cold.cropH + 1) - 1) * croppedRowBytes;
       expect(
-        cold.bytes.sublist(padStart, padStart + rowBytes),
+        cold.bytes.sublist(padStart, padStart + croppedRowBytes),
         everyElement(0),
       );
     }
 
-    // Verify slot 0 matches a single-frame render byte-for-byte.
+    // Verify slot 0 pixels match the corresponding cropped region of a single-frame render.
     final single = await runStrip(pool, 'strip_entry', 1, w, h);
-    expect(cold.bytes.sublist(0, frameBytes), orderedEquals(single.bytes));
+    final singleRowBytes = single.cropW * 4;
+    final slot0 = cold.slotMap != null ? cold.slotMap![0] : 0;
+    final slot0Base = slot0 * (cold.cropH + 1) * croppedRowBytes;
+    for (var y = 0; y < single.cropH; y++) {
+      final coldY = single.cropY + y - cold.cropY;
+      final coldStart =
+          slot0Base + coldY * croppedRowBytes + (single.cropX - cold.cropX) * 4;
+      final singleStart = y * singleRowBytes;
+      expect(
+        cold.bytes.sublist(coldStart, coldStart + singleRowBytes),
+        orderedEquals(
+          single.bytes.sublist(singleStart, singleStart + singleRowBytes),
+        ),
+      );
+    }
 
     // Disabling upload deduplication suppresses worker fingerprints completely.
     final disabledPool =
-        RasterWorkerPool<Completer<({Uint8List bytes, int fpHi, int fpLo})>>(
+        RasterWorkerPool<
+          Completer<
+            ({
+              Uint8List bytes,
+              int fpHi,
+              int fpLo,
+              int stripWidth,
+              int stripHeight,
+              int cropX,
+              int cropY,
+              int cropW,
+              int cropH,
+              int uniqueCount,
+              Uint8List? slotMap,
+            })
+          >
+        >(
           listener: listener,
           workerCount: 1,
           maximumCompressedMemoryBytes: 4 * 1024 * 1024,
@@ -1093,16 +1147,284 @@ void main() {
     expect((noFp.fpHi, noFp.fpLo), (0, 0));
     expect(noFp.bytes, orderedEquals(cold.bytes));
   });
+
+  testWidgets(
+    'all-transparent strip allocates zero GPU textures and swaps cleanly with visible strips',
+    (tester) async {
+      // Frames 0..3 have opacity 0 (completely blank); frames 4..7 are visible.
+      final json = fixture('static')..['op'] = 8;
+      json['layers'][0]['op'] = 8;
+      json['layers'][0]['ks']['o'] = {
+        'a': 1,
+        'k': [
+          {
+            't': 0,
+            's': [0],
+            'h': 1,
+          },
+          {
+            't': 4,
+            's': [100],
+          },
+        ],
+      };
+      final comp = FastLottieComposition.fromJson(json);
+      final cache = FastLottieRasterCache(
+        framesPerStrip: 4,
+        progressiveFirstFrame: false,
+        workerCount: 1,
+      );
+      final player = FastLottiePlayer(
+        comp,
+        rasterCache: cache,
+        cache: FastLottieCache.none,
+      );
+      final vector = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      addTearDown(() {
+        player.dispose();
+        vector.dispose();
+        cache.dispose();
+      });
+
+      await tester.runAsync(
+        () => player.prewarmCache(destinationSize: const Size(64, 64)),
+      );
+      await _drain(tester, cache);
+      expect(cache.gpuBytes, 0);
+      expect(cache.isolateTransferBytes, 0);
+
+      // Drawing blank frame 0 hits zero-texture buffer and yields all-zero pixels.
+      final hitsBeforeBlank = cache.hits;
+      final blankPx = await tester.runAsync(
+        () => render(
+          (c) => player.draw(c, const ui.Rect.fromLTWH(0, 0, 64, 64), 0 / 8),
+          size: 64,
+        ),
+      );
+      expect(cache.hits, hitsBeforeBlank + 1);
+      expect(blankPx!.every((b) => b == 0), isTrue);
+
+      // Advance to visible strip (frames 4..7) -> allocates cropped GPU texture and matches vector.
+      _record(player, 4 / 8, size: 64);
+      await _drain(tester, cache);
+      expect(cache.gpuBytes, greaterThan(0));
+      final actualVis = await tester.runAsync(
+        () => render(
+          (c) => player.draw(c, const ui.Rect.fromLTWH(0, 0, 64, 64), 5 / 8),
+          size: 64,
+        ),
+      );
+      final expectedVis = await tester.runAsync(
+        () => render(
+          (c) => vector.draw(c, const ui.Rect.fromLTWH(0, 0, 64, 64), 5 / 8),
+          size: 64,
+        ),
+      );
+      expect(actualVis!.any((b) => b != 0), isTrue);
+      expect(_mae(actualVis, expectedVis!), lessThan(1.5));
+
+      // Seek back to blank strip 0..3 -> returns to zero GPU bytes and blank pixels.
+      _record(player, 1 / 8, size: 64);
+      await _drain(tester, cache);
+      final blankAgain = await tester.runAsync(
+        () => render(
+          (c) => player.draw(c, const ui.Rect.fromLTWH(0, 0, 64, 64), 1 / 8),
+          size: 64,
+        ),
+      );
+      expect(blankAgain!.every((b) => b == 0), isTrue);
+    },
+  );
+
+  testWidgets(
+    'cropped strips preserve BoxFit.cover alignment, exact slot compaction, and translated frames',
+    (tester) async {
+      // 1. BoxFit.cover + Alignment clipping across cropped strip bounds.
+      final coverComp = FastLottieComposition.fromJson(
+        fixture('icon')..['op'] = 8,
+      );
+      final coverCache = FastLottieRasterCache(
+        framesPerStrip: 4,
+        progressiveFirstFrame: false,
+        workerCount: 1,
+      );
+      final coverPlayer = FastLottiePlayer(
+        coverComp,
+        rasterCache: coverCache,
+        cache: FastLottieCache.none,
+      );
+      final coverVector = FastLottiePlayer(
+        coverComp,
+        cache: FastLottieCache.none,
+      );
+      addTearDown(() {
+        coverPlayer.dispose();
+        coverVector.dispose();
+        coverCache.dispose();
+      });
+
+      for (final alignment in [
+        Alignment.topLeft,
+        Alignment.center,
+        Alignment.bottomRight,
+      ]) {
+        const dest = ui.Rect.fromLTWH(0, 0, 96, 48);
+        final rec = ui.PictureRecorder();
+        coverPlayer.draw(
+          ui.Canvas(rec),
+          dest,
+          2 / 8,
+          fit: BoxFit.cover,
+          alignment: alignment,
+        );
+        rec.endRecording().dispose();
+        await _drain(tester, coverCache);
+
+        final actual = await tester.runAsync(
+          () => render(
+            (c) => coverPlayer.draw(
+              c,
+              dest,
+              2 / 8,
+              fit: BoxFit.cover,
+              alignment: alignment,
+            ),
+            size: 96,
+          ),
+        );
+        final expected = await tester.runAsync(
+          () => render(
+            (c) => coverVector.draw(
+              c,
+              dest,
+              2 / 8,
+              fit: BoxFit.cover,
+              alignment: alignment,
+            ),
+            size: 96,
+          ),
+        );
+        expect(_mae(actual!, expected!), lessThan(1.5));
+      }
+
+      // 2. Exact unique-slot compaction on hold-value animated strip (4 identical frames -> 1 slot).
+      final holdJson = fixture('static')..['op'] = 8;
+      holdJson['layers'][0]['op'] = 8;
+      holdJson['layers'][0]['ks']['r'] = {
+        'a': 1,
+        'k': [
+          {
+            't': 0,
+            's': [0],
+          },
+          {
+            't': 7,
+            's': [0],
+          },
+        ],
+      };
+      final holdComp = FastLottieComposition.fromJson(holdJson);
+      final holdCache = FastLottieRasterCache(
+        framesPerStrip: 4,
+        progressiveFirstFrame: false,
+        workerCount: 1,
+      );
+      final holdPlayer = FastLottiePlayer(
+        holdComp,
+        rasterCache: holdCache,
+        cache: FastLottieCache.none,
+      );
+      addTearDown(() {
+        holdPlayer.dispose();
+        holdCache.dispose();
+      });
+      _record(holdPlayer, 0, size: 64);
+      await _drain(tester, holdCache);
+      // 4 identical frames compact to 1 unique cropped slot (< 1 uncropped 64x64 frame).
+      expect(holdCache.gpuBytes, greaterThan(0));
+      expect(holdCache.gpuBytes, lessThan(64 * 64 * 4));
+
+      // 3. Translating rigid shape never aliases previous cropX/cropY position.
+      final moveJson = fixture('static')..['op'] = 8;
+      moveJson['layers'][0]['op'] = 8;
+      moveJson['layers'][0]['ks']['p'] = {
+        'a': 1,
+        'k': [
+          {
+            't': 0,
+            's': [16, 32, 0],
+            'h': 1,
+          },
+          {
+            't': 4,
+            's': [48, 32, 0],
+          },
+        ],
+      };
+      final moveComp = FastLottieComposition.fromJson(moveJson);
+      final moveCache = FastLottieRasterCache(
+        framesPerStrip: 4,
+        progressiveFirstFrame: false,
+        deduplicateImageUploads: true,
+        workerCount: 1,
+      );
+      final movePlayer = FastLottiePlayer(
+        moveComp,
+        rasterCache: moveCache,
+        cache: FastLottieCache.none,
+      );
+      final moveVector = FastLottiePlayer(
+        moveComp,
+        cache: FastLottieCache.none,
+      );
+      addTearDown(() {
+        movePlayer.dispose();
+        moveVector.dispose();
+        moveCache.dispose();
+      });
+
+      for (final f in [0, 4]) {
+        _record(movePlayer, f / 8, size: 64);
+        await _drain(tester, moveCache);
+        final actual = await tester.runAsync(
+          () => render(
+            (c) =>
+                movePlayer.draw(c, const ui.Rect.fromLTWH(0, 0, 64, 64), f / 8),
+            size: 64,
+          ),
+        );
+        final expected = await tester.runAsync(
+          () => render(
+            (c) =>
+                moveVector.draw(c, const ui.Rect.fromLTWH(0, 0, 64, 64), f / 8),
+            size: 64,
+          ),
+        );
+        expect(_mae(actual!, expected!), lessThan(1.5));
+      }
+    },
+  );
 }
 
+typedef _StripReply = ({
+  Uint8List bytes,
+  int fpHi,
+  int fpLo,
+  int stripWidth,
+  int stripHeight,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+  int uniqueCount,
+  Uint8List? slotMap,
+});
+
 final class _StripTestListener
-    implements
-        RasterWorkerListener<
-          Completer<({Uint8List bytes, int fpHi, int fpLo})>
-        > {
+    implements RasterWorkerListener<Completer<_StripReply>> {
   @override
   void onStripReady(
-    Completer<({Uint8List bytes, int fpHi, int fpLo})> context,
+    Completer<_StripReply> context,
     int dispatchedGen, {
     required String entryKey,
     required int stripStart,
@@ -1121,33 +1443,43 @@ final class _StripTestListener
     required int transferBytes,
     required int fpHi,
     required int fpLo,
+    required int cropX,
+    required int cropY,
+    required int cropW,
+    required int cropH,
+    required int uniqueCount,
+    required Uint8List? slotMap,
   }) {
     if (!context.isCompleted) {
-      context.complete((bytes: bgraBytes, fpHi: fpHi, fpLo: fpLo));
+      context.complete((
+        bytes: bgraBytes,
+        fpHi: fpHi,
+        fpLo: fpLo,
+        stripWidth: stripWidth,
+        stripHeight: stripHeight,
+        cropX: cropX,
+        cropY: cropY,
+        cropW: cropW,
+        cropH: cropH,
+        uniqueCount: uniqueCount,
+        slotMap: slotMap,
+      ));
     }
   }
 
   @override
-  void onStripError(
-    Completer<({Uint8List bytes, int fpHi, int fpLo})> context,
-    Object error,
-  ) {
+  void onStripError(Completer<_StripReply> context, Object error) {
     if (!context.isCompleted) context.completeError(error);
   }
 
   @override
-  void onStripCancelled(
-    Completer<({Uint8List bytes, int fpHi, int fpLo})> context,
-    int dispatchedGen,
-  ) {
+  void onStripCancelled(Completer<_StripReply> context, int dispatchedGen) {
     if (!context.isCompleted) {
       context.completeError(StateError('Strip cancelled'));
     }
   }
 
   @override
-  void onWorkerInterrupted(
-    Completer<({Uint8List bytes, int fpHi, int fpLo})> context,
-    Object error,
-  ) => onStripError(context, error);
+  void onWorkerInterrupted(Completer<_StripReply> context, Object error) =>
+      onStripError(context, error);
 }

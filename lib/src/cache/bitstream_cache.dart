@@ -33,8 +33,22 @@ final class BitstreamReadStats {
 }
 
 final class _RamPayloadBox {
-  _RamPayloadBox(this.bytes);
+  _RamPayloadBox(
+    this.bytes, {
+    this.hasBbox = false,
+    this.isEmpty = false,
+    this.minX = 0,
+    this.minY = 0,
+    this.maxX = 0,
+    this.maxY = 0,
+  });
   final Uint8List bytes;
+  bool hasBbox;
+  bool isEmpty;
+  int minX;
+  int minY;
+  int maxX;
+  int maxY;
   int refs = 0;
 }
 
@@ -648,6 +662,12 @@ class BitstreamStore {
   int _diskBatchDepth = 0;
   int lastFrameFpHi = 0;
   int lastFrameFpLo = 0;
+  bool lastFrameHasBbox = false;
+  bool lastFrameIsEmpty = false;
+  int lastFrameMinX = 0;
+  int lastFrameMinY = 0;
+  int lastFrameMaxX = 0;
+  int lastFrameMaxY = 0;
   static const int _defaultIoScratchBytes = 64 * 1024;
   static const int _softIoScratchLimit = 512 * 1024;
 
@@ -778,6 +798,12 @@ class BitstreamStore {
   }) {
     lastFrameFpHi = 0;
     lastFrameFpLo = 0;
+    lastFrameHasBbox = false;
+    lastFrameIsEmpty = false;
+    lastFrameMinX = 0;
+    lastFrameMinY = 0;
+    lastFrameMaxX = 0;
+    lastFrameMaxY = 0;
     final expectedBytes = width * height * 4;
     if (frameIndex < 0 ||
         frameIndex >= totalFrames ||
@@ -815,6 +841,23 @@ class BitstreamStore {
           lastFrameFpHi = ram.fpHi;
           lastFrameFpLo = ram.fpLo;
         }
+        final box = ram.box;
+        if (!box.hasBbox) {
+          final b = findNonZeroBboxBgra(dstBgra, width, height);
+          box
+            ..hasBbox = true
+            ..isEmpty = b.isEmpty
+            ..minX = b.minX
+            ..minY = b.minY
+            ..maxX = b.maxX
+            ..maxY = b.maxY;
+        }
+        lastFrameHasBbox = true;
+        lastFrameIsEmpty = box.isEmpty;
+        lastFrameMinX = box.minX;
+        lastFrameMinY = box.minY;
+        lastFrameMaxX = box.maxX;
+        lastFrameMaxY = box.maxY;
         return true;
       }
       _removeRamFrame(ram);
@@ -877,6 +920,7 @@ class BitstreamStore {
     if (computeFingerprints) {
       (fpHi, fpLo) = frameFingerprint(expectedCrc, buf, 0, storedLen, isRaw);
     }
+    final diskBbox = findNonZeroBboxBgra(dstBgra, width, height);
     _putRam(
       entryKey: entryKey,
       frameIndex: frameIndex,
@@ -888,10 +932,17 @@ class BitstreamStore {
       crc31: expectedCrc,
       fpHi: fpHi,
       fpLo: fpLo,
+      bbox: diskBbox,
     );
     _recordIoUse(storedLen);
     lastFrameFpHi = fpHi;
     lastFrameFpLo = fpLo;
+    lastFrameHasBbox = true;
+    lastFrameIsEmpty = diskBbox.isEmpty;
+    lastFrameMinX = diskBbox.minX;
+    lastFrameMinY = diskBbox.minY;
+    lastFrameMaxX = diskBbox.maxX;
+    lastFrameMaxY = diskBbox.maxY;
     readStats?.diskHits++;
     return true;
   }
@@ -908,6 +959,7 @@ class BitstreamStore {
     required int frameIndex,
     required Uint8List srcBgra,
     required Lz4Scratch scratch,
+    ({bool isEmpty, int minX, int minY, int maxX, int maxY})? bbox,
   }) {
     final expectedBytes = width * height * 4;
     if (frameIndex < 0 ||
@@ -1020,6 +1072,7 @@ class BitstreamStore {
       crc31: check,
       fpHi: fpHi,
       fpLo: fpLo,
+      bbox: bbox,
     );
     scratch.recordOutputUse(maxOut);
 
@@ -1338,6 +1391,7 @@ class BitstreamStore {
     required int crc31,
     required int fpHi,
     required int fpLo,
+    ({bool isEmpty, int minX, int minY, int maxX, int maxY})? bbox,
   }) {
     if (maximumRamBytes <= 0 || length > maximumRamBytes) return;
     var entry = _ramEntries[entryKey];
@@ -1370,7 +1424,15 @@ class BitstreamStore {
     entry = _ramEntries[entryKey] ??= _RamEntry(entryKey, totalFrames);
     if (totalFrames > 0) entry.totalFrames = totalFrames;
     final copy = Uint8List(length)..setRange(0, length, bytes, start);
-    final box = _RamPayloadBox(copy)..refs = 1;
+    final box = _RamPayloadBox(
+      copy,
+      hasBbox: bbox != null,
+      isEmpty: bbox?.isEmpty ?? false,
+      minX: bbox?.minX ?? 0,
+      minY: bbox?.minY ?? 0,
+      maxX: bbox?.maxX ?? 0,
+      maxY: bbox?.maxY ?? 0,
+    )..refs = 1;
     final frame = _RamFrame(
       entryKey: entryKey,
       frameIndex: frameIndex,

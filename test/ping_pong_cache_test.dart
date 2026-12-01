@@ -74,10 +74,11 @@ void main() {
       // Draw frame 0, await decode, then frame 1, await lookahead prefetch for 2.
       _record(player, 0 / total, size: 64);
       await _drainPingPong(tester, cache);
-      expect(cache.gpuBytes, 64 * 64 * 4);
+      expect(cache.gpuBytes, greaterThan(0));
+      expect(cache.gpuBytes, lessThan(64 * 64 * 4));
       expect(cache.workerRenderMicros, greaterThan(0));
       expect(cache.nativeKernelCalls, greaterThan(0));
-      expect(cache.isolateTransferBytes, greaterThanOrEqualTo(64 * 64 * 4));
+      expect(cache.isolateTransferBytes, greaterThanOrEqualTo(cache.gpuBytes));
       expect(cache.decodeImageP95Micros, greaterThan(0));
 
       _record(player, 1 / total, size: 64);

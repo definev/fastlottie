@@ -608,9 +608,20 @@ void main() {
       (tester) async {
         final comps = List.generate(4, (i) {
           final json = fixture('static');
+          final w = (json['w'] as num).toDouble();
+          final h = (json['h'] as num).toDouble();
+          // Full-bleed opaque fill so each 1024x1024 frame allocates the full
+          // 4 MiB texture and exercises the >2 MiB disposal pressure drain.
           json['layers'][0]['shapes'][0]['it'][0]['p'] = constant([
-            10 + i * 5,
-            10,
+            w / 2,
+            h / 2,
+          ]);
+          json['layers'][0]['shapes'][0]['it'][0]['s'] = constant([w, h]);
+          json['layers'][0]['shapes'][0]['it'][1]['c'] = constant([
+            0.2 + i * 0.2,
+            0.3,
+            0.7,
+            1.0,
           ]);
           return FastLottieComposition.fromJson(json);
         });

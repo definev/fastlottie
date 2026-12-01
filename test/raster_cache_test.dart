@@ -205,7 +205,8 @@ void main() {
 
       await drain(tester, cache);
       expect(cache.renderedFrames, 1);
-      expect(cache.bytes, 64 * 64 * 4);
+      expect(cache.bytes, greaterThan(0));
+      expect(cache.bytes, lessThanOrEqualTo(64 * 64 * 4));
 
       final hitsBefore = cache.hits;
       final actual = await tester.runAsync(
@@ -275,7 +276,8 @@ void main() {
       await drain(tester, cache);
       expect(cache.entries, 2);
       expect(cache.reservedBytes, frameBytes * 3);
-      expect(cache.bytes, frameBytes * 2);
+      expect(cache.bytes, greaterThan(0));
+      expect(cache.bytes, lessThanOrEqualTo(frameBytes * 2));
       final actual = await tester.runAsync(
         () => render(
           (canvas) =>
@@ -322,7 +324,8 @@ void main() {
       record(a, 0 / total, size: 64, dpr: 2);
       await drain(tester, cache);
       expect(cache.entries, 1);
-      expect(cache.bytes, 128 * 128 * 4);
+      expect(cache.bytes, greaterThan(0));
+      expect(cache.bytes, lessThanOrEqualTo(128 * 128 * 4));
 
       record(a, 1 / total, size: 64, dpr: 2);
       await drain(tester, cache);
@@ -393,7 +396,8 @@ void main() {
       await drain(tester, cache);
       expect(cache.entries, 1);
       expect(cache.reservedBytes, weight);
-      expect(cache.bytes, 32 * 32 * 4);
+      expect(cache.bytes, greaterThan(0));
+      expect(cache.bytes, lessThanOrEqualTo(32 * 32 * 4));
       expect(cache.bytes, lessThanOrEqualTo(cache.reservedBytes));
     },
   );
@@ -455,7 +459,8 @@ void main() {
       expect(cache.entries, 0);
       record(p, .2);
       await drain(tester, cache);
-      expect(cache.bytes, 32 * 32 * 4);
+      expect(cache.bytes, greaterThan(0));
+      expect(cache.bytes, lessThanOrEqualTo(32 * 32 * 4));
     },
   );
 
