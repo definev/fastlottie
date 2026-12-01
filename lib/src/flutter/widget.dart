@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -78,18 +79,16 @@ Size _resolveCompositionSize(
 
 Widget _wrapCanvas(
   Widget child, {
-  required bool repaintBoundary,
   required String? semanticLabel,
   required bool excludeFromSemantics,
 }) {
-  final boxed = repaintBoundary ? RepaintBoundary(child: child) : child;
   if (excludeFromSemantics) {
-    return ExcludeSemantics(child: boxed);
+    return ExcludeSemantics(child: child);
   }
   if (semanticLabel != null) {
-    return Semantics(label: semanticLabel, image: true, child: boxed);
+    return Semantics(label: semanticLabel, image: true, child: child);
   }
-  return boxed;
+  return child;
 }
 
 /// Shared playback and layout configuration for compiled and loading widgets.
@@ -285,7 +284,6 @@ class _FastLottieState extends State<FastLottie>
   AnimationController get _controller => _controllerInstance ??=
       AnimationController(vsync: this, duration: widget.composition.duration);
   _SharedClockAnimation? _sharedAnimation;
-  _FrameRepaint? _repaint;
   bool _reducedMotion = false;
   bool _tickerEnabled = true;
   FastLottiePlayback _playback = FastLottiePlayback.active;
@@ -398,12 +396,6 @@ class _FastLottieState extends State<FastLottie>
         rethrow;
       }
       _syncClockHandoff();
-      _repaint = _FrameRepaint(
-        _player,
-        _paintAnimation,
-        widget.useFrameRate,
-        widget.controller == null && _reducedMotion,
-      );
     } else if (nextPlayback != _playback) {
       final previous = _playerInstance!;
       _playback = nextPlayback;
@@ -417,38 +409,9 @@ class _FastLottieState extends State<FastLottie>
         resolutionScale: widget.resolutionScale,
         maximumFrameRate: widget.maximumFrameRate,
       );
-      _repaint?.update(
-        _player,
-        _paintAnimation,
-        widget.useFrameRate,
-        widget.controller == null && _reducedMotion,
-      );
       previous.dispose();
     } else {
       _syncClockHandoff();
-      _repaint?.update(
-        _player,
-        _paintAnimation,
-        widget.useFrameRate,
-        widget.controller == null && _reducedMotion,
-      );
-    }
-    if (_playback != FastLottiePlayback.hidden &&
-        _player.rasterCache != null &&
-        (widget.width != null || widget.height != null)) {
-      final target = _resolveCompositionSize(
-        widget.width,
-        widget.height,
-        widget.composition,
-      );
-      if (target.isFinite && !target.isEmpty) {
-        _player.prewarm(
-          destinationSize: target,
-          fit: widget.fit,
-          alignment: widget.alignment,
-          devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
-        );
-      }
     }
     _play();
   }
@@ -561,31 +524,18 @@ class _FastLottieState extends State<FastLottie>
         }
       }
       _syncClockHandoff();
-      _repaint?.update(
-        _player,
-        _paintAnimation,
-        widget.useFrameRate,
-        widget.controller == null && _reducedMotion,
-      );
       previousPlayer.dispose();
       if (wasUsingDefault && !_usesDefaultPipeline) {
         DefaultRasterCacheScope.release();
       }
     } else {
       _syncClockHandoff();
-      _repaint?.update(
-        _player,
-        _paintAnimation,
-        widget.useFrameRate,
-        widget.controller == null && _reducedMotion,
-      );
     }
     _play();
   }
 
   @override
   void dispose() {
-    _repaint?.dispose();
     _playerInstance?.dispose();
     _sharedAnimation?.dispose();
     _controllerInstance?.dispose();
@@ -606,167 +556,281 @@ class _FastLottieState extends State<FastLottie>
     if (_playback == FastLottiePlayback.hidden) {
       return _wrapCanvas(
         SizedBox(width: size.width, height: size.height),
-        repaintBoundary: false,
         semanticLabel: widget.semanticLabel,
         excludeFromSemantics: widget.excludeFromSemantics,
       );
     }
     return _wrapCanvas(
-      CustomPaint(
-        size: size,
-        painter: _FastPainter(
-          _player,
-          _paintAnimation,
-          widget.fit,
-          widget.alignment,
-          widget.useFrameRate,
-          widget.controller == null && _reducedMotion,
-          MediaQuery.devicePixelRatioOf(context),
-          repaint: _repaint!,
-        ),
+      _FastLottieLeaf(
+        preferredSize: size,
+        player: _player,
+        animation: _paintAnimation,
+        fit: widget.fit,
+        alignment: widget.alignment,
+        useFrameRate: widget.useFrameRate,
+        reducedMotion: widget.controller == null && _reducedMotion,
+        devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+        repaintBoundary: widget.repaintBoundary,
       ),
-      repaintBoundary: widget.repaintBoundary,
       semanticLabel: widget.semanticLabel,
       excludeFromSemantics: widget.excludeFromSemantics,
     );
   }
 }
 
-class _FastPainter extends CustomPainter {
-  _FastPainter(
-    this.player,
-    this.animation,
-    this.fit,
-    this.alignment,
-    this.useFrameRate,
-    this.reducedMotion,
-    this.devicePixelRatio, {
-    required _FrameRepaint repaint,
-  }) : super(repaint: repaint);
+class _FastLottieLeaf extends LeafRenderObjectWidget {
+  const _FastLottieLeaf({
+    required this.preferredSize,
+    required this.player,
+    required this.animation,
+    required this.fit,
+    required this.alignment,
+    required this.useFrameRate,
+    required this.reducedMotion,
+    required this.devicePixelRatio,
+    required this.repaintBoundary,
+  });
 
-  /// Player owned and disposed by the caller.
+  final Size preferredSize;
   final FastLottiePlayer player;
   final Animation<double> animation;
-
-  /// How to fit the composition inside the available space.
   final BoxFit fit;
-
-  /// How to align the fitted composition inside the widget.
   final Alignment alignment;
-  final bool useFrameRate, reducedMotion;
+  final bool useFrameRate;
+  final bool reducedMotion;
   final double devicePixelRatio;
+  final bool repaintBoundary;
+
   @override
-  void paint(Canvas canvas, Size size) => player.draw(
-    canvas,
-    Offset.zero & size,
-    reducedMotion ? 0 : animation.value,
-    fit: fit,
-    alignment: alignment,
-    useFrameRate: useFrameRate,
-    devicePixelRatio: devicePixelRatio,
-  );
+  _RenderFastLottie createRenderObject(BuildContext context) =>
+      _RenderFastLottie(
+        preferredSize,
+        player,
+        animation,
+        fit,
+        alignment,
+        useFrameRate,
+        reducedMotion,
+        devicePixelRatio,
+        repaintBoundary,
+      );
+
   @override
-  bool shouldRepaint(_FastPainter old) =>
-      player != old.player ||
-      animation != old.animation ||
-      fit != old.fit ||
-      alignment != old.alignment ||
-      useFrameRate != old.useFrameRate ||
-      reducedMotion != old.reducedMotion ||
-      devicePixelRatio != old.devicePixelRatio;
+  void updateRenderObject(
+    BuildContext context,
+    _RenderFastLottie renderObject,
+  ) {
+    renderObject.update(
+      preferredSize: preferredSize,
+      player: player,
+      animation: animation,
+      fit: fit,
+      alignment: alignment,
+      useFrameRate: useFrameRate,
+      reducedMotion: reducedMotion,
+      devicePixelRatio: devicePixelRatio,
+      repaintBoundary: repaintBoundary,
+    );
+  }
 }
 
-/// Attaches only while CustomPaint uses this delegate. Cache invalidation still
-/// repaints immediately; animation ticks repaint only when the sampled frame
-/// changes. External animation controllers keep their own scheduling policy.
-class _FrameRepaint extends ChangeNotifier {
-  _FrameRepaint(
-    this.player,
-    this.animation,
-    this.useFrameRate,
-    this.reducedMotion,
+/// Direct [RenderBox] painting [FastLottiePlayer] without [CustomPaint],
+/// [CustomPainter] per-build allocations, intermediate `ChangeNotifier` hops,
+/// `canvas.save/translate/restore`, or extra [RepaintBoundary] wrapper nodes.
+///
+/// Raster work starts strictly on [paint] (or via explicit
+/// [FastLottiePlayer.prewarm] / [FastLottiePlayer.prewarmCache] calls), so
+/// offscreen subtrees such as `Offstage`, `IndexedStack`, or flung-past scroll
+/// cache extents never silently allocate textures or compete for workers.
+class _RenderFastLottie extends RenderBox {
+  _RenderFastLottie(
+    this._preferredSize,
+    this._player,
+    this._animation,
+    this._fit,
+    this._alignment,
+    this._useFrameRate,
+    this._reducedMotion,
+    this._devicePixelRatio,
+    this._repaintBoundary,
   );
-  FastLottiePlayer player;
-  Animation<double> animation;
-  bool useFrameRate, reducedMotion;
-  double? _last;
-  bool _attached = false;
-  bool get _animated => !player.composition.isStatic && !reducedMotion;
+
+  Size _preferredSize;
+  FastLottiePlayer _player;
+  Animation<double> _animation;
+  BoxFit _fit;
+  Alignment _alignment;
+  bool _useFrameRate;
+  bool _reducedMotion;
+  double _devicePixelRatio;
+  bool _repaintBoundary;
+
+  double? _lastSample;
+  bool _listening = false;
+
+  bool get _animated => !_player.composition.isStatic && !_reducedMotion;
   double get _sample =>
-      _animated ? player.sampleForRepaint(animation.value, useFrameRate) : 0;
+      _animated ? _player.sampleForRepaint(_animation.value, _useFrameRate) : 0;
 
-  void update(
-    FastLottiePlayer nextPlayer,
-    Animation<double> nextAnimation,
-    bool nextUseFrameRate,
-    bool nextReducedMotion,
-  ) {
+  @override
+  bool get isRepaintBoundary => _repaintBoundary;
+
+  void update({
+    required Size preferredSize,
+    required FastLottiePlayer player,
+    required Animation<double> animation,
+    required BoxFit fit,
+    required Alignment alignment,
+    required bool useFrameRate,
+    required bool reducedMotion,
+    required double devicePixelRatio,
+    required bool repaintBoundary,
+  }) {
+    final sizeChanged = _preferredSize != preferredSize;
+    final boundaryChanged = _repaintBoundary != repaintBoundary;
+    final playerChanged = !identical(_player, player);
+    final animationChanged = !identical(_animation, animation);
     final wasAnimated = _animated;
-    final oldPlayer = player;
-    final oldAnimation = animation;
-    final nextAnimated = !nextPlayer.composition.isStatic && !nextReducedMotion;
+    final nextAnimated = !player.composition.isStatic && !reducedMotion;
     final needsRewire =
-        !identical(oldPlayer, nextPlayer) ||
-        !identical(oldAnimation, nextAnimation) ||
-        wasAnimated != nextAnimated;
-    if (_attached && needsRewire) {
-      oldPlayer.removeListener(_invalidate);
-      if (wasAnimated) oldAnimation.removeListener(_tick);
+        playerChanged || animationChanged || wasAnimated != nextAnimated;
+    final paintChanged =
+        playerChanged ||
+        animationChanged ||
+        _fit != fit ||
+        _alignment != alignment ||
+        _useFrameRate != useFrameRate ||
+        _reducedMotion != reducedMotion ||
+        _devicePixelRatio != devicePixelRatio;
+
+    if (_listening && needsRewire) {
+      if (!_player.isDisposed) {
+        _player.removeListener(_onPlayerInvalidate);
+      }
+      if (wasAnimated) {
+        _animation.removeListener(_onAnimationTick);
+      }
     }
-    player = nextPlayer;
-    animation = nextAnimation;
-    useFrameRate = nextUseFrameRate;
-    reducedMotion = nextReducedMotion;
-    _last = _sample;
-    if (_attached && needsRewire) {
-      player.addListener(_invalidate);
-      if (_animated) animation.addListener(_tick);
+
+    _preferredSize = preferredSize;
+    _player = player;
+    _animation = animation;
+    _fit = fit;
+    _alignment = alignment;
+    _useFrameRate = useFrameRate;
+    _reducedMotion = reducedMotion;
+    _devicePixelRatio = devicePixelRatio;
+    _repaintBoundary = repaintBoundary;
+    _lastSample = _sample;
+
+    if (_listening && needsRewire) {
+      if (!_player.isDisposed) {
+        _player.addListener(_onPlayerInvalidate);
+      }
+      if (_animated) {
+        _animation.addListener(_onAnimationTick);
+      }
+    }
+
+    if (boundaryChanged) {
+      markNeedsCompositingBitsUpdate();
+    }
+    if (sizeChanged) {
+      markNeedsLayout();
+    } else if (paintChanged) {
+      markNeedsPaint();
     }
   }
 
-  void detachListeners() {
-    if (!_attached) return;
-    _attached = false;
-    player.removeListener(_invalidate);
-    if (_animated) animation.removeListener(_tick);
+  void _attachListeners() {
+    if (_listening) return;
+    _listening = true;
+    _lastSample = _sample;
+    if (!_player.isDisposed) {
+      _player.addListener(_onPlayerInvalidate);
+    }
+    if (_animated) {
+      _animation.addListener(_onAnimationTick);
+    }
   }
 
-  void _tick() {
+  void _detachListeners() {
+    if (!_listening) return;
+    _listening = false;
+    if (!_player.isDisposed) {
+      _player.removeListener(_onPlayerInvalidate);
+    }
+    if (_animated) {
+      _animation.removeListener(_onAnimationTick);
+    }
+  }
+
+  void _onAnimationTick() {
     final sample = _sample;
-    if (sample == _last) return;
-    _last = sample;
-    notifyListeners();
+    if (sample == _lastSample) return;
+    _lastSample = sample;
+    markNeedsPaint();
   }
 
-  void _invalidate() {
-    _last = _sample;
-    notifyListeners();
+  void _onPlayerInvalidate() {
+    _lastSample = _sample;
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _attachListeners();
+  }
+
+  @override
+  void detach() {
+    _detachListeners();
+    super.detach();
   }
 
   @override
   void dispose() {
-    detachListeners();
+    _detachListeners();
     super.dispose();
   }
 
   @override
-  void addListener(VoidCallback listener) {
-    final attach = !hasListeners;
-    super.addListener(listener);
-    if (attach && !_attached) {
-      _attached = true;
-      _last = _sample;
-      player.addListener(_invalidate);
-      if (_animated) animation.addListener(_tick);
-    }
+  Size computeDryLayout(BoxConstraints constraints) =>
+      constraints.constrain(_preferredSize);
+
+  @override
+  void performLayout() {
+    size = constraints.constrain(_preferredSize);
   }
 
   @override
-  void removeListener(VoidCallback listener) {
-    super.removeListener(listener);
-    if (!hasListeners) {
-      detachListeners();
-    }
+  void paint(PaintingContext context, Offset offset) {
+    if (size.isEmpty || _player.isDisposed) return;
+    _player.draw(
+      context.canvas,
+      offset & size,
+      _reducedMotion ? 0 : _animation.value,
+      fit: _fit,
+      alignment: _alignment,
+      useFrameRate: _useFrameRate,
+      devicePixelRatio: _devicePixelRatio,
+    );
+  }
+
+  @override
+  void debugFillProperties(DiagnosticPropertiesBuilder properties) {
+    super.debugFillProperties(properties);
+    properties.add(DiagnosticsProperty<Size>('preferredSize', _preferredSize));
+    properties.add(EnumProperty<BoxFit>('fit', _fit));
+    properties.add(DiagnosticsProperty<Alignment>('alignment', _alignment));
+    properties.add(
+      FlagProperty(
+        'repaintBoundary',
+        value: _repaintBoundary,
+        ifTrue: 'isRepaintBoundary',
+      ),
+    );
   }
 }
 
@@ -995,31 +1059,6 @@ class FastLottieView extends StatefulWidget {
 }
 
 class _FastLottieViewState extends State<FastLottieView> {
-  late final _FrameRepaint _repaint;
-
-  @override
-  void initState() {
-    super.initState();
-    _repaint = _FrameRepaint(
-      widget.player,
-      widget.progress,
-      widget.useFrameRate,
-      false,
-    );
-  }
-
-  @override
-  void didUpdateWidget(FastLottieView oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _repaint.update(widget.player, widget.progress, widget.useFrameRate, false);
-  }
-
-  @override
-  void dispose() {
-    _repaint.dispose();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final size = _resolveCompositionSize(
@@ -1028,20 +1067,17 @@ class _FastLottieViewState extends State<FastLottieView> {
       widget.player.composition,
     );
     return _wrapCanvas(
-      CustomPaint(
-        size: size,
-        painter: _FastPainter(
-          widget.player,
-          widget.progress,
-          widget.fit,
-          widget.alignment,
-          widget.useFrameRate,
-          false,
-          MediaQuery.devicePixelRatioOf(context),
-          repaint: _repaint,
-        ),
+      _FastLottieLeaf(
+        preferredSize: size,
+        player: widget.player,
+        animation: widget.progress,
+        fit: widget.fit,
+        alignment: widget.alignment,
+        useFrameRate: widget.useFrameRate,
+        reducedMotion: false,
+        devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+        repaintBoundary: widget.repaintBoundary,
       ),
-      repaintBoundary: widget.repaintBoundary,
       semanticLabel: widget.semanticLabel,
       excludeFromSemantics: widget.excludeFromSemantics,
     );

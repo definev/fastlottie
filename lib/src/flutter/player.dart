@@ -163,15 +163,16 @@ class FastLottiePlayer extends ChangeNotifier {
     }
   }
 
-  // Memoized layout bounds to eliminate per-frame GC allocations during playback.
-  Rect? _layoutDestination;
+  // Memoized layout bounds keyed by destination size (scroll-invariant so
+  // ListView/GridView offsets without RepaintBoundary never recompute fit).
+  Size? _layoutDestinationSize;
   BoxFit? _layoutFit;
   Alignment? _layoutAlignment;
   double? _layoutDpr;
   double? _layoutScale;
   late FittedSizes _layoutFitted;
   late Rect _layoutSource;
-  late Rect _layoutTarget;
+  late Rect _layoutTargetLocal;
   Size? _layoutPixels;
 
   /// Allocated raster resolution in physical pixels, or null before preparation/admission.
@@ -387,28 +388,31 @@ class FastLottiePlayer extends ChangeNotifier {
     final frame = c.startFrame + relative;
     final FittedSizes fitted;
     final Rect source;
-    final Rect target;
-    if (_layoutDestination == destination &&
+    final Rect targetLocal;
+    if (_layoutDestinationSize == destination.size &&
         _layoutFit == fit &&
         _layoutAlignment == alignment) {
       fitted = _layoutFitted;
       source = _layoutSource;
-      target = _layoutTarget;
+      targetLocal = _layoutTargetLocal;
     } else {
       fitted = _layoutFitted = applyBoxFit(fit, c.size, destination.size);
       source = _layoutSource = alignment.inscribe(
         fitted.source,
         Offset.zero & c.size,
       );
-      target = _layoutTarget = alignment.inscribe(
+      targetLocal = _layoutTargetLocal = alignment.inscribe(
         fitted.destination,
-        destination,
+        Offset.zero & destination.size,
       );
-      _layoutDestination = destination;
+      _layoutDestinationSize = destination.size;
       _layoutFit = fit;
       _layoutAlignment = alignment;
       _layoutPixels = null;
     }
+    final target = (destination.left == 0 && destination.top == 0)
+        ? targetLocal
+        : targetLocal.shift(destination.topLeft);
     final raster = _rasterFrames;
     if (raster != null && useFrameRate) {
       final index = c.isStatic ? 0 : relative.toInt();
@@ -699,7 +703,7 @@ class FastLottiePlayer extends ChangeNotifier {
     }
     _rasterFrames = null;
     _rasterSize = null;
-    _layoutDestination = null;
+    _layoutDestinationSize = null;
     _layoutPixels = null;
     for (final picture in _pictures.values) {
       picture.dispose();

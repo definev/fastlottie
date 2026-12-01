@@ -80,13 +80,21 @@ void main() {
         ),
       );
       await tester.pumpWidget(view(5));
-      CustomPainter painter() =>
-          tester.widget<CustomPaint>(find.byType(CustomPaint)).painter!;
-      final before = painter();
-      await tester.pumpWidget(view(5));
-      expect(painter().shouldRepaint(before), isFalse);
-      await tester.pumpWidget(view(6));
-      expect(painter().shouldRepaint(before), isTrue);
+      RenderObject leaf() => tester.renderObject(
+        find.descendant(
+          of: find.byType(FastLottie),
+          matching: find.byWidgetPredicate((w) => w is LeafRenderObjectWidget),
+        ),
+      );
+      final before = leaf();
+      expect(before.debugNeedsPaint, isFalse);
+      await tester.pumpWidget(view(5), phase: EnginePhase.build);
+      expect(leaf(), same(before));
+      expect(before.debugNeedsPaint, isFalse);
+      await tester.pumpWidget(view(6), phase: EnginePhase.build);
+      expect(leaf(), same(before));
+      expect(before.debugNeedsPaint, isTrue);
+      await tester.pump();
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -144,30 +152,33 @@ void main() {
       );
       await tester.pumpWidget(view(first, progress));
       final viewState = tester.state(find.byType(FastLottieView));
-      final painter = tester
-          .widget<CustomPaint>(find.byType(CustomPaint))
-          .painter!;
+      RenderObject leaf() => tester.renderObject(
+        find.descendant(
+          of: find.byType(FastLottieView),
+          matching: find.byWidgetPredicate((w) => w is LeafRenderObjectWidget),
+        ),
+      );
+      final renderObj = leaf();
       expect(progress.listeners, 1);
       expect(first.isObserved, isTrue);
-      await tester.pumpWidget(view(first, progress));
+      expect(renderObj.debugNeedsPaint, isFalse);
+      await tester.pumpWidget(view(first, progress), phase: EnginePhase.build);
       expect(progress.listeners, 1);
-      final nextPainter = tester
-          .widget<CustomPaint>(find.byType(CustomPaint))
-          .painter!;
       expect(tester.state(find.byType(FastLottieView)), same(viewState));
-      expect(nextPainter.shouldRepaint(painter), isFalse);
-      await tester.pumpWidget(view(second, replacement, frames: false));
+      expect(leaf(), same(renderObj));
+      expect(renderObj.debugNeedsPaint, isFalse);
+      await tester.pump();
+      await tester.pumpWidget(
+        view(second, replacement, frames: false),
+        phase: EnginePhase.build,
+      );
       expect(first.isObserved, isFalse);
       expect(progress.listeners, 0);
       expect(second.isObserved, isTrue);
       expect(replacement.listeners, 1);
-      expect(
-        tester
-            .widget<CustomPaint>(find.byType(CustomPaint))
-            .painter!
-            .shouldRepaint(nextPainter),
-        isTrue,
-      );
+      expect(leaf(), same(renderObj));
+      expect(renderObj.debugNeedsPaint, isTrue);
+      await tester.pump();
       await tester.pumpWidget(const SizedBox());
       expect(second.isObserved, isFalse);
       expect(replacement.listeners, 0);

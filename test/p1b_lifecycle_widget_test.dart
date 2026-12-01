@@ -735,6 +735,19 @@ void main() {
           ),
           findsNothing,
         );
+        expect(
+          tester
+              .renderObject(
+                find.descendant(
+                  of: find.byType(FastLottie),
+                  matching: find.byWidgetPredicate(
+                    (w) => w is LeafRenderObjectWidget,
+                  ),
+                ),
+              )
+              .isRepaintBoundary,
+          isFalse,
+        );
 
         await tester.pumpWidget(
           _host(
@@ -748,12 +761,27 @@ void main() {
             ),
           ),
         );
+        // Repaint isolation lives directly on _RenderFastLottie without adding
+        // an extra RepaintBoundary wrapper widget/element node.
         expect(
           find.descendant(
             of: find.byType(FastLottie),
             matching: find.byType(RepaintBoundary),
           ),
-          findsOneWidget,
+          findsNothing,
+        );
+        expect(
+          tester
+              .renderObject(
+                find.descendant(
+                  of: find.byType(FastLottie),
+                  matching: find.byWidgetPredicate(
+                    (w) => w is LeafRenderObjectWidget,
+                  ),
+                ),
+              )
+              .isRepaintBoundary,
+          isTrue,
         );
         expect(
           find.descendant(
@@ -783,6 +811,19 @@ void main() {
             matching: find.byType(RepaintBoundary),
           ),
           findsNothing,
+        );
+        expect(
+          tester
+              .renderObject(
+                find.descendant(
+                  of: find.byType(FastLottieView),
+                  matching: find.byWidgetPredicate(
+                    (w) => w is LeafRenderObjectWidget,
+                  ),
+                ),
+              )
+              .isRepaintBoundary,
+          isFalse,
         );
 
         await tester.pumpWidget(const SizedBox.shrink());
