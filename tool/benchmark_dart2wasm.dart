@@ -44,44 +44,6 @@ int _fnv32Bytes(Uint8List bytes, int len) {
   return h;
 }
 
-void _unpackU32ToU8(Uint32List src, int pxCount, Uint8List dst) {
-  var i = 0;
-  var bp = 0;
-  final end4 = pxCount - 3;
-  while (i < end4) {
-    final v0 = src[i];
-    dst[bp] = v0;
-    dst[bp + 1] = v0 >>> 8;
-    dst[bp + 2] = v0 >>> 16;
-    dst[bp + 3] = v0 >>> 24;
-    final v1 = src[i + 1];
-    dst[bp + 4] = v1;
-    dst[bp + 5] = v1 >>> 8;
-    dst[bp + 6] = v1 >>> 16;
-    dst[bp + 7] = v1 >>> 24;
-    final v2 = src[i + 2];
-    dst[bp + 8] = v2;
-    dst[bp + 9] = v2 >>> 8;
-    dst[bp + 10] = v2 >>> 16;
-    dst[bp + 11] = v2 >>> 24;
-    final v3 = src[i + 3];
-    dst[bp + 12] = v3;
-    dst[bp + 13] = v3 >>> 8;
-    dst[bp + 14] = v3 >>> 16;
-    dst[bp + 15] = v3 >>> 24;
-    i += 4;
-    bp += 16;
-  }
-  while (i < pxCount) {
-    final v = src[i++];
-    dst[bp] = v;
-    dst[bp + 1] = v >>> 8;
-    dst[bp + 2] = v >>> 16;
-    dst[bp + 3] = v >>> 24;
-    bp += 4;
-  }
-}
-
 void main() {
   final payload = jsonDecode(_benchPayload.toDart) as Map<String, dynamic>;
   final fixtures = (payload['fixtures'] as List<dynamic>)
@@ -146,32 +108,30 @@ void main() {
     swRender.stop();
     final renderTotal = rounds * frameCount;
 
-    // 2. Cache store (unpack + LZ4 compress + CRC31 + fingerprint) and
-    //    cache hit (LZ4 decompress + CRC31) benchmark using the exact
-    //    monomorphic worker byte path.
+    // 2. Cache store (Cropped FLR32 directly on Uint32List, zero unpack) and
+    //    cache hit (FLR32 decode + Uint32 -> Uint8 unpack) matching the real
+    //    monomorphic dart2wasm worker hot path.
     renderSceneSoftware(scene, lastFrame, activeBuf, width, height, ws);
-    _unpackU32ToU8(activeBuf.typedList, pxCount, monoBytes);
 
-    // Measure storeFrame (including Uint32 -> Uint8 unpack).
+    // Measure storeFrameU32 directly on concrete Uint32List.
     var compressedBytes = 0;
     final swStore = Stopwatch()..start();
     for (var i = 0; i < cacheIters; i++) {
-      _unpackU32ToU8(activeBuf.typedList, pxCount, monoBytes);
-      final stored = store.storeFrame(
+      final stored = store.storeFrameU32(
         entryKey: 'c_$name',
         width: width,
         height: height,
         totalFrames: 4,
         poster: false,
         frameIndex: 0,
-        srcBgra: monoBytes,
+        srcPixels: activeBuf.typedList,
         scratch: lz4,
       );
       compressedBytes = stored.compressedBytes;
     }
     swStore.stop();
 
-    // Measure tryReadFrame (LZ4 RAM cache hit).
+    // Measure tryReadFrame (Cropped FLR32 RAM hit + unpack to output bytes).
     final swRead = Stopwatch()..start();
     for (var i = 0; i < cacheIters; i++) {
       final ok = store.tryReadFrame(

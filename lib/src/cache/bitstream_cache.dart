@@ -4,7 +4,9 @@ import 'dart:typed_data';
 import '../platform/platform_stub.dart'
     if (dart.library.io) '../platform/platform_io.dart';
 import 'cache_codec_stub.dart' if (dart.library.ffi) 'cache_codec_io.dart';
+import 'flq.dart';
 import 'lz4.dart';
+import 'rle32.dart';
 
 const _isWeb = bool.fromEnvironment('dart.library.js_interop');
 const _isWasm = bool.fromEnvironment('dart.tool.dart2wasm');
@@ -32,24 +34,72 @@ final class BitstreamReadStats {
   int nativeEncodes = 0, dartEncodes = 0;
 }
 
+enum _RamCodec { empty, flq, rle32, rawU32 }
+
 final class _RamPayloadBox {
-  _RamPayloadBox(
-    this.bytes, {
-    this.hasBbox = false,
-    this.isEmpty = false,
-    this.minX = 0,
-    this.minY = 0,
-    this.maxX = 0,
-    this.maxY = 0,
+  _RamPayloadBox({
+    required this.codec,
+    required this.words,
+    required this.bytes,
+    required this.minX,
+    required this.minY,
+    required this.maxX,
+    required this.maxY,
   });
+
+  final _RamCodec codec;
+  final Uint32List words;
   final Uint8List bytes;
-  bool hasBbox;
-  bool isEmpty;
-  int minX;
-  int minY;
-  int maxX;
-  int maxY;
+  final int minX;
+  final int minY;
+  final int maxX;
+  final int maxY;
   int refs = 0;
+
+  bool get isEmpty => codec == _RamCodec.empty;
+  int get cropW => isEmpty ? 0 : (maxX - minX + 1);
+  int get cropH => isEmpty ? 0 : (maxY - minY + 1);
+  int get byteLength =>
+      codec == _RamCodec.flq ? bytes.length : (words.length << 2);
+}
+
+/// Opaque handle returned by [BitstreamStore.peekRamFrame] for zero-copy
+/// strided FLQ / FLR32 decoding straight into cropped union mini-strips.
+final class RamFrameRef {
+  RamFrameRef._(this._frame);
+
+  final _RamFrame _frame;
+
+  bool get isEmpty => _frame.box.isEmpty;
+  int get minX => _frame.box.minX;
+  int get minY => _frame.box.minY;
+  int get maxX => _frame.box.maxX;
+  int get maxY => _frame.box.maxY;
+  int get cropW => _frame.box.cropW;
+  int get cropH => _frame.box.cropH;
+  int get fpHi => _frame.fpHi;
+  int get fpLo => _frame.fpLo;
+  Object get payloadIdentity => _frame.box;
+
+  bool payloadEquals(RamFrameRef other) {
+    final a = _frame.box;
+    final b = other._frame.box;
+    if (identical(a, b)) return true;
+    if (a.codec != b.codec ||
+        a.minX != b.minX ||
+        a.minY != b.minY ||
+        a.maxX != b.maxX ||
+        a.maxY != b.maxY) {
+      return false;
+    }
+    if (a.isEmpty) return true;
+    if (a.codec == _RamCodec.flq) {
+      if (a.bytes.length != b.bytes.length) return false;
+      return bytesEqualU8(a.bytes, b.bytes, a.bytes.length);
+    }
+    if (a.words.length != b.words.length) return false;
+    return pixelsEqualU32(a.words, 0, b.words, 0, a.words.length);
+  }
 }
 
 final class _RamFrame {
@@ -57,8 +107,6 @@ final class _RamFrame {
     required this.entryKey,
     required this.frameIndex,
     required this.box,
-    required this.isRaw,
-    required this.crc31,
     this.fpHi = 0,
     this.fpLo = 0,
     this.lastUsed = 0,
@@ -67,8 +115,6 @@ final class _RamFrame {
   final String entryKey;
   final int frameIndex;
   final _RamPayloadBox box;
-  final bool isRaw;
-  final int crc31;
   int fpHi;
   int fpLo;
   int lastUsed;
@@ -428,158 +474,6 @@ class BitstreamStore {
     return h;
   }
 
-  /// Fused single-pass CRC31 + 64-bit frame fingerprint over `data[0..length)`.
-  /// Bit-for-bit identical to calling [crc31] followed by [frameFingerprint],
-  /// avoiding duplicate copies/passes on hot cache writes.
-  static (int crc, int fpHi, int fpLo) _crcAndFingerprint(
-    Uint8List data,
-    int length,
-    bool isRaw,
-  ) {
-    var crc = 0xFFFFFFFF;
-    var h = (0x9E3779B1 ^ length ^ (isRaw ? 0x517CC1B7 : 0)) & 0xFFFFFFFF;
-    final t = _crcSlice8;
-    var p = 0;
-    final end8 = length & ~7;
-    if (_isWasm) {
-      while (p < end8) {
-        final w0 =
-            data[p] |
-            (data[p + 1] << 8) |
-            (data[p + 2] << 16) |
-            (data[p + 3] << 24);
-        final w1 =
-            data[p + 4] |
-            (data[p + 5] << 8) |
-            (data[p + 6] << 16) |
-            (data[p + 7] << 24);
-        final lo = w0 ^ crc;
-        crc =
-            t[1792 + (lo & 0xFF)] ^
-            t[1536 + ((lo >>> 8) & 0xFF)] ^
-            t[1280 + ((lo >>> 16) & 0xFF)] ^
-            t[1024 + ((lo >>> 24) & 0xFF)] ^
-            t[768 + (w1 & 0xFF)] ^
-            t[512 + ((w1 >>> 8) & 0xFF)] ^
-            t[256 + ((w1 >>> 16) & 0xFF)] ^
-            t[(w1 >>> 24) & 0xFF];
-        h = _mul32(
-          _rotl32((h + _mul32(w0, 0xC2B2AE3D)) & 0xFFFFFFFF, 17),
-          0x27D4EB2F,
-        );
-        h = _mul32(
-          _rotl32((h + _mul32(w1, 0xC2B2AE3D)) & 0xFFFFFFFF, 17),
-          0x27D4EB2F,
-        );
-        p += 8;
-      }
-      if (p + 4 <= length) {
-        final b0 = data[p];
-        final b1 = data[p + 1];
-        final b2 = data[p + 2];
-        final b3 = data[p + 3];
-        final w = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-        crc = t[(crc ^ b0) & 0xFF] ^ (crc >>> 8);
-        crc = t[(crc ^ b1) & 0xFF] ^ (crc >>> 8);
-        crc = t[(crc ^ b2) & 0xFF] ^ (crc >>> 8);
-        crc = t[(crc ^ b3) & 0xFF] ^ (crc >>> 8);
-        h = _mul32(
-          _rotl32((h + _mul32(w, 0xC2B2AE3D)) & 0xFFFFFFFF, 17),
-          0x27D4EB2F,
-        );
-        p += 4;
-      }
-      while (p < length) {
-        final b = data[p++];
-        crc = t[(crc ^ b) & 0xFF] ^ (crc >>> 8);
-        h = _mul32(
-          _rotl32((h + _mul32(b, 0x165667B1)) & 0xFFFFFFFF, 11),
-          0x9E3779B1,
-        );
-      }
-    } else if (length >= 16) {
-      final bd = ByteData.sublistView(data, 0, length);
-      while (p < end8) {
-        final w0 = bd.getUint32(p, Endian.little);
-        final w1 = bd.getUint32(p + 4, Endian.little);
-        final lo = w0 ^ crc;
-        crc =
-            t[1792 + (lo & 0xFF)] ^
-            t[1536 + ((lo >>> 8) & 0xFF)] ^
-            t[1280 + ((lo >>> 16) & 0xFF)] ^
-            t[1024 + ((lo >>> 24) & 0xFF)] ^
-            t[768 + (w1 & 0xFF)] ^
-            t[512 + ((w1 >>> 8) & 0xFF)] ^
-            t[256 + ((w1 >>> 16) & 0xFF)] ^
-            t[(w1 >>> 24) & 0xFF];
-        h = _mul32(
-          _rotl32((h + _mul32(w0, 0xC2B2AE3D)) & 0xFFFFFFFF, 17),
-          0x27D4EB2F,
-        );
-        h = _mul32(
-          _rotl32((h + _mul32(w1, 0xC2B2AE3D)) & 0xFFFFFFFF, 17),
-          0x27D4EB2F,
-        );
-        p += 8;
-      }
-      if (p + 4 <= length) {
-        final w = bd.getUint32(p, Endian.little);
-        crc = t[(crc ^ (w & 0xFF)) & 0xFF] ^ (crc >>> 8);
-        crc = t[(crc ^ ((w >>> 8) & 0xFF)) & 0xFF] ^ (crc >>> 8);
-        crc = t[(crc ^ ((w >>> 16) & 0xFF)) & 0xFF] ^ (crc >>> 8);
-        crc = t[(crc ^ ((w >>> 24) & 0xFF)) & 0xFF] ^ (crc >>> 8);
-        h = _mul32(
-          _rotl32((h + _mul32(w, 0xC2B2AE3D)) & 0xFFFFFFFF, 17),
-          0x27D4EB2F,
-        );
-        p += 4;
-      }
-      while (p < length) {
-        final b = data[p++];
-        crc = t[(crc ^ b) & 0xFF] ^ (crc >>> 8);
-        h = _mul32(
-          _rotl32((h + _mul32(b, 0x165667B1)) & 0xFFFFFFFF, 11),
-          0x9E3779B1,
-        );
-      }
-    } else {
-      final end4 = length & ~3;
-      while (p < end4) {
-        final b0 = data[p];
-        final b1 = data[p + 1];
-        final b2 = data[p + 2];
-        final b3 = data[p + 3];
-        final w = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-        crc = t[(crc ^ b0) & 0xFF] ^ (crc >>> 8);
-        crc = t[(crc ^ b1) & 0xFF] ^ (crc >>> 8);
-        crc = t[(crc ^ b2) & 0xFF] ^ (crc >>> 8);
-        crc = t[(crc ^ b3) & 0xFF] ^ (crc >>> 8);
-        h = _mul32(
-          _rotl32((h + _mul32(w, 0xC2B2AE3D)) & 0xFFFFFFFF, 17),
-          0x27D4EB2F,
-        );
-        p += 4;
-      }
-      while (p < length) {
-        final b = data[p++];
-        crc = t[(crc ^ b) & 0xFF] ^ (crc >>> 8);
-        h = _mul32(
-          _rotl32((h + _mul32(b, 0x165667B1)) & 0xFFFFFFFF, 11),
-          0x9E3779B1,
-        );
-      }
-    }
-    final check = (crc ^ 0xFFFFFFFF) & 0x7FFFFFFF;
-    h ^= h >>> 15;
-    h = _mul32(h, 0x85EBCA77);
-    h ^= h >>> 13;
-    h = _mul32(h, 0xC2B2AE3D);
-    h ^= h >>> 16;
-    final fpHi = (check & 0x7FFFFFFF) | (isRaw ? 0x80000000 : 0);
-    final fpLo = (fpHi == 0 && h == 0) ? 1 : h;
-    return (check, fpHi, fpLo);
-  }
-
   /// Combines a frame's CRC31 and an independent 32-bit multiplicative hash of
   /// its stored payload into a JS-safe 64-bit `(fpHi, fpLo)` fingerprint.
   /// Never returns `(0, 0)`, which is reserved for absent/disabled fingerprints.
@@ -675,7 +569,13 @@ class BitstreamStore {
   final _headerScratch = Uint8List(headerSize);
   final _slotScratch = Uint8List(slotSize);
   Uint8List _ioScratch = Uint8List(_defaultIoScratchBytes);
+  Uint32List _rleScratch = Uint32List(0);
+  Uint8List _flqScratch = Uint8List(0);
+  Uint32List _u32Scratch = Uint32List(0);
+  Uint8List _u8DiskScratch = Uint8List(0);
   int _smallIoCount = 0;
+  static final Uint32List _emptyWords = Uint32List(0);
+  static final Uint8List _emptyBytes = Uint8List(0);
 
   int recoveredCorruptions = 0;
   int get ramBytes => _ramBytes;
@@ -751,16 +651,90 @@ class BitstreamStore {
     }
   }
 
+  Uint32List _ensureRleScratch(int neededWords) {
+    if (_rleScratch.length >= neededWords) return _rleScratch;
+    var next = math.max(16384, _rleScratch.length);
+    while (next < neededWords) {
+      next *= 2;
+    }
+    return _rleScratch = Uint32List(next);
+  }
+
+  Uint8List _ensureFlqScratch(int neededBytes) {
+    if (_flqScratch.length >= neededBytes) return _flqScratch;
+    var next = math.max(_defaultIoScratchBytes, _flqScratch.length);
+    while (next < neededBytes) {
+      next *= 2;
+    }
+    return _flqScratch = Uint8List(next);
+  }
+
+  Uint32List _ensureU32Scratch(int neededWords) {
+    if (_u32Scratch.length >= neededWords) return _u32Scratch;
+    var next = math.max(16384, _u32Scratch.length);
+    while (next < neededWords) {
+      next *= 2;
+    }
+    return _u32Scratch = Uint32List(next);
+  }
+
+  Uint8List _ensureU8DiskScratch(int neededBytes) {
+    if (_u8DiskScratch.length >= neededBytes) return _u8DiskScratch;
+    var next = math.max(_defaultIoScratchBytes, _u8DiskScratch.length);
+    while (next < neededBytes) {
+      next *= 2;
+    }
+    return _u8DiskScratch = Uint8List(next);
+  }
+
+  static void _packU8ToU32(Uint8List src, int pxCount, Uint32List dst) {
+    var bp = 0;
+    for (var i = 0; i < pxCount; i++) {
+      dst[i] =
+          src[bp] |
+          (src[bp + 1] << 8) |
+          (src[bp + 2] << 16) |
+          (src[bp + 3] << 24);
+      bp += 4;
+    }
+  }
+
+  static void _unpackU32ToU8(Uint32List src, int pxCount, Uint8List dst) {
+    var bp = 0;
+    for (var i = 0; i < pxCount; i++) {
+      final v = src[i];
+      dst[bp] = v;
+      dst[bp + 1] = v >>> 8;
+      dst[bp + 2] = v >>> 16;
+      dst[bp + 3] = v >>> 24;
+      bp += 4;
+    }
+  }
+
   void shrinkScratch([int targetCapacity = _defaultIoScratchBytes]) {
     _smallIoCount = 0;
     if (_ioScratch.length > targetCapacity) {
       _ioScratch = Uint8List(targetCapacity);
+    }
+    final targetWords = targetCapacity >> 2;
+    if (_rleScratch.length > targetWords) {
+      _rleScratch = Uint32List(0);
+    }
+    if (_flqScratch.length > targetCapacity) {
+      _flqScratch = Uint8List(0);
+    }
+    if (_u32Scratch.length > targetWords) {
+      _u32Scratch = Uint32List(0);
+    }
+    if (_u8DiskScratch.length > targetCapacity) {
+      _u8DiskScratch = Uint8List(0);
     }
     if (_isWasm) {
       if (_wasmReadScratch.length > targetCapacity) {
         _wasmReadScratch = Uint8List(0);
       }
       Lz4Codec.shrinkWasmScratch(targetCapacity);
+      Rle32Codec.shrinkWasmScratch(targetCapacity);
     }
   }
 
@@ -785,16 +759,475 @@ class BitstreamStore {
     return null;
   }
 
-  /// Tries to read and decode `[frameIndex]` from compressed RAM or disk `.flcache`
-  /// into `dstBgra[0 .. width * height * 4)`. Returns `true` on valid cache hit.
-  bool tryReadFrame({
+  /// O(1) peek into L1 RAM without decoding pixels. Returns null on RAM miss
+  /// or if fingerprints are enabled and this frame does not yet have one cached.
+  RamFrameRef? peekRamFrame(String entryKey, int frameIndex) {
+    final entry = _ramEntries[entryKey];
+    final ram = entry?.getFrame(frameIndex);
+    if (ram == null) return null;
+    if (computeFingerprints && ram.fpHi == 0 && ram.fpLo == 0) return null;
+    return RamFrameRef._(ram);
+  }
+
+  /// Decodes a previously peeked L1 RAM frame directly into a strided `Uint32List`
+  /// destination sub-rectangle `[dstY..dstY+cropH) × [dstX..dstX+cropW)` inside
+  /// `dst + dstBaseOffset`. Caller must zero-fill any margin pixels outside the
+  /// frame's tight crop box when `dstStride > cropW` or the strip crop is larger.
+  bool decodeRamFrameStrided(
+    RamFrameRef ref, {
+    required Uint32List dst,
+    required int dstBaseOffset,
+    required int dstStride,
+    required int dstX,
+    required int dstY,
+    bool skipZeroRuns = false,
+  }) {
+    final ram = ref._frame;
+    _lruTouch(ram);
+    final ok = _decodeRamBoxStrided(
+      ram.box,
+      dst,
+      dstBaseOffset,
+      dstStride,
+      dstX,
+      dstY,
+      skipZeroRuns: skipZeroRuns,
+    );
+    if (ok) {
+      readStats?.ramHits++;
+      lastFrameFpHi = computeFingerprints ? ram.fpHi : 0;
+      lastFrameFpLo = computeFingerprints ? ram.fpLo : 0;
+      lastFrameHasBbox = true;
+      lastFrameIsEmpty = ram.box.isEmpty;
+      lastFrameMinX = ram.box.minX;
+      lastFrameMinY = ram.box.minY;
+      lastFrameMaxX = ram.box.maxX;
+      lastFrameMaxY = ram.box.maxY;
+      return true;
+    }
+    _removeRamFrame(ram);
+    return false;
+  }
+
+  /// Decodes a previously peeked L1 RAM frame directly into a strided BGRA8888
+  /// `Uint8List` sub-rectangle without touching an intermediate `Uint32List`.
+  bool decodeRamFrameStridedToBytes(
+    RamFrameRef ref, {
+    required Uint8List dstBytes,
+    required int dstBasePx,
+    required int dstStridePx,
+    required int dstX,
+    required int dstY,
+    bool skipZeroRuns = false,
+  }) {
+    final ram = ref._frame;
+    _lruTouch(ram);
+    final box = ram.box;
+    final bool ok;
+    if (box.isEmpty) {
+      ok = true;
+    } else if (box.codec == _RamCodec.flq) {
+      final tmp = _ensureU32Scratch(box.cropW * box.cropH);
+      ok = _decodeRamBoxStrided(box, tmp, 0, box.cropW, 0, 0);
+      if (ok) {
+        Rle32Codec.unpackRawCroppedToBytes(
+          tmp,
+          dstBytes,
+          dstBasePx,
+          dstStridePx,
+          dstX,
+          dstY,
+          box.cropW,
+          box.cropH,
+        );
+      }
+    } else if (box.codec == _RamCodec.rawU32) {
+      Rle32Codec.unpackRawCroppedToBytes(
+        box.words,
+        dstBytes,
+        dstBasePx,
+        dstStridePx,
+        dstX,
+        dstY,
+        box.cropW,
+        box.cropH,
+      );
+      ok = true;
+    } else {
+      readStats?.dartDecodes++;
+      ok = Rle32Codec.decodeStridedToBytes(
+        box.words,
+        box.words.length,
+        dstBytes,
+        dstBasePx,
+        dstStridePx,
+        dstX,
+        dstY,
+        box.cropW,
+        box.cropH,
+        skipZeroRuns: skipZeroRuns,
+      );
+    }
+    if (ok) {
+      readStats?.ramHits++;
+      lastFrameFpHi = computeFingerprints ? ram.fpHi : 0;
+      lastFrameFpLo = computeFingerprints ? ram.fpLo : 0;
+      lastFrameHasBbox = true;
+      lastFrameIsEmpty = box.isEmpty;
+      lastFrameMinX = box.minX;
+      lastFrameMinY = box.minY;
+      lastFrameMaxX = box.maxX;
+      lastFrameMaxY = box.maxY;
+      return true;
+    }
+    _removeRamFrame(ram);
+    return false;
+  }
+
+  bool _decodeRamBoxStrided(
+    _RamPayloadBox box,
+    Uint32List dst,
+    int dstBaseOffset,
+    int dstStride,
+    int dstX,
+    int dstY, {
+    bool skipZeroRuns = false,
+  }) {
+    if (box.isEmpty) return true;
+    final cropW = box.cropW;
+    final cropH = box.cropH;
+    if (box.codec == _RamCodec.rawU32) {
+      if (dstX == 0 && dstStride == cropW) {
+        final start = dstBaseOffset + dstY * dstStride;
+        dst.setRange(start, start + box.words.length, box.words);
+      } else {
+        copyCroppedU32(
+          box.words,
+          0,
+          cropW,
+          dst,
+          dstBaseOffset + dstY * dstStride + dstX,
+          dstStride,
+          0,
+          0,
+          cropW,
+          cropH,
+        );
+      }
+      return true;
+    }
+    if (box.codec == _RamCodec.flq) {
+      if (useNativeDecoder) {
+        final decoded = decodeFlqStridedNative(
+          box.bytes,
+          box.bytes.length,
+          dst,
+          dstBaseOffset,
+          dstStride,
+          dstX,
+          dstY,
+          cropW,
+          cropH,
+          skipZeroRuns: skipZeroRuns,
+        );
+        if (decoded != null) {
+          readStats?.nativeDecodes++;
+          return decoded;
+        }
+      }
+      readStats?.dartDecodes++;
+      return FlqCodec.decodeStrided(
+        box.bytes,
+        box.bytes.length,
+        dst,
+        dstBaseOffset,
+        dstStride,
+        dstX,
+        dstY,
+        cropW,
+        cropH,
+        skipZeroRuns: skipZeroRuns,
+      );
+    }
+    if (useNativeDecoder) {
+      final decoded = decodeRle32StridedNative(
+        box.words,
+        box.words.length,
+        dst,
+        dstBaseOffset,
+        dstStride,
+        dstX,
+        dstY,
+        cropW,
+        cropH,
+      );
+      if (decoded != null) {
+        readStats?.nativeDecodes++;
+        return decoded;
+      }
+    }
+    readStats?.dartDecodes++;
+    return Rle32Codec.decodeStrided(
+      box.words,
+      box.words.length,
+      dst,
+      dstBaseOffset,
+      dstStride,
+      dstX,
+      dstY,
+      cropW,
+      cropH,
+      skipZeroRuns: skipZeroRuns,
+    );
+  }
+
+  ({
+    _RamCodec codec,
+    Uint32List words,
+    Uint8List bytes,
+    int fpHi,
+    int fpLo,
+    int minX,
+    int minY,
+    int maxX,
+    int maxY,
+  })
+  _encodeCroppedRamPayload({
+    required Uint32List srcPixels,
+    required int srcBaseOffset,
+    required int width,
+    required int height,
+    required ({bool isEmpty, int minX, int minY, int maxX, int maxY}) bbox,
+  }) {
+    if (bbox.isEmpty) {
+      final (fpHi, fpLo) = computeFingerprints
+          ? Rle32Codec.fingerprintCropped(null, 0, 0, width, height, 0, 0, 0, 0)
+          : (0, 0);
+      return (
+        codec: _RamCodec.empty,
+        words: _emptyWords,
+        bytes: _emptyBytes,
+        fpHi: fpHi,
+        fpLo: fpLo,
+        minX: 0,
+        minY: 0,
+        maxX: 0,
+        maxY: 0,
+      );
+    }
+    final cropX = bbox.minX;
+    final cropY = bbox.minY;
+    final cropW = bbox.maxX - bbox.minX + 1;
+    final cropH = bbox.maxY - bbox.minY + 1;
+    final cropPixels = cropW * cropH;
+
+    if (maximumRamBytes <= 0) {
+      var fpHi = 0;
+      var fpLo = 0;
+      if (computeFingerprints) {
+        final nativeFp = useNativeEncoder
+            ? fingerprintCroppedU32Native(
+                srcPixels,
+                srcBaseOffset,
+                width,
+                width,
+                height,
+                cropX,
+                cropY,
+                cropW,
+                cropH,
+              )
+            : null;
+        (fpHi, fpLo) =
+            nativeFp ??
+            Rle32Codec.fingerprintCropped(
+              srcPixels,
+              srcBaseOffset,
+              width,
+              width,
+              height,
+              cropX,
+              cropY,
+              cropW,
+              cropH,
+            );
+      }
+      return (
+        codec: _RamCodec.empty,
+        words: _emptyWords,
+        bytes: _emptyBytes,
+        fpHi: fpHi,
+        fpLo: fpLo,
+        minX: bbox.minX,
+        minY: bbox.minY,
+        maxX: bbox.maxX,
+        maxY: bbox.maxY,
+      );
+    }
+
+    // Native (iOS/Android/macOS/Windows/Linux): use FLQ (Cropped QOI +
+    // PrevRow + LongRun), which achieves 22-31% smaller L1 RAM than LZ4 AND
+    // ~2x faster encode/strided-decode without thrashing tight RAM budgets.
+    // Web (dart2wasm / dart2js): keep word-aligned FLR32 with monomorphic
+    // direct-to-bytes decoding (1.3x-5.8x faster than LZ4 on WasmGC).
+    if (!_isWeb) {
+      final cropBytes = cropPixels << 2;
+      final flqDst = _ensureFlqScratch(cropBytes);
+      final nativeFlq = useNativeEncoder
+          ? encodeFlqCroppedNative(
+              srcPixels,
+              srcBaseOffset,
+              width,
+              width,
+              height,
+              cropX,
+              cropY,
+              cropW,
+              cropH,
+              flqDst,
+              cropBytes,
+              computeFp: computeFingerprints,
+            )
+          : null;
+      final int writtenBytes;
+      final int fpHi;
+      final int fpLo;
+      if (nativeFlq != null) {
+        readStats?.nativeEncodes++;
+        writtenBytes = nativeFlq.writtenBytes;
+        fpHi = nativeFlq.fpHi;
+        fpLo = nativeFlq.fpLo;
+      } else {
+        readStats?.dartEncodes++;
+        final res = FlqCodec.encodeCropped(
+          srcPixels,
+          srcBaseOffset,
+          width,
+          width,
+          height,
+          cropX,
+          cropY,
+          cropW,
+          cropH,
+          flqDst,
+          cropBytes,
+          computeFp: computeFingerprints,
+        );
+        writtenBytes = res.writtenBytes;
+        fpHi = res.fpHi;
+        fpLo = res.fpLo;
+      }
+      if (writtenBytes > 0 && writtenBytes < cropBytes) {
+        final copy = Uint8List(writtenBytes)..setRange(0, writtenBytes, flqDst);
+        return (
+          codec: _RamCodec.flq,
+          words: _emptyWords,
+          bytes: copy,
+          fpHi: fpHi,
+          fpLo: fpLo,
+          minX: bbox.minX,
+          minY: bbox.minY,
+          maxX: bbox.maxX,
+          maxY: bbox.maxY,
+        );
+      }
+      final rawCopy = Uint32List(cropPixels);
+      copyCroppedU32(
+        srcPixels,
+        srcBaseOffset,
+        width,
+        rawCopy,
+        0,
+        cropW,
+        cropX,
+        cropY,
+        cropW,
+        cropH,
+      );
+      return (
+        codec: _RamCodec.rawU32,
+        words: rawCopy,
+        bytes: _emptyBytes,
+        fpHi: fpHi,
+        fpLo: fpLo,
+        minX: bbox.minX,
+        minY: bbox.minY,
+        maxX: bbox.maxX,
+        maxY: bbox.maxY,
+      );
+    }
+
+    final dst = _ensureRleScratch(cropPixels);
+    readStats?.dartEncodes++;
+    final res = Rle32Codec.encodeCropped(
+      srcPixels,
+      srcBaseOffset,
+      width,
+      width,
+      height,
+      cropX,
+      cropY,
+      cropW,
+      cropH,
+      dst,
+      cropPixels,
+      computeFp: computeFingerprints,
+    );
+    final writtenWords = res.writtenWords;
+    final fpHi = res.fpHi;
+    final fpLo = res.fpLo;
+
+    if (writtenWords > 0 && writtenWords < cropPixels) {
+      final copy = Uint32List(writtenWords)..setRange(0, writtenWords, dst);
+      return (
+        codec: _RamCodec.rle32,
+        words: copy,
+        bytes: _emptyBytes,
+        fpHi: fpHi,
+        fpLo: fpLo,
+        minX: bbox.minX,
+        minY: bbox.minY,
+        maxX: bbox.maxX,
+        maxY: bbox.maxY,
+      );
+    }
+    final rawCopy = Uint32List(cropPixels);
+    copyCroppedU32(
+      srcPixels,
+      srcBaseOffset,
+      width,
+      rawCopy,
+      0,
+      cropW,
+      cropX,
+      cropY,
+      cropW,
+      cropH,
+    );
+    return (
+      codec: _RamCodec.rawU32,
+      words: rawCopy,
+      bytes: _emptyBytes,
+      fpHi: fpHi,
+      fpLo: fpLo,
+      minX: bbox.minX,
+      minY: bbox.minY,
+      maxX: bbox.maxX,
+      maxY: bbox.maxY,
+    );
+  }
+
+  /// Reads `[frameIndex]` from L1 Cropped FLR32 RAM or L2 `.flcache` disk
+  /// directly into `dstPixels[dstBaseOffset .. dstBaseOffset + width * height)`.
+  bool tryReadFrameU32({
     required String entryKey,
     required int width,
     required int height,
     required int totalFrames,
     required bool poster,
     required int frameIndex,
-    required Uint8List dstBgra,
+    required Uint32List dstPixels,
+    int dstBaseOffset = 0,
   }) {
     lastFrameFpHi = 0;
     lastFrameFpLo = 0;
@@ -804,53 +1237,75 @@ class BitstreamStore {
     lastFrameMinY = 0;
     lastFrameMaxX = 0;
     lastFrameMaxY = 0;
-    final expectedBytes = width * height * 4;
+    final expectedPx = width * height;
     if (frameIndex < 0 ||
         frameIndex >= totalFrames ||
-        dstBgra.length < expectedBytes) {
+        dstBaseOffset < 0 ||
+        dstBaseOffset + expectedPx > dstPixels.length) {
       return false;
     }
 
-    // 1. Hot compressed-RAM LRU check.
+    // 1. Hot L1 Cropped FLQ / FLR32 RAM LRU check.
     final entry = _ramEntries[entryKey];
     final ram = entry?.getFrame(frameIndex);
     if (ram != null) {
       _lruTouch(ram);
-      final payload = ram.box.bytes;
-      if (_decodePayload(
-        payload,
-        0,
-        payload.length,
-        ram.isRaw,
-        dstBgra,
-        expectedBytes,
+      final box = ram.box;
+      final preZeroed = box.isEmpty || box.cropW < width || box.cropH < height;
+      if (preZeroed) {
+        Rle32Codec.zeroFillU32(dstPixels, dstBaseOffset, expectedPx);
+      }
+      if (_decodeRamBoxStrided(
+        box,
+        dstPixels,
+        dstBaseOffset,
+        width,
+        box.minX,
+        box.minY,
+        skipZeroRuns: preZeroed,
       )) {
         readStats?.ramHits++;
         if (computeFingerprints) {
           if (ram.fpHi == 0 && ram.fpLo == 0) {
-            final (fpHi, fpLo) = frameFingerprint(
-              ram.crc31,
-              payload,
-              0,
-              payload.length,
-              ram.isRaw,
-            );
+            final (fpHi, fpLo) = box.isEmpty
+                ? Rle32Codec.fingerprintCropped(
+                    null,
+                    0,
+                    0,
+                    width,
+                    height,
+                    0,
+                    0,
+                    0,
+                    0,
+                  )
+                : (fingerprintCroppedU32Native(
+                        dstPixels,
+                        dstBaseOffset,
+                        width,
+                        width,
+                        height,
+                        box.minX,
+                        box.minY,
+                        box.cropW,
+                        box.cropH,
+                      ) ??
+                      Rle32Codec.fingerprintCropped(
+                        dstPixels,
+                        dstBaseOffset,
+                        width,
+                        width,
+                        height,
+                        box.minX,
+                        box.minY,
+                        box.cropW,
+                        box.cropH,
+                      ));
             ram.fpHi = fpHi;
             ram.fpLo = fpLo;
           }
           lastFrameFpHi = ram.fpHi;
           lastFrameFpLo = ram.fpLo;
-        }
-        final box = ram.box;
-        if (!box.hasBbox) {
-          final b = findNonZeroBboxBgra(dstBgra, width, height);
-          box
-            ..hasBbox = true
-            ..isEmpty = b.isEmpty
-            ..minX = b.minX
-            ..minY = b.minY
-            ..maxX = b.maxX
-            ..maxY = b.maxY;
         }
         lastFrameHasBbox = true;
         lastFrameIsEmpty = box.isEmpty;
@@ -863,9 +1318,77 @@ class BitstreamStore {
       _removeRamFrame(ram);
     }
 
-    // 2. Disk `.flcache` check.
+    // 2. L2 Disk `.flcache` v3 check (full-frame LZ4 + CRC31 -> promote Cropped FLR32).
     final dir = _diskDir;
     if (dir == null || !isDiskCacheSupported) return false;
+    final expectedBytes = expectedPx << 2;
+    final dstBytes = !_isWasm
+        ? Uint8List.sublistView(
+            dstPixels,
+            dstBaseOffset,
+            dstBaseOffset + expectedPx,
+          )
+        : _ensureU8DiskScratch(expectedBytes);
+    final ok = _readDiskSlotIntoBytes(
+      entryKey: entryKey,
+      width: width,
+      height: height,
+      totalFrames: totalFrames,
+      poster: poster,
+      frameIndex: frameIndex,
+      dstBgra: dstBytes,
+      expectedBytes: expectedBytes,
+    );
+    if (!ok) return false;
+    if (_isWasm) {
+      _packU8ToU32(dstBytes, expectedPx, dstPixels);
+    }
+    final bbox = findNonZeroBboxU32(dstPixels, width, height, dstBaseOffset);
+    final promoted = _encodeCroppedRamPayload(
+      srcPixels: dstPixels,
+      srcBaseOffset: dstBaseOffset,
+      width: width,
+      height: height,
+      bbox: bbox,
+    );
+    if (maximumRamBytes > 0) {
+      _putRamBox(
+        entryKey: entryKey,
+        frameIndex: frameIndex,
+        totalFrames: totalFrames,
+        codec: promoted.codec,
+        words: promoted.words,
+        bytes: promoted.bytes,
+        minX: promoted.minX,
+        minY: promoted.minY,
+        maxX: promoted.maxX,
+        maxY: promoted.maxY,
+        fpHi: promoted.fpHi,
+        fpLo: promoted.fpLo,
+      );
+    }
+    lastFrameFpHi = promoted.fpHi;
+    lastFrameFpLo = promoted.fpLo;
+    lastFrameHasBbox = true;
+    lastFrameIsEmpty = bbox.isEmpty;
+    lastFrameMinX = bbox.minX;
+    lastFrameMinY = bbox.minY;
+    lastFrameMaxX = bbox.maxX;
+    lastFrameMaxY = bbox.maxY;
+    readStats?.diskHits++;
+    return true;
+  }
+
+  bool _readDiskSlotIntoBytes({
+    required String entryKey,
+    required int width,
+    required int height,
+    required int totalFrames,
+    required bool poster,
+    required int frameIndex,
+    required Uint8List dstBgra,
+    required int expectedBytes,
+  }) {
     final file = _openOrCreateFile(
       entryKey: entryKey,
       width: width,
@@ -913,58 +1436,170 @@ class BitstreamStore {
       _resetCorruptFile(file);
       return false;
     }
-
-    // Warm compressed RAM LRU on disk hit for repeated loops.
-    var fpHi = 0;
-    var fpLo = 0;
-    if (computeFingerprints) {
-      (fpHi, fpLo) = frameFingerprint(expectedCrc, buf, 0, storedLen, isRaw);
-    }
-    final diskBbox = findNonZeroBboxBgra(dstBgra, width, height);
-    _putRam(
-      entryKey: entryKey,
-      frameIndex: frameIndex,
-      totalFrames: totalFrames,
-      bytes: buf,
-      start: 0,
-      length: storedLen,
-      isRaw: isRaw,
-      crc31: expectedCrc,
-      fpHi: fpHi,
-      fpLo: fpLo,
-      bbox: diskBbox,
-    );
     _recordIoUse(storedLen);
-    lastFrameFpHi = fpHi;
-    lastFrameFpLo = fpLo;
-    lastFrameHasBbox = true;
-    lastFrameIsEmpty = diskBbox.isEmpty;
-    lastFrameMinX = diskBbox.minX;
-    lastFrameMinY = diskBbox.minY;
-    lastFrameMaxX = diskBbox.maxX;
-    lastFrameMaxY = diskBbox.maxY;
-    readStats?.diskHits++;
     return true;
   }
 
-  /// Compresses `srcBgra[0 .. width * height * 4)` via LZ4 and saves into RAM LRU
-  /// and (when enabled) append-only `<entryKey>.flcache`.
-  ({int compressedBytes, int entryDiskBytes, int crc31, int fpHi, int fpLo})
-  storeFrame({
+  /// Tries to read and decode `[frameIndex]` from L1 Cropped FLR32 RAM or L2
+  /// disk `.flcache` into `dstBgra[0 .. width * height * 4)`. Returns `true` on hit.
+  bool tryReadFrame({
     required String entryKey,
     required int width,
     required int height,
     required int totalFrames,
     required bool poster,
     required int frameIndex,
-    required Uint8List srcBgra,
+    required Uint8List dstBgra,
+  }) {
+    final expectedPx = width * height;
+    final expectedBytes = expectedPx << 2;
+    if (frameIndex < 0 ||
+        frameIndex >= totalFrames ||
+        dstBgra.length < expectedBytes) {
+      lastFrameFpHi = 0;
+      lastFrameFpLo = 0;
+      lastFrameHasBbox = false;
+      return false;
+    }
+    if (!_isWasm && (dstBgra.offsetInBytes & 3) == 0) {
+      final dstU32 = dstBgra.buffer.asUint32List(
+        dstBgra.offsetInBytes,
+        expectedPx,
+      );
+      return tryReadFrameU32(
+        entryKey: entryKey,
+        width: width,
+        height: height,
+        totalFrames: totalFrames,
+        poster: poster,
+        frameIndex: frameIndex,
+        dstPixels: dstU32,
+      );
+    }
+    // Direct-to-bytes L1 RAM fast path (zero intermediate Uint32List and zero
+    // full-frame unpack on dart2wasm or unaligned byte buffers).
+    final entry = _ramEntries[entryKey];
+    final ram = entry?.getFrame(frameIndex);
+    if (ram != null && ram.box.codec != _RamCodec.flq) {
+      _lruTouch(ram);
+      final box = ram.box;
+      final preZero = box.isEmpty || box.cropW < width || box.cropH < height;
+      var ok = true;
+      if (box.isEmpty) {
+        Rle32Codec.zeroFillBytes(dstBgra, 0, expectedBytes);
+      } else if (box.codec == _RamCodec.rawU32) {
+        Rle32Codec.unpackRawCroppedToBytes(
+          box.words,
+          dstBgra,
+          0,
+          width,
+          box.minX,
+          box.minY,
+          box.cropW,
+          box.cropH,
+          totalDstBytes: expectedBytes,
+          preZeroTotal: preZero,
+        );
+      } else {
+        readStats?.dartDecodes++;
+        ok = Rle32Codec.decodeStridedToBytes(
+          box.words,
+          box.words.length,
+          dstBgra,
+          0,
+          width,
+          box.minX,
+          box.minY,
+          box.cropW,
+          box.cropH,
+          totalDstBytes: expectedBytes,
+          preZeroTotal: preZero,
+          skipZeroRuns: preZero,
+        );
+      }
+      if (ok) {
+        readStats?.ramHits++;
+        if (computeFingerprints) {
+          if (ram.fpHi == 0 && ram.fpLo == 0) {
+            final tmpU32 = _ensureU32Scratch(expectedPx);
+            _packU8ToU32(dstBgra, expectedPx, tmpU32);
+            final (fpHi, fpLo) = box.isEmpty
+                ? Rle32Codec.fingerprintCropped(
+                    null,
+                    0,
+                    0,
+                    width,
+                    height,
+                    0,
+                    0,
+                    0,
+                    0,
+                  )
+                : Rle32Codec.fingerprintCropped(
+                    tmpU32,
+                    0,
+                    width,
+                    width,
+                    height,
+                    box.minX,
+                    box.minY,
+                    box.cropW,
+                    box.cropH,
+                  );
+            ram.fpHi = fpHi;
+            ram.fpLo = fpLo;
+          }
+          lastFrameFpHi = ram.fpHi;
+          lastFrameFpLo = ram.fpLo;
+        }
+        lastFrameHasBbox = true;
+        lastFrameIsEmpty = box.isEmpty;
+        lastFrameMinX = box.minX;
+        lastFrameMinY = box.minY;
+        lastFrameMaxX = box.maxX;
+        lastFrameMaxY = box.maxY;
+        return true;
+      }
+      _removeRamFrame(ram);
+    }
+
+    final tmpU32 = _ensureU32Scratch(expectedPx);
+    final ok = tryReadFrameU32(
+      entryKey: entryKey,
+      width: width,
+      height: height,
+      totalFrames: totalFrames,
+      poster: poster,
+      frameIndex: frameIndex,
+      dstPixels: tmpU32,
+    );
+    if (ok) {
+      _unpackU32ToU8(tmpU32, expectedPx, dstBgra);
+    }
+    return ok;
+  }
+
+  /// Encodes `srcPixels[srcBaseOffset .. srcBaseOffset + width * height)` into
+  /// L1 Cropped FLR32 RAM (skipping LZ4 & CRC31 when disk cache is inactive)
+  /// and appends full-frame LZ4 + CRC31 to `<entryKey>.flcache` when enabled.
+  ({int compressedBytes, int entryDiskBytes, int crc31, int fpHi, int fpLo})
+  storeFrameU32({
+    required String entryKey,
+    required int width,
+    required int height,
+    required int totalFrames,
+    required bool poster,
+    required int frameIndex,
+    required Uint32List srcPixels,
+    int srcBaseOffset = 0,
     required Lz4Scratch scratch,
     ({bool isEmpty, int minX, int minY, int maxX, int maxY})? bbox,
   }) {
-    final expectedBytes = width * height * 4;
+    final expectedPx = width * height;
     if (frameIndex < 0 ||
         frameIndex >= totalFrames ||
-        srcBgra.length < expectedBytes) {
+        srcBaseOffset < 0 ||
+        srcBaseOffset + expectedPx > srcPixels.length) {
       return (
         compressedBytes: 0,
         entryDiskBytes: 0,
@@ -973,7 +1608,94 @@ class BitstreamStore {
         fpLo: 0,
       );
     }
+    final resolvedBbox =
+        bbox ?? findNonZeroBboxU32(srcPixels, width, height, srcBaseOffset);
+    final ramEncoded = _encodeCroppedRamPayload(
+      srcPixels: srcPixels,
+      srcBaseOffset: srcBaseOffset,
+      width: width,
+      height: height,
+      bbox: resolvedBbox,
+    );
+    lastFrameFpHi = ramEncoded.fpHi;
+    lastFrameFpLo = ramEncoded.fpLo;
+    lastFrameHasBbox = true;
+    lastFrameIsEmpty = resolvedBbox.isEmpty;
+    lastFrameMinX = resolvedBbox.minX;
+    lastFrameMinY = resolvedBbox.minY;
+    lastFrameMaxX = resolvedBbox.maxX;
+    lastFrameMaxY = resolvedBbox.maxY;
 
+    if (maximumRamBytes > 0) {
+      _putRamBox(
+        entryKey: entryKey,
+        frameIndex: frameIndex,
+        totalFrames: totalFrames,
+        codec: ramEncoded.codec,
+        words: ramEncoded.words,
+        bytes: ramEncoded.bytes,
+        minX: ramEncoded.minX,
+        minY: ramEncoded.minY,
+        maxX: ramEncoded.maxX,
+        maxY: ramEncoded.maxY,
+        fpHi: ramEncoded.fpHi,
+        fpLo: ramEncoded.fpLo,
+      );
+    }
+
+    var diskSize = 0;
+    var diskCrc = 0;
+    final dir = _diskDir;
+    if (dir != null && isDiskCacheSupported && expectedPx > 0) {
+      final expectedBytes = expectedPx << 2;
+      final Uint8List srcBgra;
+      if (!_isWasm) {
+        srcBgra = Uint8List.sublistView(
+          srcPixels,
+          srcBaseOffset,
+          srcBaseOffset + expectedPx,
+        );
+      } else {
+        srcBgra = _ensureU8DiskScratch(expectedBytes);
+        _unpackU32ToU8(srcPixels, expectedPx, srcBgra);
+      }
+      final written = _writeDiskFrameLz4(
+        entryKey: entryKey,
+        width: width,
+        height: height,
+        totalFrames: totalFrames,
+        poster: poster,
+        frameIndex: frameIndex,
+        srcBgra: srcBgra,
+        expectedBytes: expectedBytes,
+        scratch: scratch,
+      );
+      diskSize = written.entryDiskBytes;
+      diskCrc = written.crc31;
+    }
+
+    return (
+      compressedBytes: ramEncoded.codec == _RamCodec.flq
+          ? ramEncoded.bytes.length
+          : (ramEncoded.words.length << 2),
+      entryDiskBytes: diskSize,
+      crc31: diskCrc,
+      fpHi: ramEncoded.fpHi,
+      fpLo: ramEncoded.fpLo,
+    );
+  }
+
+  ({int entryDiskBytes, int crc31}) _writeDiskFrameLz4({
+    required String entryKey,
+    required int width,
+    required int height,
+    required int totalFrames,
+    required bool poster,
+    required int frameIndex,
+    required Uint8List srcBgra,
+    required int expectedBytes,
+    required Lz4Scratch scratch,
+  }) {
     final maxOut = Lz4Codec.maxCompressedLength(expectedBytes);
     final dst = scratch.ensureOutputCapacity(maxOut);
     final native = useNativeEncoder && expectedBytes > 0
@@ -988,7 +1710,6 @@ class BitstreamStore {
     final int written;
     if (native != null) {
       written = native.length;
-      readStats?.nativeEncodes++;
     } else if (_isWasm) {
       written = Lz4Codec.compressIntoWasmMonoDst(
         srcBgra,
@@ -997,7 +1718,6 @@ class BitstreamStore {
         scratch.hashTable,
         abortAtLength: expectedBytes,
       );
-      readStats?.dartEncodes++;
     } else {
       written = Lz4Codec.compressInto(
         srcBgra,
@@ -1006,7 +1726,6 @@ class BitstreamStore {
         scratch.hashTable,
         abortAtLength: expectedBytes,
       );
-      readStats?.dartEncodes++;
     }
     final bool isRaw;
     final Uint8List srcPayload;
@@ -1020,91 +1739,88 @@ class BitstreamStore {
       srcPayload = dst;
       payloadLen = written;
     }
-    final int check;
-    var fpHi = 0;
-    var fpLo = 0;
-    if (native != null) {
-      check = native.crc;
-      if (computeFingerprints) {
-        fpHi = native.fpHi;
-        fpLo = native.fpLo;
-      }
-    } else if (_isWasm) {
-      // Keep the WasmGC hot loops 100% monomorphic: `dst` (from Lz4Scratch) is
-      // always a concrete U8List; only rare raw fallback frames copy `srcBgra`
-      // once into `_wasmReadScratch`.
-      final Uint8List monoPayload;
-      if (!isRaw) {
-        monoPayload = dst;
-      } else {
-        var rBuf = _wasmReadScratch;
-        if (rBuf.length < expectedBytes) {
-          rBuf = _wasmReadScratch = Uint8List(expectedBytes);
-        }
-        rBuf.setRange(0, expectedBytes, srcBgra, 0);
-        monoPayload = rBuf;
-      }
-      if (computeFingerprints) {
-        (check, fpHi, fpLo) = _crcAndFingerprint(
-          monoPayload,
-          payloadLen,
-          isRaw,
-        );
-      } else {
-        check = crc31(monoPayload, 0, payloadLen);
-      }
-    } else if (computeFingerprints) {
-      (check, fpHi, fpLo) = _crcAndFingerprint(srcPayload, payloadLen, isRaw);
-    } else {
-      check = crc31(srcPayload, 0, payloadLen);
-    }
-    lastFrameFpHi = fpHi;
-    lastFrameFpLo = fpLo;
-
-    _putRam(
-      entryKey: entryKey,
-      frameIndex: frameIndex,
-      totalFrames: totalFrames,
-      bytes: srcPayload,
-      start: 0,
-      length: payloadLen,
-      isRaw: isRaw,
-      crc31: check,
-      fpHi: fpHi,
-      fpLo: fpLo,
-      bbox: bbox,
-    );
+    final check = native?.crc ?? crc31(srcPayload, 0, payloadLen);
     scratch.recordOutputUse(maxOut);
 
     var diskSize = 0;
-    final dir = _diskDir;
-    if (dir != null && isDiskCacheSupported) {
-      final file = _openOrCreateFile(
+    final file = _openOrCreateFile(
+      entryKey: entryKey,
+      width: width,
+      height: height,
+      frameCount: totalFrames,
+      poster: poster,
+      createIfMissing: true,
+      minimumPayloadBytes: payloadLen,
+    );
+    if (file != null) {
+      diskSize = _appendFrameToDisk(
+        file,
+        frameIndex,
+        srcPayload,
+        payloadLen,
+        isRaw,
+        check,
+      );
+    }
+    return (entryDiskBytes: diskSize, crc31: check);
+  }
+
+  /// Stores `srcBgra[0 .. width * height * 4)` into L1 Cropped FLR32 RAM LRU
+  /// and (when enabled) append-only `<entryKey>.flcache` via LZ4 + CRC31.
+  ({int compressedBytes, int entryDiskBytes, int crc31, int fpHi, int fpLo})
+  storeFrame({
+    required String entryKey,
+    required int width,
+    required int height,
+    required int totalFrames,
+    required bool poster,
+    required int frameIndex,
+    required Uint8List srcBgra,
+    required Lz4Scratch scratch,
+    ({bool isEmpty, int minX, int minY, int maxX, int maxY})? bbox,
+  }) {
+    final expectedPx = width * height;
+    final expectedBytes = expectedPx << 2;
+    if (frameIndex < 0 ||
+        frameIndex >= totalFrames ||
+        srcBgra.length < expectedBytes) {
+      return (
+        compressedBytes: 0,
+        entryDiskBytes: 0,
+        crc31: 0,
+        fpHi: 0,
+        fpLo: 0,
+      );
+    }
+    if (!_isWasm && (srcBgra.offsetInBytes & 3) == 0) {
+      final srcU32 = srcBgra.buffer.asUint32List(
+        srcBgra.offsetInBytes,
+        expectedPx,
+      );
+      return storeFrameU32(
         entryKey: entryKey,
         width: width,
         height: height,
-        frameCount: totalFrames,
+        totalFrames: totalFrames,
         poster: poster,
-        createIfMissing: true,
-        minimumPayloadBytes: payloadLen,
+        frameIndex: frameIndex,
+        srcPixels: srcU32,
+        scratch: scratch,
+        bbox: bbox,
       );
-      if (file != null) {
-        diskSize = _appendFrameToDisk(
-          file,
-          frameIndex,
-          srcPayload,
-          payloadLen,
-          isRaw,
-          check,
-        );
-      }
     }
-    return (
-      compressedBytes: payloadLen,
-      entryDiskBytes: diskSize,
-      crc31: check,
-      fpHi: fpHi,
-      fpLo: fpLo,
+    final tmpU32 = _ensureU32Scratch(expectedPx);
+    _packU8ToU32(srcBgra, expectedPx, tmpU32);
+    return storeFrameU32(
+      entryKey: entryKey,
+      width: width,
+      height: height,
+      totalFrames: totalFrames,
+      poster: poster,
+      frameIndex: frameIndex,
+      srcPixels: tmpU32,
+      scratch: scratch,
+      bbox: bbox,
     );
   }
 
@@ -1131,7 +1847,8 @@ class BitstreamStore {
     required int fromFrameIndex,
     required int toFrameIndex,
   }) {
-    final expectedBytes = width * height * 4;
+    final expectedPx = width * height;
+    final expectedBytes = expectedPx << 2;
     if (fromFrameIndex < 0 ||
         toFrameIndex < 0 ||
         fromFrameIndex >= totalFrames ||
@@ -1148,16 +1865,63 @@ class BitstreamStore {
       _lruTouch(srcRam);
       if (computeFingerprints) {
         if (srcRam.fpHi == 0 && srcRam.fpLo == 0) {
-          final payload = srcRam.box.bytes;
-          final (fpHiVal, fpLoVal) = frameFingerprint(
-            srcRam.crc31,
-            payload,
-            0,
-            payload.length,
-            srcRam.isRaw,
-          );
-          srcRam.fpHi = fpHiVal;
-          srcRam.fpLo = fpLoVal;
+          final box = srcRam.box;
+          if (box.isEmpty) {
+            final (h, l) = Rle32Codec.fingerprintCropped(
+              null,
+              0,
+              0,
+              width,
+              height,
+              0,
+              0,
+              0,
+              0,
+            );
+            srcRam.fpHi = h;
+            srcRam.fpLo = l;
+          } else {
+            final tmp = _ensureU32Scratch(expectedPx);
+            final preZero = box.cropW < width || box.cropH < height;
+            if (preZero) {
+              Rle32Codec.zeroFillU32(tmp, 0, expectedPx);
+            }
+            if (_decodeRamBoxStrided(
+              box,
+              tmp,
+              0,
+              width,
+              box.minX,
+              box.minY,
+              skipZeroRuns: preZero,
+            )) {
+              final (h, l) =
+                  fingerprintCroppedU32Native(
+                    tmp,
+                    0,
+                    width,
+                    width,
+                    height,
+                    box.minX,
+                    box.minY,
+                    box.cropW,
+                    box.cropH,
+                  ) ??
+                  Rle32Codec.fingerprintCropped(
+                    tmp,
+                    0,
+                    width,
+                    width,
+                    height,
+                    box.minX,
+                    box.minY,
+                    box.cropW,
+                    box.cropH,
+                  );
+              srcRam.fpHi = h;
+              srcRam.fpLo = l;
+            }
+          }
         }
         fpHi = srcRam.fpHi;
         fpLo = srcRam.fpLo;
@@ -1168,6 +1932,12 @@ class BitstreamStore {
         totalFrames: totalFrames,
         source: srcRam,
       );
+      lastFrameHasBbox = true;
+      lastFrameIsEmpty = srcRam.box.isEmpty;
+      lastFrameMinX = srcRam.box.minX;
+      lastFrameMinY = srcRam.box.minY;
+      lastFrameMaxX = srcRam.box.maxX;
+      lastFrameMaxY = srcRam.box.maxY;
       ok = true;
     }
 
@@ -1184,24 +1954,57 @@ class BitstreamStore {
       );
       if (file != null && file.offsets[fromFrameIndex] != 0) {
         if (computeFingerprints && !ok) {
-          final storedLen = file.lengths[fromFrameIndex];
-          final meta = file.metas[fromFrameIndex];
-          final isRaw = (meta >>> 31) != 0;
-          final expectedCrc = meta & 0x7FFFFFFF;
-          final offset = file.offsets[fromFrameIndex];
-          final buf = _ensureIoScratch(storedLen);
-          if (storedLen > 0 &&
-              offset >= file.payloadStart &&
-              file.handle.readExactAt(offset, buf, storedLen)) {
-            (fpHi, fpLo) = frameFingerprint(
-              expectedCrc,
-              buf,
-              0,
-              storedLen,
-              isRaw,
-            );
+          final tmpU32 = _ensureU32Scratch(expectedPx);
+          final tmpBytes = !_isWasm
+              ? Uint8List.sublistView(tmpU32, 0, expectedPx)
+              : _ensureU8DiskScratch(expectedBytes);
+          if (_readDiskSlotIntoBytes(
+            entryKey: entryKey,
+            width: width,
+            height: height,
+            totalFrames: totalFrames,
+            poster: poster,
+            frameIndex: fromFrameIndex,
+            dstBgra: tmpBytes,
+            expectedBytes: expectedBytes,
+          )) {
+            if (_isWasm) _packU8ToU32(tmpBytes, expectedPx, tmpU32);
+            final b = findNonZeroBboxU32(tmpU32, width, height);
+            (fpHi, fpLo) = b.isEmpty
+                ? Rle32Codec.fingerprintCropped(
+                    null,
+                    0,
+                    0,
+                    width,
+                    height,
+                    0,
+                    0,
+                    0,
+                    0,
+                  )
+                : (fingerprintCroppedU32Native(
+                        tmpU32,
+                        0,
+                        width,
+                        width,
+                        height,
+                        b.minX,
+                        b.minY,
+                        b.maxX - b.minX + 1,
+                        b.maxY - b.minY + 1,
+                      ) ??
+                      Rle32Codec.fingerprintCropped(
+                        tmpU32,
+                        0,
+                        width,
+                        width,
+                        height,
+                        b.minX,
+                        b.minY,
+                        b.maxX - b.minX + 1,
+                        b.maxY - b.minY + 1,
+                      ));
           }
-          _recordIoUse(storedLen);
         }
         diskSize = _aliasDiskSlot(file, fromFrameIndex, toFrameIndex);
         ok = true;
@@ -1224,7 +2027,7 @@ class BitstreamStore {
             : entry.sparse!.values)) {
       _lruUnlink(frame);
       if (--frame.box.refs == 0) {
-        _ramBytes -= frame.box.bytes.length;
+        _ramBytes -= frame.box.byteLength;
       }
     }
   }
@@ -1347,7 +2150,7 @@ class BitstreamStore {
     required _RamFrame source,
   }) {
     final box = source.box;
-    if (maximumRamBytes <= 0 || box.bytes.length > maximumRamBytes) return;
+    if (maximumRamBytes <= 0 || box.byteLength > maximumRamBytes) return;
     var entry = _ramEntries[entryKey];
     if (entry == null) {
       entry = _ramEntries[entryKey] = _RamEntry(entryKey, totalFrames);
@@ -1368,8 +2171,6 @@ class BitstreamStore {
       entryKey: entryKey,
       frameIndex: frameIndex,
       box: box,
-      isRaw: source.isRaw,
-      crc31: source.crc31,
       fpHi: source.fpHi,
       fpLo: source.fpLo,
       lastUsed: ++_ramClock,
@@ -1380,20 +2181,22 @@ class BitstreamStore {
     _updateOversizedFlag(entry);
   }
 
-  void _putRam({
+  void _putRamBox({
     required String entryKey,
     required int frameIndex,
     int totalFrames = 0,
+    required _RamCodec codec,
+    required Uint32List words,
     required Uint8List bytes,
-    required int start,
-    required int length,
-    required bool isRaw,
-    required int crc31,
+    required int minX,
+    required int minY,
+    required int maxX,
+    required int maxY,
     required int fpHi,
     required int fpLo,
-    ({bool isEmpty, int minX, int minY, int maxX, int maxY})? bbox,
   }) {
-    if (maximumRamBytes <= 0 || length > maximumRamBytes) return;
+    final byteLen = codec == _RamCodec.flq ? bytes.length : (words.length << 2);
+    if (maximumRamBytes <= 0 || byteLen > maximumRamBytes) return;
     var entry = _ramEntries[entryKey];
     if (entry != null) {
       if (totalFrames > 0) entry.totalFrames = totalFrames;
@@ -1409,44 +2212,41 @@ class BitstreamStore {
     final isOversized = _wouldExceedRam(
       knownTotal,
       prevCount + 1,
-      prevBytes + length,
+      prevBytes + byteLen,
     );
     if (isOversized) {
       _oversizedEntries.add(entryKey);
       // Evict only oversized entries' frames; never cannibalize smaller loops
       // that can fit completely in RAM just to buffer an un-cacheable stream.
-      _evictOversizedFor(length);
-      if (ramBytes + length > maximumRamBytes) return;
+      _evictOversizedFor(byteLen);
+      if (ramBytes + byteLen > maximumRamBytes) return;
     } else {
       _oversizedEntries.remove(entryKey);
-      _makeRamRoom(length, protectedEntry: entryKey);
+      _makeRamRoom(byteLen, protectedEntry: entryKey);
     }
     entry = _ramEntries[entryKey] ??= _RamEntry(entryKey, totalFrames);
     if (totalFrames > 0) entry.totalFrames = totalFrames;
-    final copy = Uint8List(length)..setRange(0, length, bytes, start);
     final box = _RamPayloadBox(
-      copy,
-      hasBbox: bbox != null,
-      isEmpty: bbox?.isEmpty ?? false,
-      minX: bbox?.minX ?? 0,
-      minY: bbox?.minY ?? 0,
-      maxX: bbox?.maxX ?? 0,
-      maxY: bbox?.maxY ?? 0,
+      codec: codec,
+      words: words,
+      bytes: bytes,
+      minX: minX,
+      minY: minY,
+      maxX: maxX,
+      maxY: maxY,
     )..refs = 1;
     final frame = _RamFrame(
       entryKey: entryKey,
       frameIndex: frameIndex,
       box: box,
-      isRaw: isRaw,
-      crc31: crc31,
       fpHi: fpHi,
       fpLo: fpLo,
       lastUsed: ++_ramClock,
     );
     entry.setFrame(frameIndex, frame);
     entry.cachedCount++;
-    entry.ramBytes += length;
-    _ramBytes += length;
+    entry.ramBytes += byteLen;
+    _ramBytes += byteLen;
     _lruLinkTail(frame);
     _updateOversizedFlag(entry);
   }
@@ -1540,7 +2340,7 @@ class BitstreamStore {
       entry.cachedCount--;
     }
     if (--frame.box.refs == 0) {
-      final bytesLen = frame.box.bytes.length;
+      final bytesLen = frame.box.byteLength;
       _ramBytes -= bytesLen;
       if (entry != null) {
         entry.ramBytes = entry.ramBytes > bytesLen
