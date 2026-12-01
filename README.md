@@ -58,7 +58,7 @@ Or add it directly to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  fastlottie: ^1.0.0
+  fastlottie: ^1.1.0
 ```
 
 ### 2. Declare your animation assets

@@ -1,3 +1,26 @@
+## 1.1.0
+
+### Rendering & Widgets
+- Replace `CustomPaint` + implicit `RepaintBoundary` wrappers with a dedicated `LeafRenderObjectWidget` (`_RenderFastLottie`), eliminating per-build painter allocations, deferring raster work strictly to `paint`, and adding size-keyed frame memoization for smooth scrolling.
+- Add `repaintBoundary` (default `false`), `semanticLabel`, and `excludeFromSemantics` options to `FastLottie`, `FastLottie.asset`, `FastLottie.bytes`, `FastLottie.network`, and `FastLottieView`.
+- Reuse decoded compositions in `FastLottie.bytes` across rebuilds with equal byte payloads, and harden shared-clock lifecycle across `deactivate`/`activate`, hidden playback, and offscreen subtrees.
+- Preserve `FilterQuality.high` instead of clamping to `FilterQuality.medium`.
+
+### Performance & Caching
+- Crop raster strips to tight union bounding boxes with exact slot compaction and zero-texture allocation for blank strips.
+- Add decoupled cropped-frame `FLQ` and `FLR32` L1 RAM codecs with canonical fingerprints, native C cache acceleration, and `.flcache` versioning/append fixes.
+- Reduce tail latency across UI, decoding, and rasterization: eager texture drain, direct `decodeImageFromPixels` dispatch, NEON `blend_rect` specialization, zero-copy single-chunk gzip decompression, WasmGC / JS Web Worker hot-path optimizations, and reduced genericity overhead.
+- Harden `FastLottieRasterCache` lifecycle with lazy binding-observer attachment, post-paint byte-budgeted image disposal (`disposalBatchSize` default `16`), worker crash recovery, and configurable `FastLottieRasterCache.defaultIdleGracePeriod` (5s in apps, `Duration.zero` in tests) plus `FastLottieRasterCache.disposeIdleDefaultCache()`.
+
+### Visual Correctness & Safety
+- Add pure-Dart 2D polygon boolean kernel for stroked `MergePaths` and `TrimPaths`.
+- Fix BT.601 premultiplied luminance and blend-mode isolation for Luma Mattes, precomposition blend isolation, Inner Shadow 32-bit shift sign-extension on JS, gradient rendering, and `Float32` easing bounds.
+- Harden untrusted input and native/Wasm boundaries: prefix-free 128-bit `contentKey` (FLK2), JSON/group nesting limits, frame-span and 200k compiler command budgets, raster dimension bounds, `dst_len` checks across FFI/Wasm kernels, and NaN/Inf subdivision guards.
+
+### Network, Web & API Hygiene
+- Add Web network loading, cross-origin Web Worker blob-shim fallback, versioned Wasm/Worker assets with clean Dart fallback on ABI mismatch, request coalescing in `FastLottieComposition.loadNetwork`, and bounded `.flbin` LRU source disk caching (`maximumSourceCacheBytes` and `FastLottieComposition.defaultMaximumNetworkDiskBytes`).
+- Move internal debug/benchmark exports (`FastLottieSoftwareSession`, `debugRenderSoftwareFrame`, `debugForkRasterScene`, `debugTakePreparedRasterScene`) out of `package:fastlottie/fastlottie.dart` into `package:fastlottie/testing.dart`, and remove legacy `FLM1` scene snapshots and tile playback plumbing.
+
 ## 1.0.0
 
 - Organize renderer internals by responsibility and split the public entry
