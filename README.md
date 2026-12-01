@@ -35,14 +35,14 @@ Most Lottie players re-evaluate vector trees on the UI thread or wrap native vie
 
 ### Performance at a Glance
 
-Release-build head-to-head measurements against native platform players:
+Release-build head-to-head measurements for **FastLottie 1.1.0** against native platform players (3-run medians for FastLottie):
 
 | Workload | FastLottie (Flutter) | Native / Alternative Baseline | Result |
 | :--- | :--- | :--- | :--- |
-| **16 unique stickers @ 90 Hz** *(Pixel 7a, 11.11 ms budget)* | **1.38 ms** med · 2.30 ms p95 · **0.0% jank** *(prewarm)* · **249.5 MiB** PSS | `dotlottie-android 0.18.0` (C++): 12.4 ms med, 62.9% jank<br>`lottie-android 6.7.1` (Kotlin HW): 25.6 ms med, 100% jank, 373.7 MiB PSS<br>`lottie_native` (PlatformView): 537.7 MiB PSS | **6×–18× faster frames**, lighter than pure Kotlin (incl. Flutter engine) |
-| **24× shared sticker @ 120 Hz** *(Apple M5)* | **209 MiB** RAM · **13.6% CPU** · **0.0% jank** | `lottie-ios 4.6.1` (Swift `.automatic` fallback): 3.27 GiB RAM, 72.2% CPU, 56.7% jank | **15× less RAM**, **5× lower CPU** |
-| **24× shared sticker cold load** *(Pixel 7a)* | **25.7 ms** | `dotlottie-android 0.18.0` (C++): 668.3 ms | **26× faster cold load** |
-| **UTF-8 parse & compile** *(ARM64 release)* | **43 µs – 12.1 ms** *(Pixel 7a)*<br>**537 µs – 6.5 ms** *(Apple M5)* | `lottie-android 6.7.1` (Kotlin): 751 µs – 35.9 ms<br>`lottie-ios 4.6.1` (Swift): 5.5 ms – 32.0 ms | **2×–17.5× faster** vs Kotlin<br>**4.2×–10.3× faster** vs Swift |
+| **16 unique stickers @ 90 Hz** *(Pixel 7a, 11.11 ms budget)* | **1.19 ms** med · 2.01 ms p95 · **0.0% jank** *(prewarm)* · **257.7 MiB** PSS<br>`1.27 ms` med · `2.21 ms` p95 *(pipeline)* | `dotlottie-android 0.18.0` (C++): 12.5 ms med (`10.9 ms` `ui+rt`), 61.7% jank<br>`lottie-android 6.7.1` (Kotlin HW): 25.5 ms med (`12.0 ms` `ui+rt`), 100% jank, 378.9 MiB PSS<br>`lottie_native` (PlatformView): 521.9 MiB PSS | **10.5×–21.4× faster frames**, lighter than pure Kotlin (incl. Flutter engine) |
+| **24× shared sticker @ 120 Hz** *(Apple M5)* | **221.4 MiB** RAM · **14.0% CPU** · **0.0% jank** *(prewarm)*<br>**0.39 ms** med · 0.84 ms p95 *(pipeline)* | `lottie-ios 4.6.1` (Swift `.automatic` fallback): 3.45 GiB RAM (`3,531 MiB`), 70.2% CPU, 57.5% jank | **15.9× less RAM**, **5× lower CPU** |
+| **24× shared sticker cold load** *(Pixel 7a)* | **82.4 ms** *(24× grid)* · **31.9 ms** *(single)* | `dotlottie-android 0.18.0` (C++): 677.8 ms *(24× grid)* · 112.6 ms *(single)* | **8.2× faster 24× load** *(3.5× single)* |
+| **UTF-8 parse & compile** *(ARM64 release)* | **42 µs – 12.0 ms** *(Pixel 7a)*<br>**24 µs – 6.03 ms** *(Apple M5)* | `lottie-android 6.7.1` (Kotlin): 320 µs – 39.2 ms *(925 µs icon)*<br>`lottie-ios 4.6.1` (Swift): 94.1 µs – 31.5 ms | **2.0×–22.0× faster** vs Kotlin<br>**3.8×–9.2× faster** vs Swift |
 
 ---
 
