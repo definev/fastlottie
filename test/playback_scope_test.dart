@@ -77,9 +77,16 @@ void main() {
     expect(
       find.descendant(
         of: find.byType(FastLottie),
-        matching: find.byType(CustomPaint),
+        matching: find.byWidgetPredicate((w) => w is LeafRenderObjectWidget),
       ),
       findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(FastLottie),
+        matching: find.byType(SizedBox),
+      ),
+      findsOneWidget,
     );
     await tester.pumpWidget(host(FastLottiePlayback.prewarm));
     expect(tester.hasRunningAnimations, isFalse);
