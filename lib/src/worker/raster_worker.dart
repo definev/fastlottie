@@ -6,6 +6,7 @@ import '../cache/bitstream_cache.dart';
 import '../cache/cache_codec_stub.dart'
     if (dart.library.ffi) '../cache/cache_codec_io.dart';
 import '../cache/lz4.dart';
+import '../cache/rle32.dart';
 import '../platform/geometry_kernel_stub.dart'
     if (dart.library.ffi) '../platform/geometry_kernel_io.dart'
     show nativeGeometryKernelCalls;
@@ -89,31 +90,25 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
   const defaultPixelCap = 256 * 256;
   const softPixelCap = 512 * 512;
   final pixels = NativePixelBuffer(defaultPixelCap);
-  NativePixelBuffer? croppedPixels;
+  var croppedU32 = Uint32List(0);
   var smallPixelStreak = 0;
   // Reusable concrete WasmGC byte/pixel scratch buffers so dart2wasm avoids
   // cross-type Uint8List.sublistView(Uint32List) (6x-40x slower) and
   // NativePixelBuffer.slice Uint32List views (TFA polymorphism).
   var wasmFrameBytes = Uint8List(0);
-  var wasmStripBytes = Uint8List(0);
+  var wasmStripU32 = Uint32List(0);
   NativePixelBuffer? wasmSlotPixels;
 
-  NativePixelBuffer ensureCroppedPixels(int count) {
-    var buf = croppedPixels;
-    if (buf == null) {
-      return croppedPixels = NativePixelBuffer(
-        math.max(defaultPixelCap, count),
-      );
-    }
-    if (buf.typedList.length < count) {
-      var cap = math.max(defaultPixelCap, buf.typedList.length);
+  Uint32List ensureCroppedU32(int count) {
+    if (croppedU32.length < count) {
+      var cap = math.max(defaultPixelCap, croppedU32.length);
       while (cap < count) {
         cap *= 2;
       }
       smallPixelStreak = 0;
-      buf.reallocate(cap, 0);
+      croppedU32 = Uint32List(cap);
     }
-    return buf;
+    return croppedU32;
   }
 
   Uint8List ensureWasmFrameBytes(int byteCount) {
@@ -127,15 +122,15 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
     return wasmFrameBytes;
   }
 
-  Uint8List ensureWasmStripBytes(int byteCount) {
-    if (wasmStripBytes.length < byteCount) {
-      var cap = math.max(defaultPixelCap * 4, wasmStripBytes.length);
-      while (cap < byteCount) {
+  Uint32List ensureWasmStripU32(int pxCount) {
+    if (wasmStripU32.length < pxCount) {
+      var cap = math.max(defaultPixelCap, wasmStripU32.length);
+      while (cap < pxCount) {
         cap *= 2;
       }
-      wasmStripBytes = Uint8List(cap);
+      wasmStripU32 = Uint32List(cap);
     }
-    return wasmStripBytes;
+    return wasmStripU32;
   }
 
   NativePixelBuffer ensureWasmSlotPixels(int count) {
@@ -189,11 +184,11 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
   void recordPixelUse(int pxCount) {
     final oversizedPixels =
         pixels.typedList.length > softPixelCap ||
-        (croppedPixels?.typedList.length ?? 0) > softPixelCap;
+        croppedU32.length > softPixelCap;
     final oversizedWasm =
         _isWasm &&
         (wasmFrameBytes.length > softPixelCap * 4 ||
-            wasmStripBytes.length > softPixelCap * 4 ||
+            wasmStripU32.length > softPixelCap ||
             (wasmSlotPixels?.typedList.length ?? 0) > softPixelCap);
     if (!oversizedPixels && !oversizedWasm) {
       smallPixelStreak = 0;
@@ -205,15 +200,15 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         if (pixels.typedList.length > softPixelCap) {
           pixels.reallocate(defaultPixelCap, 0);
         }
-        if ((croppedPixels?.typedList.length ?? 0) > softPixelCap) {
-          croppedPixels!.reallocate(defaultPixelCap, 0);
+        if (croppedU32.length > softPixelCap) {
+          croppedU32 = Uint32List(defaultPixelCap);
         }
         if (_isWasm) {
           if (wasmFrameBytes.length > softPixelCap * 4) {
             wasmFrameBytes = Uint8List(defaultPixelCap * 4);
           }
-          if (wasmStripBytes.length > softPixelCap * 4) {
-            wasmStripBytes = Uint8List(defaultPixelCap * 4);
+          if (wasmStripU32.length > softPixelCap) {
+            wasmStripU32 = Uint32List(defaultPixelCap);
           }
           if ((wasmSlotPixels?.typedList.length ?? 0) > softPixelCap) {
             wasmSlotPixels!.reallocate(defaultPixelCap, 0);
@@ -325,21 +320,279 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         ));
         return;
       }
+      // Warm-strip L1 FLR32 fast path: when all slots are resident in L1 RAM,
+      // peek bboxes, compact duplicates on compressed FLR32 payloads, compute
+      // the 16px-aligned union crop rect, and decode straight into the final
+      // cropped output buffer without touching a full-frame staging buffer.
+      final warmRefs = List<RamFrameRef?>.filled(stripCount, null);
+      var allWarmRam = true;
+      for (var j = 0; j < stripCount; j++) {
+        final srcIdx = resolveWorkerSourceIndex(
+          stripStart + j,
+          totalFrames,
+          frameStep,
+        );
+        final ref = store.peekRamFrame(entryKey, srcIdx);
+        if (ref == null) {
+          allWarmRam = false;
+          break;
+        }
+        warmRefs[j] = ref;
+      }
+
+      if (allWarmRam) {
+        final warmSlotMap = Uint8List(stripCount);
+        final uniqueRefs = <RamFrameRef>[];
+        var warmHasNonEmpty = false;
+        var warmUnionMinX = width;
+        var warmUnionMinY = height;
+        var warmUnionMaxX = -1;
+        var warmUnionMaxY = -1;
+
+        for (var j = 0; j < stripCount; j++) {
+          final ref = warmRefs[j]!;
+          var matched = -1;
+          for (var u = 0; u < uniqueRefs.length; u++) {
+            final prev = uniqueRefs[u];
+            if (identical(prev.payloadIdentity, ref.payloadIdentity) ||
+                (prev.isEmpty && ref.isEmpty) ||
+                ((ref.fpHi != 0 || ref.fpLo != 0) &&
+                    prev.fpHi == ref.fpHi &&
+                    prev.fpLo == ref.fpLo &&
+                    prev.payloadEquals(ref))) {
+              matched = u;
+              break;
+            }
+          }
+          if (matched >= 0) {
+            warmSlotMap[j] = matched;
+          } else {
+            final u = uniqueRefs.length;
+            uniqueRefs.add(ref);
+            warmSlotMap[j] = u;
+            if (!ref.isEmpty) {
+              warmHasNonEmpty = true;
+              if (ref.minX < warmUnionMinX) warmUnionMinX = ref.minX;
+              if (ref.minY < warmUnionMinY) warmUnionMinY = ref.minY;
+              if (ref.maxX > warmUnionMaxX) warmUnionMaxX = ref.maxX;
+              if (ref.maxY > warmUnionMaxY) warmUnionMaxY = ref.maxY;
+            }
+          }
+        }
+
+        if (!warmHasNonEmpty) {
+          endpoint.send((
+            repStripReady,
+            requestId: reqId,
+            entryKey: entryKey,
+            stripStart: stripStart,
+            stripCount: stripCount,
+            pixels: Uint8List(0),
+            vectorCount: 0,
+            compressedCount: stripCount,
+            entryDiskBytes: -1,
+            workerRamBytes: store.ramBytes,
+            stripWidth: 0,
+            stripHeight: 0,
+            renderMicros: 0,
+            kernelCalls: 0,
+            geometryCopyBytes: 0,
+            transferBytes: 0,
+            fpHi: 0,
+            fpLo: 0,
+            cropX: 0,
+            cropY: 0,
+            cropW: 0,
+            cropH: 0,
+            uniqueCount: 0,
+            slotMap: null,
+          ));
+          return;
+        }
+
+        var cropX = math.max(0, warmUnionMinX - 1);
+        var cropY = math.max(0, warmUnionMinY - 1);
+        final rawCropW = math.min(width, warmUnionMaxX + 2) - cropX;
+        final rawCropH = math.min(height, warmUnionMaxY + 2) - cropY;
+        final alignW = width <= 64 ? 8 : 16;
+        final alignH = height <= 64 ? 8 : 16;
+        final cropW = math.min(
+          width,
+          ((rawCropW + alignW - 1) ~/ alignW) * alignW,
+        );
+        final cropH = math.min(
+          height,
+          ((rawCropH + alignH - 1) ~/ alignH) * alignH,
+        );
+        if (cropX + cropW > width) cropX = width - cropW;
+        if (cropY + cropH > height) cropY = height - cropH;
+
+        final uniqueCount = uniqueRefs.length;
+        final outPadY = uniqueCount > 1 ? 1 : 0;
+        final outStripHeight =
+            uniqueCount * cropH + (uniqueCount - 1) * outPadY;
+        final outPxCount = cropW * outStripHeight;
+        final outByteCount = outPxCount << 2;
+
+        var decodeOk = true;
+        Uint8List? wasmPackedOut;
+        Uint32List? nativeOutU32;
+        if (_isWasm) {
+          // Fresh Uint8List is zero-initialized: decode FLR32 directly to
+          // BGRA8888 bytes with skipZeroRuns (zero outU32, zero unpack pass).
+          final outBytes = Uint8List(outByteCount);
+          for (var u = 0; u < uniqueCount; u++) {
+            final ref = uniqueRefs[u];
+            final dstBase = u * (cropH + outPadY) * cropW;
+            final ok = store.decodeRamFrameStridedToBytes(
+              ref,
+              dstBytes: outBytes,
+              dstBasePx: dstBase,
+              dstStridePx: cropW,
+              dstX: ref.isEmpty ? 0 : ref.minX - cropX,
+              dstY: ref.isEmpty ? 0 : ref.minY - cropY,
+              skipZeroRuns: true,
+            );
+            if (!ok) {
+              decodeOk = false;
+              break;
+            }
+          }
+          wasmPackedOut = outBytes;
+        } else {
+          final Uint32List outU32 = ensureCroppedU32(outPxCount);
+          for (var u = 0; u < uniqueCount; u++) {
+            final ref = uniqueRefs[u];
+            final dstBase = u * (cropH + outPadY) * cropW;
+            final preZero =
+                ref.isEmpty || ref.cropW < cropW || ref.cropH < cropH;
+            if (preZero) {
+              Rle32Codec.zeroFillU32(outU32, dstBase, cropW * cropH);
+            }
+            final ok = store.decodeRamFrameStrided(
+              ref,
+              dst: outU32,
+              dstBaseOffset: dstBase,
+              dstStride: cropW,
+              dstX: ref.isEmpty ? 0 : ref.minX - cropX,
+              dstY: ref.isEmpty ? 0 : ref.minY - cropY,
+              skipZeroRuns: preZero,
+            );
+            if (!ok) {
+              decodeOk = false;
+              break;
+            }
+            if (outPadY > 0 && u + 1 < uniqueCount) {
+              final padStart = dstBase + cropH * cropW;
+              Rle32Codec.zeroFillU32(outU32, padStart, cropW);
+            }
+          }
+          nativeOutU32 = outU32;
+        }
+
+        if (decodeOk) {
+          var isIdentity = uniqueCount == stripCount;
+          if (isIdentity) {
+            for (var j = 0; j < stripCount; j++) {
+              if (warmSlotMap[j] != j) {
+                isIdentity = false;
+                break;
+              }
+            }
+          }
+          final Object packed = _isWasm
+              ? wasmPackedOut!
+              : packBytesForIsolate(
+                  Uint8List.sublistView(nativeOutU32!, 0, outPxCount),
+                );
+
+          var hasStripFp = store.computeFingerprints;
+          var stripFpHi = 0x9E3779B9;
+          var stripFpLo = 0x85EBCA6B;
+          if (hasStripFp) {
+            for (var u = 0; u < uniqueCount; u++) {
+              final sHi = uniqueRefs[u].fpHi;
+              final sLo = uniqueRefs[u].fpLo;
+              if (sHi == 0 && sLo == 0) {
+                hasStripFp = false;
+                break;
+              }
+              (stripFpHi, stripFpLo) = BitstreamStore.mixStripFingerprint(
+                stripFpHi,
+                stripFpLo,
+                sHi,
+                sLo,
+              );
+            }
+          }
+          final int fpHi;
+          final int fpLo;
+          if (!hasStripFp) {
+            fpHi = 0;
+            fpLo = 0;
+          } else {
+            (stripFpHi, stripFpLo) = BitstreamStore.mixStripFingerprint(
+              stripFpHi,
+              stripFpLo,
+              (cropX & 0xFFFF) | ((cropY & 0xFFFF) << 16),
+              (cropW & 0xFFFF) | ((cropH & 0xFFFF) << 16),
+            );
+            (fpHi, fpLo) = BitstreamStore.finalizeStripFingerprint(
+              stripFpHi,
+              stripFpLo,
+              uniqueCount,
+            );
+          }
+
+          endpoint.send((
+            repStripReady,
+            requestId: reqId,
+            entryKey: entryKey,
+            stripStart: stripStart,
+            stripCount: stripCount,
+            pixels: packed,
+            vectorCount: 0,
+            compressedCount: stripCount,
+            entryDiskBytes: -1,
+            workerRamBytes: store.ramBytes,
+            stripWidth: cropW,
+            stripHeight: outStripHeight,
+            renderMicros: 0,
+            kernelCalls: 0,
+            geometryCopyBytes: 0,
+            transferBytes: outByteCount,
+            fpHi: fpHi,
+            fpLo: fpLo,
+            cropX: cropX,
+            cropY: cropY,
+            cropW: cropW,
+            cropH: cropH,
+            uniqueCount: uniqueCount,
+            slotMap: isIdentity ? null : warmSlotMap,
+          ));
+          recordPixelUse(outPxCount);
+          releaseSceneIfCached(
+            contentKey,
+            entryKey,
+            totalFrames,
+            poster: poster,
+          );
+          return;
+        }
+      }
+
       final padY = stripCount > 1 ? 1 : 0;
       final fullStripHeight = stripCount * height + (stripCount - 1) * padY;
       final fullPxCount = width * fullStripHeight;
       final singleFramePx = width * height;
-      final singleFrameBytes = singleFramePx << 2;
-      final Uint8List? wasmStripOut;
-      final Uint8List? wasmSlotByteBuf;
       if (_isWasm) {
-        wasmStripOut = ensureWasmStripBytes(fullPxCount << 2);
-        wasmSlotByteBuf = ensureWasmFrameBytes(singleFrameBytes);
+        ensureWasmStripU32(fullPxCount);
       } else {
-        wasmStripOut = null;
-        wasmSlotByteBuf = null;
         ensurePixels(fullPxCount);
       }
+      // Fetch fresh view each time: on JS C-Wasm, Wasm memory.grow during
+      // renderSceneSoftware detaches previously captured typedList views.
+      Uint32List workingU32() => _isWasm ? wasmStripU32 : pixels.typedList;
 
       var vectorRenderedCount = 0;
       var compressedHitCount = 0;
@@ -366,14 +619,6 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
       var unionMaxX = -1;
       var unionMaxY = -1;
 
-      bool wasmSlotsEqual(int byteOffA, int byteOffB, int len) {
-        final buf = wasmStripOut!;
-        for (var i = 0; i < len; i++) {
-          if (buf[byteOffA + i] != buf[byteOffB + i]) return false;
-        }
-        return true;
-      }
-
       int findMatchingUniqueSlot({
         required int curSlotPxOffset,
         required int curFpHi,
@@ -397,20 +642,16 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
             continue;
           }
           final prevOff = uniqueSlotPxOffsets[u];
-          final equal = _isWasm
-              ? wasmSlotsEqual(
-                  prevOff << 2,
-                  curSlotPxOffset << 2,
-                  singleFrameBytes,
-                )
-              : pixelsEqualU32(
-                  pixels.typedList,
-                  prevOff,
-                  pixels.typedList,
-                  curSlotPxOffset,
-                  singleFramePx,
-                );
-          if (equal) return u;
+          final work = workingU32();
+          if (pixelsEqualU32(
+            work,
+            prevOff,
+            work,
+            curSlotPxOffset,
+            singleFramePx,
+          )) {
+            return u;
+          }
         }
         return -1;
       }
@@ -489,32 +730,19 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
 
           final candidateSlotY = uniqueCount * (height + padY);
           final slotPxOffset = candidateSlotY * width;
-          final NativePixelBuffer? slot = _isWasm
-              ? null
-              : pixels.slice(slotPxOffset, singleFramePx);
-          final Uint8List slotDstBytes = _isWasm
-              ? wasmSlotByteBuf!
-              : Uint8List.sublistView(slot!.typedList);
 
-          final cacheHit = store.tryReadFrame(
+          final cacheHit = store.tryReadFrameU32(
             entryKey: entryKey,
             width: width,
             height: height,
             totalFrames: totalFrames,
             poster: poster,
             frameIndex: srcIdx,
-            dstBgra: slotDstBytes,
+            dstPixels: workingU32(),
+            dstBaseOffset: slotPxOffset,
           );
 
           if (cacheHit) {
-            if (_isWasm) {
-              final byteOff = slotPxOffset << 2;
-              wasmStripOut!.setRange(
-                byteOff,
-                byteOff + singleFrameBytes,
-                slotDstBytes,
-              );
-            }
             compressedHitCount++;
             final u = acceptSlot(
               curSlotPxOffset: slotPxOffset,
@@ -550,7 +778,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
 
           if (canonIdx != srcIdx) {
             void recordAliasResult(
-              Uint8List? dstForFallback,
+              int fallbackPxOffset,
               ({bool isEmpty, int minX, int minY, int maxX, int maxY}) bbox,
             ) {
               final aliased = store.aliasFrame(
@@ -567,23 +795,22 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
                   latestDiskBytes = aliased.entryDiskBytes;
                 }
                 compressedHitCount++;
-              } else if (dstForFallback != null) {
-                final storedAlias = store.storeFrame(
+              } else {
+                final storedAlias = store.storeFrameU32(
                   entryKey: entryKey,
                   width: width,
                   height: height,
                   totalFrames: totalFrames,
                   poster: poster,
                   frameIndex: srcIdx,
-                  srcBgra: dstForFallback,
+                  srcPixels: workingU32(),
+                  srcBaseOffset: fallbackPxOffset,
                   scratch: lz4,
                   bbox: bbox,
                 );
                 if (storedAlias.entryDiskBytes > latestDiskBytes) {
                   latestDiskBytes = storedAlias.entryDiskBytes;
                 }
-                compressedHitCount++;
-              } else {
                 compressedHitCount++;
               }
             }
@@ -592,23 +819,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
                 uniqueByCanonIdx?[canonIdx] ?? uniqueBySrcIdx?[canonIdx];
             if (priorCanonUnique != null) {
               final prevOff = uniqueSlotPxOffsets[priorCanonUnique];
-              final Uint8List fallbackSrc;
-              if (_isWasm) {
-                slotDstBytes.setRange(
-                  0,
-                  singleFrameBytes,
-                  wasmStripOut!,
-                  prevOff << 2,
-                );
-                fallbackSrc = slotDstBytes;
-              } else {
-                fallbackSrc = Uint8List.sublistView(
-                  pixels.typedList,
-                  prevOff,
-                  prevOff + singleFramePx,
-                );
-              }
-              recordAliasResult(fallbackSrc, (
+              recordAliasResult(prevOff, (
                 isEmpty: uniqueEmpty[priorCanonUnique],
                 minX: uniqueMinX[priorCanonUnique],
                 minY: uniqueMinY[priorCanonUnique],
@@ -619,23 +830,16 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
               (uniqueBySrcIdx ??= <int, int>{})[srcIdx] = priorCanonUnique;
               continue;
             }
-            if (store.tryReadFrame(
+            if (store.tryReadFrameU32(
               entryKey: entryKey,
               width: width,
               height: height,
               totalFrames: totalFrames,
               poster: poster,
               frameIndex: canonIdx,
-              dstBgra: slotDstBytes,
+              dstPixels: workingU32(),
+              dstBaseOffset: slotPxOffset,
             )) {
-              if (_isWasm) {
-                final byteOff = slotPxOffset << 2;
-                wasmStripOut!.setRange(
-                  byteOff,
-                  byteOff + singleFrameBytes,
-                  slotDstBytes,
-                );
-              }
               final fpHi = store.lastFrameFpHi;
               final fpLo = store.lastFrameFpLo;
               final bbox = (
@@ -645,7 +849,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
                 maxX: store.lastFrameMaxX,
                 maxY: store.lastFrameMaxY,
               );
-              recordAliasResult(slotDstBytes, bbox);
+              recordAliasResult(slotPxOffset, bbox);
               final u = acceptSlot(
                 curSlotPxOffset: slotPxOffset,
                 curFpHi: fpHi,
@@ -666,7 +870,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           final scnFrame = startFrame + canonIdx;
           final renderTarget = _isWasm
               ? ensureWasmSlotPixels(singleFramePx)
-              : slot!;
+              : pixels.slice(slotPxOffset, singleFramePx);
           final startedMicros = fastlottieTelemetryEnabled
               ? telemetryClock!.elapsedMicroseconds
               : 0;
@@ -694,32 +898,25 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
             width,
             height,
           );
-          final Uint8List renderedSlotBytes;
           if (_isWasm) {
-            _unpackU32ToU8(renderTarget.typedList, singleFramePx, slotDstBytes);
-            renderedSlotBytes = slotDstBytes;
-          } else {
-            renderedSlotBytes = Uint8List.sublistView(slot!.typedList);
+            wasmStripU32.setRange(
+              slotPxOffset,
+              slotPxOffset + singleFramePx,
+              renderTarget.typedList,
+            );
           }
-          final stored = store.storeFrame(
+          final stored = store.storeFrameU32(
             entryKey: entryKey,
             width: width,
             height: height,
             totalFrames: totalFrames,
             poster: poster,
             frameIndex: canonIdx,
-            srcBgra: renderedSlotBytes,
+            srcPixels: _isWasm ? renderTarget.typedList : workingU32(),
+            srcBaseOffset: _isWasm ? 0 : slotPxOffset,
             scratch: lz4,
             bbox: bbox,
           );
-          if (_isWasm) {
-            final byteOff = slotPxOffset << 2;
-            wasmStripOut!.setRange(
-              byteOff,
-              byteOff + singleFrameBytes,
-              renderedSlotBytes,
-            );
-          }
           if (stored.entryDiskBytes > latestDiskBytes) {
             latestDiskBytes = stored.entryDiskBytes;
           }
@@ -833,51 +1030,28 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           cropH == height &&
           uniqueCount == stripCount;
 
+      final finalWork = workingU32();
       final Object packed;
-      if (_isWasm) {
-        final outBytes = Uint8List(outByteCount);
-        if (fullFrameZeroCopy) {
-          if (outPadY > 0) {
-            for (var u = 1; u < uniqueCount; u++) {
-              final padByteStart = ((u * (height + outPadY) - 1) * width) << 2;
-              wasmStripOut!.fillRange(
-                padByteStart,
-                padByteStart + (width << 2),
-                0,
-              );
-            }
-          }
-          outBytes.setRange(0, outByteCount, wasmStripOut!);
-        } else {
-          final srcRowBytes = width << 2;
-          final cropRowBytes = cropW << 2;
-          final cropXBytes = cropX << 2;
-          for (var u = 0; u < uniqueCount; u++) {
-            final srcBase = (uniqueSlotPxOffsets[u] << 2) + cropXBytes;
-            final dstSlotY = u * (cropH + outPadY);
-            for (var y = 0; y < cropH; y++) {
-              final s = srcBase + (cropY + y) * srcRowBytes;
-              final d = (dstSlotY + y) * cropRowBytes;
-              outBytes.setRange(d, d + cropRowBytes, wasmStripOut!, s);
-            }
-          }
-        }
-        packed = outBytes;
-      } else if (fullFrameZeroCopy) {
+      if (fullFrameZeroCopy) {
         if (outPadY > 0) {
           for (var u = 1; u < uniqueCount; u++) {
             final padStart = (u * (height + outPadY) - 1) * width;
-            pixels.typedList.fillRange(padStart, padStart + width, 0);
+            Rle32Codec.zeroFillU32(finalWork, padStart, width);
           }
         }
-        packed = packBytesForIsolate(pixelBytes(outPxCount));
+        if (_isWasm) {
+          final outBytes = Uint8List(outByteCount);
+          _unpackU32ToU8(finalWork, outPxCount, outBytes);
+          packed = outBytes;
+        } else {
+          packed = packBytesForIsolate(pixelBytes(outPxCount));
+        }
       } else {
-        final outBuf = ensureCroppedPixels(outPxCount);
-        final outU32 = outBuf.typedList;
+        final Uint32List outU32 = ensureCroppedU32(outPxCount);
         for (var u = 0; u < uniqueCount; u++) {
           final dstOffset = u * (cropH + outPadY) * cropW;
           copyCroppedU32(
-            pixels.typedList,
+            finalWork,
             uniqueSlotPxOffsets[u],
             width,
             outU32,
@@ -890,12 +1064,18 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           );
           if (outPadY > 0 && u + 1 < uniqueCount) {
             final padStart = dstOffset + cropH * cropW;
-            outU32.fillRange(padStart, padStart + cropW, 0);
+            Rle32Codec.zeroFillU32(outU32, padStart, cropW);
           }
         }
-        packed = packBytesForIsolate(
-          Uint8List.sublistView(outU32, 0, outPxCount),
-        );
+        if (_isWasm) {
+          final outBytes = Uint8List(outByteCount);
+          _unpackU32ToU8(outU32, outPxCount, outBytes);
+          packed = outBytes;
+        } else {
+          packed = packBytesForIsolate(
+            Uint8List.sublistView(outU32, 0, outPxCount),
+          );
+        }
       }
 
       var hasStripFp = store.computeFingerprints;
@@ -981,8 +1161,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         sceneTouchCounts.clear();
         ws.dispose();
         pixels.dispose();
-        croppedPixels?.dispose();
-        croppedPixels = null;
+        croppedU32 = Uint32List(0);
         wasmSlotPixels?.dispose();
         wasmSlotPixels = null;
         endpoint.close();
@@ -1326,9 +1505,10 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         if (pixels.typedList.length > defaultPixelCap) {
           pixels.reallocate(defaultPixelCap, 0);
         }
+        croppedU32 = Uint32List(0);
         if (_isWasm) {
           wasmFrameBytes = Uint8List(0);
-          wasmStripBytes = Uint8List(0);
+          wasmStripU32 = Uint32List(0);
           wasmSlotPixels?.dispose();
           wasmSlotPixels = null;
         }

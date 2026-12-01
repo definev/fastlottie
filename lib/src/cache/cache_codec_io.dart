@@ -433,3 +433,427 @@ bool pixelsEqualU32(
   }
   return true;
 }
+
+@Native<
+  Void Function(
+    Pointer<Uint32>,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Pointer<Uint32>,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fastlottie_fingerprint_cropped_u32',
+  isLeaf: true,
+)
+external void _fingerprintCroppedU32Native(
+  Pointer<Uint32> src,
+  int srcBaseOffset,
+  int srcStride,
+  int fullW,
+  int fullH,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+  Pointer<Uint32> outFp2,
+);
+
+@Native<
+  Int32 Function(
+    Pointer<Uint32>,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Pointer<Uint32>,
+    Int32,
+    Int32,
+    Pointer<Uint32>,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fastlottie_rle32_encode_cropped',
+  isLeaf: true,
+)
+external int _rle32EncodeCroppedNative(
+  Pointer<Uint32> src,
+  int srcBaseOffset,
+  int srcStride,
+  int fullW,
+  int fullH,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+  Pointer<Uint32> dst,
+  int dstCapWords,
+  int computeFp,
+  Pointer<Uint32> outMeta3,
+);
+
+@Native<
+  Int32 Function(
+    Pointer<Uint32>,
+    Int32,
+    Pointer<Uint32>,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fastlottie_rle32_decode_strided',
+  isLeaf: true,
+)
+external int _rle32DecodeStridedNative(
+  Pointer<Uint32> src,
+  int srcWords,
+  Pointer<Uint32> dst,
+  int dstBaseOffset,
+  int dstStride,
+  int dstX,
+  int dstY,
+  int cropW,
+  int cropH,
+);
+
+final Uint32List _rle32MetaScratch = Uint32List(3);
+
+/// Computes canonical 64-bit fingerprint in C leaf call when within leaf limit,
+/// or returns null to fall back to `Rle32Codec.fingerprintCropped`.
+(int, int)? fingerprintCroppedU32Native(
+  Uint32List src,
+  int srcBaseOffset,
+  int srcStride,
+  int fullW,
+  int fullH,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+) {
+  if (!isSimdSupported ||
+      fullW <= 0 ||
+      fullH <= 0 ||
+      fullW * fullH > (nativeCacheMaxBytes >> 2) ||
+      cropW <= 0 ||
+      cropH <= 0 ||
+      srcBaseOffset < 0 ||
+      cropX < 0 ||
+      cropY < 0 ||
+      srcStride < cropX + cropW ||
+      srcBaseOffset + (cropY + cropH - 1) * srcStride + cropX + cropW >
+          src.length) {
+    return null;
+  }
+  _fingerprintCroppedU32Native(
+    src.address,
+    srcBaseOffset,
+    srcStride,
+    fullW,
+    fullH,
+    cropX,
+    cropY,
+    cropW,
+    cropH,
+    _rle32MetaScratch.address,
+  );
+  return (_rle32MetaScratch[0], _rle32MetaScratch[1]);
+}
+
+/// Encodes cropped `Uint32List` pixels to FLR32 via SIMD C leaf call,
+/// returning null to fall back to Dart `Rle32Codec.encodeCropped`.
+({int writtenWords, int fpHi, int fpLo})? encodeRle32CroppedNative(
+  Uint32List src,
+  int srcBaseOffset,
+  int srcStride,
+  int fullW,
+  int fullH,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+  Uint32List dst,
+  int dstCapWords, {
+  required bool computeFp,
+}) {
+  if (!isSimdSupported ||
+      fullW <= 0 ||
+      fullH <= 0 ||
+      fullW * fullH > (nativeCacheMaxBytes >> 2) ||
+      cropW <= 0 ||
+      cropH <= 0 ||
+      srcBaseOffset < 0 ||
+      cropX < 0 ||
+      cropY < 0 ||
+      srcStride < cropX + cropW ||
+      dstCapWords <= 0 ||
+      dstCapWords > dst.length ||
+      srcBaseOffset + (cropY + cropH - 1) * srcStride + cropX + cropW >
+          src.length) {
+    return null;
+  }
+  final status = _rle32EncodeCroppedNative(
+    src.address,
+    srcBaseOffset,
+    srcStride,
+    fullW,
+    fullH,
+    cropX,
+    cropY,
+    cropW,
+    cropH,
+    dst.address,
+    dstCapWords,
+    computeFp ? 1 : 0,
+    _rle32MetaScratch.address,
+  );
+  if (status < 0) return null;
+  final rawWords = _rle32MetaScratch[0];
+  return (
+    writtenWords: rawWords == 0xFFFFFFFF ? -1 : rawWords,
+    fpHi: _rle32MetaScratch[1],
+    fpLo: _rle32MetaScratch[2],
+  );
+}
+
+/// Decodes FLR32 stream into strided `Uint32List` sub-rectangle via SIMD C leaf call,
+/// returning null to fall back to Dart `Rle32Codec.decodeStrided`.
+bool? decodeRle32StridedNative(
+  Uint32List src,
+  int srcWords,
+  Uint32List dst,
+  int dstBaseOffset,
+  int dstStride,
+  int dstX,
+  int dstY,
+  int cropW,
+  int cropH,
+) {
+  if (!isSimdSupported ||
+      cropW <= 0 ||
+      cropH <= 0 ||
+      cropW * cropH > (nativeCacheMaxBytes >> 2) ||
+      srcWords <= 0 ||
+      srcWords > src.length ||
+      dstBaseOffset < 0 ||
+      dstX < 0 ||
+      dstY < 0 ||
+      dstStride < dstX + cropW ||
+      dstBaseOffset + (dstY + cropH - 1) * dstStride + dstX + cropW >
+          dst.length) {
+    return null;
+  }
+  return _rle32DecodeStridedNative(
+        src.address,
+        srcWords,
+        dst.address,
+        dstBaseOffset,
+        dstStride,
+        dstX,
+        dstY,
+        cropW,
+        cropH,
+      ) !=
+      0;
+}
+
+@Native<
+  Int32 Function(
+    Pointer<Uint32>,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Pointer<Uint8>,
+    Int32,
+    Int32,
+    Pointer<Uint32>,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fastlottie_flq_encode_cropped',
+  isLeaf: true,
+)
+external int _flqEncodeCroppedNative(
+  Pointer<Uint32> src,
+  int srcBaseOffset,
+  int srcStride,
+  int fullW,
+  int fullH,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+  Pointer<Uint8> dst,
+  int dstCapBytes,
+  int computeFp,
+  Pointer<Uint32> outMeta3,
+);
+
+@Native<
+  Int32 Function(
+    Pointer<Uint8>,
+    Int32,
+    Pointer<Uint32>,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+    Int32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fastlottie_flq_decode_strided',
+  isLeaf: true,
+)
+external int _flqDecodeStridedNative(
+  Pointer<Uint8> src,
+  int srcLen,
+  Pointer<Uint32> dst,
+  int dstBaseOffset,
+  int dstStride,
+  int dstX,
+  int dstY,
+  int cropW,
+  int cropH,
+  int skipZeroRuns,
+);
+
+@Native<Int32 Function(Pointer<Uint8>, Pointer<Uint8>, Int32)>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fastlottie_bytes_equal',
+  isLeaf: true,
+)
+external int _bytesEqualNative(Pointer<Uint8> a, Pointer<Uint8> b, int len);
+
+/// Encodes cropped `Uint32List` pixels to FLQ (Cropped QOI + PrevRow + LongRun)
+/// via SIMD C leaf call, returning null to fall back to Dart.
+({int writtenBytes, int fpHi, int fpLo})? encodeFlqCroppedNative(
+  Uint32List src,
+  int srcBaseOffset,
+  int srcStride,
+  int fullW,
+  int fullH,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+  Uint8List dst,
+  int dstCapBytes, {
+  required bool computeFp,
+}) {
+  if (!isSimdSupported ||
+      fullW <= 0 ||
+      fullH <= 0 ||
+      fullW * fullH > (nativeCacheMaxBytes >> 2) ||
+      cropW <= 0 ||
+      cropH <= 0 ||
+      srcBaseOffset < 0 ||
+      cropX < 0 ||
+      cropY < 0 ||
+      srcStride < cropX + cropW ||
+      dstCapBytes <= 0 ||
+      dstCapBytes > dst.length ||
+      srcBaseOffset + (cropY + cropH - 1) * srcStride + cropX + cropW >
+          src.length) {
+    return null;
+  }
+  final status = _flqEncodeCroppedNative(
+    src.address,
+    srcBaseOffset,
+    srcStride,
+    fullW,
+    fullH,
+    cropX,
+    cropY,
+    cropW,
+    cropH,
+    dst.address,
+    dstCapBytes,
+    computeFp ? 1 : 0,
+    _rle32MetaScratch.address,
+  );
+  if (status < 0) return null;
+  final rawBytes = _rle32MetaScratch[0];
+  return (
+    writtenBytes: rawBytes == 0xFFFFFFFF ? -1 : rawBytes,
+    fpHi: _rle32MetaScratch[1],
+    fpLo: _rle32MetaScratch[2],
+  );
+}
+
+/// Decodes FLQ stream into strided `Uint32List` sub-rectangle via C leaf call,
+/// returning null to fall back to Dart `FlqCodec.decodeStrided`.
+bool? decodeFlqStridedNative(
+  Uint8List src,
+  int srcLen,
+  Uint32List dst,
+  int dstBaseOffset,
+  int dstStride,
+  int dstX,
+  int dstY,
+  int cropW,
+  int cropH, {
+  bool skipZeroRuns = false,
+}) {
+  if (!isSimdSupported ||
+      cropW <= 0 ||
+      cropH <= 0 ||
+      cropW * cropH > (nativeCacheMaxBytes >> 2) ||
+      srcLen <= 0 ||
+      srcLen > src.length ||
+      dstBaseOffset < 0 ||
+      dstX < 0 ||
+      dstY < 0 ||
+      dstStride < dstX + cropW ||
+      dstBaseOffset + (dstY + cropH - 1) * dstStride + dstX + cropW >
+          dst.length) {
+    return null;
+  }
+  return _flqDecodeStridedNative(
+        src.address,
+        srcLen,
+        dst.address,
+        dstBaseOffset,
+        dstStride,
+        dstX,
+        dstY,
+        cropW,
+        cropH,
+        skipZeroRuns ? 1 : 0,
+      ) !=
+      0;
+}
+
+bool bytesEqualU8(Uint8List a, Uint8List b, int len) {
+  if (len <= 0) return true;
+  if (a.length < len || b.length < len) return false;
+  if (isSimdSupported && len <= nativeCacheMaxBytes) {
+    return _bytesEqualNative(a.address, b.address, len) != 0;
+  }
+  for (var i = 0; i < len; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}

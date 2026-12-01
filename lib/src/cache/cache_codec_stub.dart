@@ -180,3 +180,79 @@ bool pixelsEqualU32(
   }
   return true;
 }
+
+(int, int)? fingerprintCroppedU32Native(
+  Uint32List src,
+  int srcBaseOffset,
+  int srcStride,
+  int fullW,
+  int fullH,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+) => null;
+
+({int writtenWords, int fpHi, int fpLo})? encodeRle32CroppedNative(
+  Uint32List src,
+  int srcBaseOffset,
+  int srcStride,
+  int fullW,
+  int fullH,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+  Uint32List dst,
+  int dstCapWords, {
+  required bool computeFp,
+}) => null;
+
+bool? decodeRle32StridedNative(
+  Uint32List src,
+  int srcWords,
+  Uint32List dst,
+  int dstBaseOffset,
+  int dstStride,
+  int dstX,
+  int dstY,
+  int cropW,
+  int cropH,
+) => null;
+
+({int writtenBytes, int fpHi, int fpLo})? encodeFlqCroppedNative(
+  Uint32List src,
+  int srcBaseOffset,
+  int srcStride,
+  int fullW,
+  int fullH,
+  int cropX,
+  int cropY,
+  int cropW,
+  int cropH,
+  Uint8List dst,
+  int dstCapBytes, {
+  required bool computeFp,
+}) => null;
+
+bool? decodeFlqStridedNative(
+  Uint8List src,
+  int srcLen,
+  Uint32List dst,
+  int dstBaseOffset,
+  int dstStride,
+  int dstX,
+  int dstY,
+  int cropW,
+  int cropH, {
+  bool skipZeroRuns = false,
+}) => null;
+
+bool bytesEqualU8(Uint8List a, Uint8List b, int len) {
+  if (len <= 0) return true;
+  if (a.length < len || b.length < len) return false;
+  for (var i = 0; i < len; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
