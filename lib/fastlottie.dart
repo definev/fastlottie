@@ -1,4 +1,14 @@
-/// A small Lottie renderer with compiled geometry and bounded caches.
+/// A fast 2D Lottie (`.json`) and Telegram sticker (`.tgs`) renderer for Flutter.
+///
+/// Start with [FastLottie.asset], [FastLottie.bytes], or [FastLottie.network]
+/// for single widgets, share a [FastLottieComposition] across repeated icons,
+/// or customize rendering and memory budgets with [FastLottieRasterCache],
+/// [FastLottiePictureCache], and [FastLottiePlayer].
+///
+/// {@category User Guide}
+/// {@category Choosing a Mode}
+/// {@category Supported Features}
+/// {@category Migration}
 library;
 
 export 'decoding.dart';

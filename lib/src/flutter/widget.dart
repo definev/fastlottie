@@ -14,6 +14,8 @@ import 'player.dart';
 part 'source_widget.dart';
 
 /// Playback policy supplied by the owning viewport or screen.
+///
+/// {@category Choosing a Mode}
 enum FastLottiePlayback {
   /// Plays normally according to the widget's controller and playback settings.
   active,
@@ -31,6 +33,9 @@ enum FastLottiePlayback {
 /// prepares a poster; [FastLottiePlayback.hidden] keeps layout but stops painting,
 /// detaches animation listeners and releases the widget's cache lease. External
 /// controllers remain owned by their callers and are never stopped by this scope.
+///
+/// {@category User Guide}
+/// {@category Choosing a Mode}
 class FastLottiePlaybackScope extends InheritedWidget {
   /// Supplies a playback policy to descendant [FastLottie] widgets.
   const FastLottiePlaybackScope({
@@ -174,6 +179,9 @@ abstract class _FastLottieWidget extends StatefulWidget {
 }
 
 /// Plays a compiled composition. Animation ticks only repaint the canvas.
+///
+/// {@category User Guide}
+/// {@category Choosing a Mode}
 class FastLottie extends _FastLottieWidget {
   /// Creates a widget that plays a compiled composition.
   const FastLottie({
@@ -1007,6 +1015,8 @@ final class _SharedClockAnimation extends Animation<double>
 
 /// Paints a caller-owned player, including a prepared raster cache.
 /// The caller must dispose [player] and own the animation's lifecycle.
+///
+/// {@category Choosing a Mode}
 class FastLottieView extends StatefulWidget {
   /// Displays an existing player at the supplied progress.
   const FastLottieView({

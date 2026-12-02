@@ -38,6 +38,8 @@ void _checkResolutionScale(double scale) {
 }
 
 /// Per-player frame cache limits. Pictures retain vectors, not raster pixels.
+///
+/// {@category Choosing a Mode}
 @immutable
 class FastLottieCache {
   /// Creates per-player vector picture limits.
@@ -80,6 +82,8 @@ typedef FastLottieFallbackPainter = void Function(Canvas canvas, Rect target);
 
 /// Stateful renderer; do not share a player between simultaneous animations.
 /// Call [dispose] when its owner is removed.
+///
+/// {@category Choosing a Mode}
 class FastLottiePlayer extends ChangeNotifier {
   /// Creates independent playback state for [composition].
   FastLottiePlayer(
@@ -359,7 +363,7 @@ class FastLottiePlayer extends ChangeNotifier {
     return relative;
   }
 
-  /// Paint progress in [0,1]. By default, quantize to the composition frame rate.
+  /// Paint progress in `[0, 1]`. By default, quantize to the composition frame rate.
   /// Set [useFrameRate] false for subframe rendering (subframes are not cached).
   /// With [requestRaster] false, shared playback uses available raster frames
   /// or paints [coldFallback] without requesting new raster work.

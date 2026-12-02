@@ -339,6 +339,10 @@ See [Supported Features](doc/supported-ops.md) for the complete specification.
 
 ## Documentation
 
+- [User Guide](doc/user-guide.md) — Loading techniques, scroll & visibility tuning, error handling, and Web builds
+- [Choosing a Rendering Mode](doc/choosing-a-mode.md) — Decision guide for Shared Raster, Poster, Vector, Prewarm, and Direct Canvas modes
+- [Supported Features & Designer Checklist](doc/supported-features.md) — Supported 2D subset, After Effects export checklist, and `UnsupportedLottieException` guide
+- [Migrating from `package:lottie`](doc/migrating-from-lottie.md) — API mapping, code examples, and behavioral differences
 - [Architecture](doc/architecture.md) — End-to-end pipeline, worker sharding, Mini-Strips, and `.flcache` format
 - [Supported Features](doc/supported-ops.md) — Complete list of supported Lottie / TGS operators and constraints
 - [Shared Raster Cache & LoD](doc/lod-cache.md) — Memory budgets, `resolutionScale`, and `maximumFrameRate`

@@ -6,6 +6,8 @@ part of 'player.dart';
 /// a caller-owned [FastLottiePictureCache] so scrolling a sticker out of view
 /// and back reuses already-recorded frames instead of re-forking the scene and
 /// re-recording display lists on the UI thread.
+///
+/// {@category Choosing a Mode}
 class FastLottiePictureCache {
   /// Creates a bounded vector picture cache.
   ///
