@@ -1,0 +1,19 @@
+dartdoc:
+  categories:
+    "User Guide":
+      markdown: doc/user-guide.md
+      displayName: "User Guide"
+    "Choosing a Mode":
+      markdown: doc/choosing-a-mode.md
+      displayName: "Rendering Mode"
+    "Supported Features":
+      markdown: doc/supported-features.md
+      displayName: "Supported Features"
+    "Migration":
+      markdown: doc/migrating-from-lottie.md
+      displayName: "Migrating from Lottie"
+  categoryOrder:
+    - "User Guide"
+    - "Migration"
+    - "Choosing a Mode"
+    - "Supported Features"

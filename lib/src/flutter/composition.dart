@@ -36,6 +36,8 @@ FastLottieComposition _compileLottie(
 }
 
 /// Compiled, reusable composition. Each player owns its mutable render state.
+///
+/// {@category User Guide}
 class FastLottieComposition {
   FastLottieComposition._(
     this.width,

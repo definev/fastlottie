@@ -88,6 +88,8 @@ final class DefaultRasterCacheScope {
 }
 
 /// Determines which frames a raster cache supplies to a player.
+///
+/// {@category Choosing a Mode}
 enum FastLottieRasterMode {
   /// Samples frames throughout the animation.
   animation,
@@ -103,6 +105,8 @@ enum FastLottieRasterMode {
 /// GPU textures (`ui.Image`) per deduplicated `(contentKey, size, poster, rate)`,
 /// and stores LZ4-compressed BGRA8888 bitstreams in bounded RAM and `.flcache`
 /// disk files. [maximumBytes] bounds retained GPU RGBA payload/reservations.
+///
+/// {@category Choosing a Mode}
 class FastLottieRasterCache {
   /// Creates a shared raster cache with adaptive frames per strip by default.
   /// Set [framesPerStrip] to 1 for one frame per buffer, or a larger value for

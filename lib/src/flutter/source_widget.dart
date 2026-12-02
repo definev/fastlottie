@@ -54,6 +54,8 @@ abstract class _FastLottieSource extends _FastLottieWidget {
 }
 
 /// Loads and plays a declared Flutter asset containing JSON or gzip/TGS.
+///
+/// {@category User Guide}
 class FastLottieAsset extends _FastLottieSource {
   /// Loads [name] from [bundle] or the nearest [DefaultAssetBundle].
   const FastLottieAsset(
@@ -120,6 +122,8 @@ bool _bytesEqual(List<int> a, List<int> b) {
 }
 
 /// Decodes and plays caller-supplied JSON or gzip/TGS bytes.
+///
+/// {@category User Guide}
 class FastLottieBytes extends _FastLottieSource {
   /// Compiles [bytes] asynchronously on native platforms.
   /// Rebuilds with equal byte contents reuse the decoded composition.
@@ -168,6 +172,8 @@ class FastLottieBytes extends _FastLottieSource {
 
 /// Fetches and plays a remote JSON or gzip/TGS composition.
 /// Cancels an active request when removed or when its source changes.
+///
+/// {@category User Guide}
 class FastLottieNetwork extends _FastLottieSource {
   /// Creates a player that loads its composition from an HTTP(S) source.
   const FastLottieNetwork({
