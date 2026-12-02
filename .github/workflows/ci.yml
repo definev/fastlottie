@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  format-and-analyze:
+    name: Format, Analyze & Pub Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Check Dart formatting
+        run: dart format --output=none --set-exit-if-changed .
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze package
+        run: flutter analyze
+
+      - name: Analyze example app
+        working-directory: example
+        run: flutter analyze
+
+      - name: Dry-run pub publish
+        run: flutter pub publish --dry-run
+
+  flutter-test:
+    name: Flutter Tests (Package & Example)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure C toolchain is available
+        run: command -v clang >/dev/null || (sudo apt-get update && sudo apt-get install -y clang)
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run package tests
+        run: flutter test
+
+      - name: Run example tests
+        working-directory: example
+        run: flutter test
+
+  web-worker-test:
+    name: Web Worker & C-Wasm Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Test bundled Web Worker & C-Wasm
+        run: node tool/test_web_worker.cjs --bundled
+
+      - name: Test live-compiled Web Worker & C-Wasm
+        run: node tool/test_web_worker.cjs
+
+  native-c-sanitizers:
+    name: C Kernel ASan & UBSan Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Clang is available
+        run: command -v clang >/dev/null || (sudo apt-get update && sudo apt-get install -y clang)
+
+      - name: Run cache codec ASan/UBSan test
+        run: |
+          clang -O1 -g -fsanitize=address,undefined tool/test_cache_codec.c native/fastlottie_cache.c -o /tmp/fastlottie-cache-test
+          /tmp/fastlottie-cache-test
+
+      - name: Run dense coverage ASan/UBSan test
+        run: |
+          clang -O1 -g -fsanitize=address,undefined tool/test_coverage_borrowed.c native/fastlottie_coverage.c -o /tmp/coverage-test
+          /tmp/coverage-test
+
+      - name: Run bezier geometry ASan/UBSan test
+        run: |
+          clang -O1 -g -fsanitize=address,undefined tool/test_geometry.c native/fastlottie_geometry.c -lm -o /tmp/geometry-test
+          /tmp/geometry-test
+
+      - name: Run stroke geometry ASan/UBSan test
+        run: |
+          clang -O1 -g -fsanitize=address,undefined tool/test_stroke_geometry.c native/fastlottie_geometry.c -lm -o /tmp/stroke-test
+          /tmp/stroke-test
