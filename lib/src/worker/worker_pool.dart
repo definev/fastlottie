@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../platform/isolate_stub.dart'
-    if (dart.library.isolate) '../platform/isolate_io.dart';
+    if (dart.library.io) '../platform/isolate_io.dart';
 import '../platform/platform_stub.dart'
     if (dart.library.io) '../platform/platform_io.dart';
 import '../platform/simd_stub.dart'

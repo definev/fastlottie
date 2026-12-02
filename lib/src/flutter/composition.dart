@@ -10,7 +10,7 @@ import '../network/network_stub.dart'
     if (dart.library.js_interop) '../network/network_web.dart';
 import '../network/network_types.dart';
 import '../platform/compile_pool_stub.dart'
-    if (dart.library.isolate) '../platform/compile_pool_io.dart';
+    if (dart.library.io) '../platform/compile_pool_io.dart';
 import '../raster/raster_core.dart';
 import '../scene/options.dart';
 

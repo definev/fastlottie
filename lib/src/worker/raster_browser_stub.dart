@@ -1,5 +1,5 @@
 import '../platform/isolate_stub.dart'
-    if (dart.library.isolate) '../platform/isolate_io.dart';
+    if (dart.library.io) '../platform/isolate_io.dart';
 
 int browserRasterWorkerCount(int? override) => 1;
 WorkerHandle? startBrowserRasterWorker(String name) => null;

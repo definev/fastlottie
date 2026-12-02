@@ -11,7 +11,7 @@ import '../platform/geometry_kernel_stub.dart'
     if (dart.library.ffi) '../platform/geometry_kernel_io.dart'
     show nativeGeometryKernelCalls;
 import '../platform/isolate_stub.dart'
-    if (dart.library.isolate) '../platform/isolate_io.dart';
+    if (dart.library.io) '../platform/isolate_io.dart';
 import '../platform/simd_stub.dart'
     if (dart.library.ffi) '../platform/simd_io.dart'
     if (dart.library.js_interop) '../platform/simd_wasm.dart';
