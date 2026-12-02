@@ -10,6 +10,9 @@
 .history/
 .svn/
 .idea/
+.fvm/
+.fvmrc
+.vscode/
 migrate_working_dir/
 /pubspec.lock
 **/doc/api/
