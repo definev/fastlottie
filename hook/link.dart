@@ -1,7 +1,6 @@
 import 'package:code_assets/code_assets.dart';
+import 'package:fastlottie/src/platform/c_library.dart';
 import 'package:hooks/hooks.dart';
-
-import 'c_library.dart';
 
 void main(List<String> args) async {
   await link(args, (input, output) async {
