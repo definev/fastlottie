@@ -833,6 +833,65 @@ external int _denseSolidBorrowed(
     ffi.Pointer<ffi.Int32>,
     ffi.Int32,
     ffi.Int32,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_dense_raster_solid_xform_borrowed',
+  isLeaf: true,
+)
+external int _denseSolidXformBorrowed(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Float> x,
+  ffi.Pointer<ffi.Float> y,
+  ffi.Pointer<ffi.Int32> starts,
+  ffi.Pointer<ffi.Int32> ends,
+  int nv,
+  int nc,
+  double ma,
+  double mb,
+  double mc,
+  double md,
+  double mtx,
+  double mty,
+  int x0,
+  int y0,
+  int x1,
+  int y1,
+  int odd,
+  ffi.Pointer<ffi.Uint32> dst,
+  int dstLen,
+  int originX,
+  int originY,
+  int stride,
+  int color,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Int32,
+    ffi.Int32,
     ffi.Int32,
     ffi.Int32,
     ffi.Int32,
@@ -1333,6 +1392,105 @@ class NativeCoverageWorkspace {
       out.reallocate(out.typedList.length * 2, 0);
       n = runFallback();
       if (fastlottieTelemetryEnabled) _kernelCalls++;
+    }
+    return n;
+  }
+
+  int rasterSolidTransformed(
+    Float32List vx,
+    Float32List vy,
+    Int32List s,
+    Int32List e,
+    int nv,
+    int nc,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    bool odd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    NativePixelBuffer dst,
+    int originX,
+    int originY,
+    int stride,
+    int color,
+  ) {
+    final target = dst.ptr;
+    if (target == null ||
+        nv < 2 ||
+        nv > 1024 ||
+        nc <= 0 ||
+        nc > 128 ||
+        nv > vx.length ||
+        nv > vy.length ||
+        nc > s.length ||
+        nc > e.length ||
+        x0 < 0 ||
+        y0 < 0 ||
+        x0 >= x1 ||
+        y0 >= y1 ||
+        x1 > 65535 ||
+        y1 > 65535 ||
+        x1 - x0 > 384 ||
+        y1 - y0 > 384 ||
+        stride <= 0 ||
+        x0 < originX ||
+        y0 < originY) {
+      return -2;
+    }
+    final dstLen = dst.typedList.length;
+    final cells = (x1 - x0) * (y1 - y0);
+    if (cells > 262144 ||
+        nv * (x1 - x0 + y1 - y0 + 4) + cells > 196608 ||
+        (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
+      return -2;
+    }
+    if (cells > _peakCells) _peakCells = cells;
+    final words = ((x1 - x0 + 63) ~/ 64) * (y1 - y0);
+    final reserved = cells <= _borrowedCells && words <= _borrowedWords;
+    if (!reserved) {
+      if (_denseReserve(_state, x1 - x0, y1 - y0) == 0) {
+        if (fastlottieTelemetryEnabled) _kernelCalls++;
+        return -2;
+      }
+      if (fastlottieTelemetryEnabled) _kernelCalls++;
+      if (cells > _borrowedCells) _borrowedCells = cells;
+      if (words > _borrowedWords) _borrowedWords = words;
+    }
+    final n = _denseSolidXformBorrowed(
+      _state,
+      vx.address,
+      vy.address,
+      s.address,
+      e.address,
+      nv,
+      nc,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      x0,
+      y0,
+      x1,
+      y1,
+      odd ? 1 : 0,
+      target,
+      dstLen,
+      originX,
+      originY,
+      stride,
+      color,
+    );
+    if (fastlottieTelemetryEnabled) {
+      _kernelCalls++;
+      if (n >= 0) borrowedDraws++;
     }
     return n;
   }

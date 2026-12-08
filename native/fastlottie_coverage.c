@@ -885,3 +885,63 @@ FL_EXPORT int32_t fl_bezier_fill_solid(
                               stride, color);
   return 0;
 }
+
+// Single-call local-space polyline affine transform -> dense 24.8 edges ->
+// solid fill. Eliminates Dart-side PolyPath.appendTransformed() copies for
+// static fill leaves drawn under animated parent transforms.
+FL_EXPORT int32_t fl_dense_raster_solid_xform_borrowed(
+    void *state, const float *x, const float *y,
+    const int32_t *start, const int32_t *end, int32_t vertices, int32_t contours,
+    double ma, double mb, double mc, double md, double mtx, double mty,
+    int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t odd,
+    uint32_t *dst, int32_t dst_len,
+    int32_t origin_x, int32_t origin_y, int32_t stride, uint32_t color) {
+  FLDense *r = state;
+  if (!r || !x || !y || !start || !end || !dst || dst_len <= 0 ||
+      vertices < 2 || vertices > 1024 || contours < 1 || contours > 128 ||
+      x0 < 0 || y0 < 0 || x1 > 65535 || y1 > 65535 || x0 >= x1 || y0 >= y1 ||
+      x1 - x0 > 384 || y1 - y0 > 384 || stride <= 0 ||
+      !fl_isfinite(ma) || !fl_isfinite(mb) || !fl_isfinite(mc) ||
+      !fl_isfinite(md) || !fl_isfinite(mtx) || !fl_isfinite(mty)) {
+    return -2;
+  }
+  const int w = x1 - x0, h = y1 - y0;
+  if (vertices * (w + h + 4) + w * h > 196608 ||
+      (size_t)w * h > r->cell_cap ||
+      (size_t)((w + 63) / 64) * h > r->used_cap) {
+    return -2;
+  }
+  int previous = 0;
+  for (int i = 0; i < contours; ++i) {
+    if (start[i] < previous || end[i] < start[i] || end[i] > vertices) {
+      return -2;
+    }
+    previous = end[i];
+  }
+  if (!color) return 0;
+
+  fl_dense_prepare_run(r, x0, y0, x1, y1, NULL, 0);
+  for (int k = 0; k < contours; ++k) {
+    const int a = start[k], b = end[k];
+    if (b - a < 2) continue;
+    double lx = (double)x[a], ly = (double)y[a];
+    float fx = (float)(ma * lx + mc * ly + mtx);
+    float fy = (float)(mb * lx + md * ly + mty);
+    int sx = fl_fixed((double)fx), sy = fl_fixed((double)fy);
+    int ax = sx, ay = sy;
+    for (int i = a + 1; i < b; ++i) {
+      lx = (double)x[i];
+      ly = (double)y[i];
+      fx = (float)(ma * lx + mc * ly + mtx);
+      fy = (float)(mb * lx + md * ly + mty);
+      const int bx = fl_fixed((double)fx), by = fl_fixed((double)fy);
+      fl_edge(r, ax, ay, bx, by);
+      ax = bx;
+      ay = by;
+    }
+    fl_edge(r, ax, ay, sx, sy);
+  }
+  fl_dense_sweep_solid_direct(r, odd, dst, dst_len, origin_x, origin_y,
+                              stride, color);
+  return 0;
+}

@@ -2616,6 +2616,62 @@ void _renderStyleInto(
     } else {
       final canFuseSolid =
           clipMask == null && style.gradient == null && blendMode == 0;
+      if (canFuseSolid && useNative && !retainStyle) {
+        final staticLeaf = style.staticFillLeaf;
+        if (staticLeaf != null) {
+          final bounds4 = ws._bounds4;
+          if (!style.writeDrawBounds(frame, bounds4, ws._tmpBounds4)) return;
+          final x0 = _clampFloor(
+            _transformedMinX4(bounds4, ma, mc, mtx),
+            clipX0,
+            clipX1,
+            -2,
+          );
+          final y0 = _clampFloor(
+            _transformedMinY4(bounds4, mb, md, mty),
+            clipY0,
+            clipY1,
+            -2,
+          );
+          final x1 = _clampCeil(
+            _transformedMaxX4(bounds4, ma, mc, mtx),
+            clipX0,
+            clipX1,
+            2,
+          );
+          final y1 = _clampCeil(
+            _transformedMaxY4(bounds4, mb, md, mty),
+            clipY0,
+            clipY1,
+            2,
+          );
+          if (x0 >= x1 || y0 >= y1) return;
+          final cached = ws._staticPolyline(staticLeaf, frame);
+          if (cached.contourCount == 0) return;
+          final color = _stylePremul(style, frame, a);
+          if (ws._rasterizeSolidTransformed(
+            cached,
+            ma,
+            mb,
+            mc,
+            md,
+            mtx,
+            mty,
+            style.evenOdd,
+            x0,
+            y0,
+            x1,
+            y1,
+            dst,
+            dstOriginX,
+            dstOriginY,
+            dstStride,
+            color,
+          )) {
+            return;
+          }
+        }
+      }
       final source = style.dynamicBezierFillLeaf;
       if (source != null &&
           canFuseSolid &&
