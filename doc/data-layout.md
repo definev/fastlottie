@@ -103,8 +103,6 @@ with zero samples exceeding threshold. `flutter analyze`: no errors.
 
 ## Future Opportunities
 
-Visibility columns (`ip`/`op`/`flags`) could be packed and a draw list built to
-skip permanently hidden or null layers. Measure first: most scenes are small,
-and matte ordering and parent chains still matter. Caching world transforms or
-ancestor chains may yield larger gains than object layout changes alone. This
-area has not been changed yet.
+- **Flat Scene, Visibility Packing & Transform Caching (Implemented in #29, #30, #31):**
+  A census across 1,185 compiled corpus files (`tool/census_flat_scene.dart`) confirmed that `97.6%` of `_Group` nodes are static (`58.7%` non-identity), `17.6%` of layers are non-drawable, `32.0%` of drawable layers are inactive by `[ip, op)` on an average frame, and `45.8%` of precomps are inlineable. These opportunities are now implemented in `lib/src/scene/flat_scene.dart` (`_FlatScene` packed visibility columns, topo-sorted transform slab, static group folding, axis-aligned precomp inlining, and $O(1)$-cursor timeline interval index) plus `fl_dense_raster_solid_xform_borrowed` in `native/fastlottie_coverage.c` for zero-copy transformed static solid fills.
+- **Remaining:** WebAssembly port of `fl_dense_raster_solid_xform_borrowed` (deferred to release per `AGENTS.md`) and multi-command solid batching for Web/Wasm crossings.
