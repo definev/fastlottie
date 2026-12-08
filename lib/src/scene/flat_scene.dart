@@ -151,6 +151,16 @@ final class _FlatScene {
     // frameMaps[0] = (1.0, 0.0) for root composition frame.
     final frameMapsList = <double>[1.0, 0.0];
 
+    int addFrameMap(double invStretch, double bias) {
+      if ((invStretch - 1.0).abs() < 1e-12 && bias.abs() < 1e-12) return 0;
+      final idx = frameMapsList.length ~/ 2;
+      if (idx >= 65535) return -1;
+      frameMapsList
+        ..add(invStretch)
+        ..add(bias);
+      return idx;
+    }
+
     int addStaticBaked(
       int parent,
       bool staticChain,
@@ -629,7 +639,88 @@ final class _FlatScene {
           continue;
         }
 
-        // 2. Complex layer (masks, mattes, blend modes, effects, precomps)
+        // 2. Inlineable axis-aligned precomp layer
+        final child = layer.child;
+        if (isSimpleBase &&
+            child != null &&
+            layer.group == null &&
+            precompDepth < _maxInlinePrecompDepth &&
+            layer.timeRemap == null &&
+            layer.stretch != 0.0 &&
+            !child.hasNonNormalBlend &&
+            layer.hasAxisAlignedSpatialChain) {
+          final invStretch = 1.0 / layer.stretch;
+          final childInvStretch = mapInvStretch * invStretch;
+          final childBias = (mapBias - layer.offset) * invStretch;
+          final childFrameMapIdx = addFrameMap(childInvStretch, childBias);
+          if (childFrameMapIdx >= 0) {
+            final opTrack = layer.transform.opacity;
+            var staticLayerAlpha = 255;
+            var hasDynOpacity = false;
+            if (!layer.transform.isFullyOpaque) {
+              if (opTrack.isStatic) {
+                staticLayerAlpha =
+                    (_clampOpacityPercent(opTrack.scalar(0.0)) * 255 / 100)
+                        .toInt()
+                        .clamp(0, 255);
+                if (staticLayerAlpha == 0) continue;
+              } else {
+                hasDynOpacity = true;
+              }
+            }
+
+            final layerXf = ensureLayerTransform(layer);
+            final metaIdx = precompOpacityTracksList.length;
+            precompMetaList
+              ..add(layer.ip)
+              ..add(layer.op)
+              ..add(layer.offset)
+              ..add(invStretch)
+              ..add(child.width)
+              ..add(child.height);
+            precompOpacityTracksList.add(hasDynOpacity ? opTrack : null);
+
+            final pushPc = emitOp(
+              _opPushPrecomp,
+              metaIdx,
+              0, // patched after _opPopPrecomp
+              layerXf,
+              (staticLayerAlpha << 8) |
+                  (precompDepth << 1) |
+                  (hasDynOpacity ? 1 : 0),
+            );
+            final beforeChild = opcodesList.length;
+            emitCompiler(
+              child,
+              layerXf,
+              compStableChain && layer.hasStaticSpatialChain,
+              childFrameMapIdx,
+              childInvStretch,
+              childBias,
+              precompDepth + 1,
+              false,
+            );
+
+            if (opcodesList.length == beforeChild) {
+              opcodesList.removeLast();
+              argsList.length -= 4;
+              precompMetaList.length -= _precompMetaStride;
+              precompOpacityTracksList.removeLast();
+              continue;
+            }
+            emitOp(_opPopPrecomp, precompDepth, 0, 0, 0);
+            patchArg1(pushPc, opcodesList.length);
+            if (recordTopLevel) {
+              topIp.add(layer.ip);
+              topOp.add(layer.op);
+              topPcStart.add(blockStartPc);
+              topPcEnd.add(opcodesList.length);
+            }
+            continue;
+          }
+        }
+
+        // 3. Complex layer (masks, mattes, blend modes, effects, rotated/timeRemap precomps)
         final complexIdx = complexLayersList.length;
         complexLayersList.add(layer);
         complexOwnersList.add(comp);
@@ -646,10 +737,49 @@ final class _FlatScene {
 
     emitCompiler(rootComp, -1, true, 0, 1.0, 0.0, 0, true);
 
-    // Timeline Visibility Interval Index is added in PR 2.
-    final intervalTimes = Float64List(0);
-    final intervalRangeOffset = Int32List(0);
-    final activeRanges = Int32List(0);
+    // Build optional Timeline Visibility Interval Index for staggered scenes.
+    var intervalTimes = Float64List(0);
+    var intervalRangeOffset = Int32List(0);
+    var activeRanges = Int32List(0);
+
+    if (topIp.length >= 24 && rootComp.end > rootComp.start) {
+      final start = rootComp.start;
+      final end = rootComp.end;
+      final bSet = <double>{start, end};
+      for (var i = 0; i < topIp.length; i++) {
+        final ip = topIp[i];
+        final op = topOp[i];
+        if (ip > start && ip < end) bSet.add(ip);
+        if (op > start && op < end) bSet.add(op);
+      }
+      if (bSet.length >= 3 && bSet.length <= 513) {
+        final sorted = bSet.toList()..sort();
+        final kCount = sorted.length - 1;
+        final offsets = Int32List(kCount + 1);
+        final ranges = <int>[];
+        for (var k = 0; k < kCount; k++) {
+          offsets[k] = ranges.length;
+          final mid = (sorted[k] + sorted[k + 1]) * 0.5;
+          for (var i = 0; i < topIp.length; i++) {
+            if (mid >= topIp[i] && mid < topOp[i]) {
+              final s = topPcStart[i];
+              final e = topPcEnd[i];
+              if (ranges.isNotEmpty && ranges.last == s) {
+                ranges[ranges.length - 1] = e;
+              } else {
+                ranges
+                  ..add(s)
+                  ..add(e);
+              }
+            }
+          }
+        }
+        offsets[kCount] = ranges.length;
+        intervalTimes = Float64List.fromList(sorted);
+        intervalRangeOffset = offsets;
+        activeRanges = Int32List.fromList(ranges);
+      }
+    }
 
     return _FlatScene(
       transformCount: parentIdxList.length,
