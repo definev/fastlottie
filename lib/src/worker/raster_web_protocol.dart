@@ -2,12 +2,16 @@ import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:typed_data';
 
+import '../scene/options.dart';
 import 'worker_messages.dart';
 
 const webWorkerAsset = 'packages/fastlottie/lib/src/wasm/fastlottie_worker.js';
 const workerInit = -1;
 const workerReady = -2;
 const workerFailed = -3;
+// A separate wire opcode lets older worker assets reject lenient requests
+// explicitly, triggering the host's inline fallback.
+const _registerLenientScene = 7;
 
 // The wire format carries only numbers, strings, and transferable byte buffers.
 // The Dart records stay private to the scheduler and raster worker.
@@ -53,13 +57,15 @@ JSUint8Array _transferBytes(Uint8List bytes, List<JSAny?> transfer) {
         opRegisterScene,
         contentKey: final String key,
         bytes: final Uint8List bytes,
-        useSimd: final bool simd,
+        options: final FastLottieOptions options,
       ) =>
         [
-          opRegisterScene,
+          options.compliance == FastLottieCompliance.lenient
+              ? _registerLenientScene
+              : opRegisterScene,
           key,
           _isWasmProtocol ? bytes : Uint8List.fromList(bytes),
-          simd,
+          options.useSimd,
         ],
       (
         opRenderFrame,
@@ -229,6 +235,8 @@ final class WorkerMessage {
   bool b(int index) => (_fields[index] as JSBoolean).toDart;
   Uint8List bytes(int index) => (_fields[index] as JSUint8Array).toDart;
   int get op => i(0);
+  bool get isSceneRegistration =>
+      op == opRegisterScene || op == _registerLenientScene;
 
   Object decodeRequest() => switch (op) {
     opConfigure => (
@@ -238,11 +246,16 @@ final class WorkerMessage {
       maximumRamBytes: i(2),
       deduplicateUploads: b(3),
     ),
-    opRegisterScene => (
+    opRegisterScene || _registerLenientScene => (
       opRegisterScene,
       contentKey: s(1),
       bytes: bytes(2),
-      useSimd: b(3),
+      options: FastLottieOptions(
+        useSimd: b(3),
+        compliance: op == _registerLenientScene
+            ? FastLottieCompliance.lenient
+            : FastLottieCompliance.strict,
+      ),
     ),
     opRenderFrame => (
       opRenderFrame,

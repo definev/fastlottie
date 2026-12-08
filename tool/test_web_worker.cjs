@@ -104,6 +104,14 @@ async function smoke(asset, wasmBytes = fs.readFileSync(WASM_ASSET), expectedWas
       assert.ok(padRow.every(byte => byte === 0), `Padding row ${j} must be transparent`);
     }
 
+    // Send the same strip again from RAM after the cold buffer was detached.
+    const warmStrip = await exchange([5, 105, 'entry', 'scene', 1, 3, 0, 1, width, height, 60, false]);
+    assert.deepEqual(warmStrip.slice(0, 5), [4, 105, 'entry', 1, 3]);
+    assert.equal(warmStrip[6], 0, 'Expected every slot to come from RAM');
+    assert.equal(warmStrip[7], 3);
+    assert.deepEqual(warmStrip[5], strip[5]);
+    assert.deepEqual(warmStrip.slice(18), strip.slice(18));
+
     // Disabling upload deduplication suppresses worker fingerprints.
     const noFp = await exchange(
       [0, null, 1048576, false],
@@ -145,6 +153,25 @@ async function testInvalidInitAndAbiFallback(asset, expectedPixels) {
   const emptyWasm = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const fallback = await smoke(asset, emptyWasm, false);
   assert.deepEqual(fallback, expectedPixels);
+}
+
+async function testLenientRegistration(asset, expectedPixels) {
+  const { worker, exchange } = startWorker(asset);
+  try {
+    const wasm = fs.readFileSync(WASM_ASSET).toString('base64');
+    assert.deepEqual(await exchange([-1, `data:application/wasm;base64,${wasm}`]), [-2, true]);
+    const icon = JSON.parse(fs.readFileSync('test/fixtures/icon.json', 'utf8'));
+    icon.layers[0].ef = [{ ty: 25, mn: 'ADBE Glow' }];
+    const data = new Uint8Array(zlib.gzipSync(JSON.stringify(icon)));
+    const strict = await exchange([1, 'strict', data, true], [2, 1, 'strict', 'strict', 2, 2, 32, 24, 60, false]);
+    assert.equal(strict[0], 1);
+    assert.match(strict[2], /Unsupported visual effect/);
+    const lenient = await exchange([7, 'lenient', data, true], [2, 2, 'lenient', 'lenient', 2, 2, 32, 24, 60, false]);
+    assert.equal(lenient[0], 0);
+    assert.deepEqual(lenient[3], expectedPixels);
+  } finally {
+    await worker.terminate();
+  }
 }
 
 function makeRectLayer(ind, x, y, w, h, rgba, opacity, extra = {}) {
@@ -336,6 +363,7 @@ async function main() {
       : (tempBuild = buildTempWorker()).output;
   try {
     const actual = await smoke(asset);
+    await testLenientRegistration(asset, actual[0]);
     await testInvalidInitAndAbiFallback(asset, actual);
     await testWasmKernelParity(asset);
     if (baseline) assert.deepEqual(actual, await smoke(path.resolve(baseline)));

@@ -259,12 +259,13 @@ FastLottiePlaybackScope(
 
 ### 6. Choosing a Rendering Mode (Raster vs. Vector vs. Direct Canvas)
 
-FastLottie offers three rendering tiers depending on your workload:
+Choose a widget renderer with `mode`, or use a caller-owned player for `Canvas` drawing and upfront raster preparation.
 
 | Mode | How to Enable | Best For |
 | :--- | :--- | :--- |
-| **Shared Raster Pipeline** *(Default)* | `usePipeline: true` | Chat feeds, sticker grids, and multiple simultaneous animations with bounded VRAM. |
-| **Vector Playback** | `usePipeline: false` *(optional `pictureCache: FastLottiePictureCache()`)* | Crisp arbitrary scaling, ultra-sharp hero animations, or subframe scrubbing (`useFrameRate: false`). |
+| **Shared Raster Pipeline** *(Default)* | `FastLottieRenderMode.raster()` | Chat feeds, sticker grids, and multiple simultaneous animations with bounded VRAM. |
+| **Poster** | `FastLottieRenderMode.poster()` | Holds the first source frame for thumbnails and previews. |
+| **Vector Playback** | `FastLottieRenderMode.vector()` | Crisp scaling or subframe scrubbing (`useFrameRate: false`). |
 | **Full-Loop Prewarm / Direct Canvas** | `FastLottiePlayer` + `prepareRaster(...)` or `player.draw(...)` | Short loops needing minimal draw overhead, or custom `CustomPainter` integration. |
 
 **Vector mode with shared picture cache:**
@@ -277,8 +278,7 @@ FastLottie(
   composition: composition,
   width: 240,
   height: 240,
-  usePipeline: false,
-  pictureCache: pictureCache,
+  mode: FastLottieRenderMode.vector(pictureCache: pictureCache),
 );
 ```
 
@@ -311,7 +311,7 @@ On Web, `FastLottieRasterCache` automatically starts dedicated Web Workers (**2*
 - Web builds use the bundled C Wasm kernels by default. Maintainers can regenerate `lib/src/wasm/fastlottie_simd.wasm` using Zig by running `dart run tool/build_wasm.dart`.
 - For production Web deploys with long-lived asset caching, build with `flutter build web --web-content-hash` so Flutter automatically content-hashes `fastlottie_worker.js` and `fastlottie_simd.wasm`.
 
-Maintainers can test live Web Worker changes without modifying the committed bundle via `node tool/test_web_worker.cjs` (which compiles into a temp directory by default; pass `--bundled` to test the committed asset), and rebuild or verify the committed bundle for release with `dart run tool/build_web_worker.dart [--check]`. Use the same Dart SDK used to generate the bundle for a byte-for-byte comparison. The current bundle was built with Dart `3.15.0-95.0.dev`.
+Maintainers can test live Web Worker changes without modifying the committed bundle via `node tool/test_web_worker.cjs` (which compiles into a temp directory by default; pass `--bundled` to test the committed asset), and rebuild or verify the committed bundle for release with `dart run tool/build_web_worker.dart [--check]`. Use the same Dart SDK used to generate the bundle for a byte-for-byte comparison. The current bundle was built with Dart `3.13.7`.
 
 ---
 
@@ -333,7 +333,10 @@ try {
 }
 ```
 
-See [Supported Features](doc/supported-ops.md) for the complete specification.
+Opt in to `FastLottieOptions(compliance: FastLottieCompliance.lenient)` to
+accept extra metadata and omit unsupported optional layer effects. Check
+`composition.warnings` for the affected JSON paths. See [Supported Features](doc/supported-ops.md)
+for the renderer's supported subset.
 
 ---
 

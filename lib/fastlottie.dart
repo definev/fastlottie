@@ -30,6 +30,7 @@ export 'src/flutter/widget.dart'
         FastLottieNetwork,
         FastLottiePlayback,
         FastLottiePlaybackScope,
+        FastLottieRenderMode,
         FastLottieView;
 export 'src/network/network_types.dart'
     show

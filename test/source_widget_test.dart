@@ -41,6 +41,27 @@ Future<void> _waitFor(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('bytes forwards lenient options and render mode', (tester) async {
+    const rasterMode = FastLottieRenderMode.poster();
+    final payload = bytes(fixture('icon')..['exporterMetadata'] = 'test');
+    await tester.pumpWidget(
+      _host(
+        FastLottie.bytes(
+          payload,
+          options: const FastLottieOptions(
+            compliance: FastLottieCompliance.lenient,
+          ),
+          mode: rasterMode,
+        ),
+      ),
+    );
+    await _waitFor(tester, find.byType(FastLottie));
+    final widget = tester.widget<FastLottie>(find.byType(FastLottie));
+    expect(widget.mode, same(rasterMode));
+    expect(widget.composition.warnings.single.jsonPath, r'$.exporterMetadata');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'asset follows the ambient bundle and ignores superseded results',
     (tester) async {

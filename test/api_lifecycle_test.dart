@@ -55,6 +55,100 @@ void main() {
     expect(identical(options, sameOptions), isFalse);
     expect({options: 'compiled'}[sameOptions], 'compiled');
     expect(options, isNot(const FastLottieOptions()));
+    expect(
+      options,
+      isNot(
+        const FastLottieOptions(
+          useSimd: false,
+          compliance: FastLottieCompliance.lenient,
+        ),
+      ),
+    );
+  });
+
+  test(
+    'lenient compilation reports omissions and keeps supported pixels',
+    () async {
+      final original = fixture('icon');
+      final extra = fixture('icon')
+        ..['exporterMetadata'] = {'name': 'example'}
+        ..['fonts'] = {'list': []};
+      final layer = extra['layers'][0] as Map<String, dynamic>;
+      layer['hix'] = {'x': 'ignored exporter metadata'};
+      layer['ef'] = [
+        {
+          'ty': 25,
+          'mn': 'ADBE Glow',
+          'ef': [
+            {'x': 'ignored effect expression'},
+          ],
+        },
+      ];
+      const options = FastLottieOptions(
+        compliance: FastLottieCompliance.lenient,
+      );
+      expect(
+        () => FastLottieComposition.fromJson(extra),
+        throwsA(isA<UnsupportedLottieException>()),
+      );
+
+      final fromJson = FastLottieComposition.fromJson(extra, options: options);
+      final fromBytes = await FastLottieComposition.fromBytesAsync(
+        bytes(extra),
+        options: options,
+      );
+      final originalKey = FastLottieComposition.fromJson(original).contentKey;
+      for (final composition in [fromJson, fromBytes]) {
+        expect(composition.contentKey, originalKey);
+        expect(composition.warnings.map((warning) => warning.jsonPath), [
+          r'$.exporterMetadata',
+          r'$.fonts',
+          r'$.layers[0].hix',
+          r'$.layers[0].ef[0]',
+        ]);
+        expect(composition.warnings.clear, throwsUnsupportedError);
+      }
+
+      layer['ddd'] = 1;
+      expect(
+        () => FastLottieComposition.fromJson(extra, options: options),
+        throwsA(
+          isA<UnsupportedLottieException>().having(
+            (error) => error.jsonPath,
+            'path',
+            r'$.layers[0].ddd',
+          ),
+        ),
+      );
+    },
+  );
+
+  test('lenient warnings identify nested assets once per source location', () {
+    final json = fixture('icon');
+    final layer = json['layers'][0] as Map<String, dynamic>;
+    layer['ef'] = [
+      {'ty': 25, 'mn': 'ADBE Glow'},
+    ];
+    json['assets'] = [
+      {
+        'id': 'precomp',
+        'layers': [layer],
+      },
+    ];
+    json['layers'] = [
+      for (var i = 1; i <= 2; i++)
+        {'ty': 0, 'ind': i, 'refId': 'precomp', 'w': 192 * i},
+    ];
+    final composition = FastLottieComposition.fromJson(
+      json,
+      options: const FastLottieOptions(
+        compliance: FastLottieCompliance.lenient,
+      ),
+    );
+    expect(
+      composition.warnings.single.jsonPath,
+      r'$.assets[0].layers[0].ef[0]',
+    );
   });
 
   test(

@@ -17,6 +17,57 @@ Widget _host(Widget child, {double dpr = 1.0}) => MediaQuery(
 );
 
 void main() {
+  testWidgets('render mode chooses vector, raster, and a fixed poster', (
+    tester,
+  ) async {
+    final composition = FastLottieComposition.fromJson(fixture('icon'));
+    final raster = FastLottieRasterCache(workerCount: 1, framesPerStrip: 1);
+    final pictures = FastLottiePictureCache();
+    final progress = AnimationController(vsync: tester, value: 0.5);
+    addTearDown(raster.dispose);
+    addTearDown(pictures.dispose);
+    addTearDown(progress.dispose);
+
+    Widget view(FastLottieRenderMode mode, {bool frameRate = true}) => _host(
+      FastLottie(
+        composition: composition,
+        controller: progress,
+        mode: mode,
+        rasterCache: raster,
+        useFrameRate: frameRate,
+        width: 64,
+      ),
+    );
+
+    await tester.pumpWidget(
+      view(FastLottieRenderMode.vector(pictureCache: pictures)),
+    );
+    expect(raster.workerDispatches, 0);
+    expect(pictures.cachedFrames, greaterThan(0));
+
+    await tester.pumpWidget(
+      view(
+        FastLottieRenderMode.raster(rasterCache: raster, maximumFrameRate: 15),
+        frameRate: false,
+      ),
+    );
+    expect(raster.workerDispatches, 1);
+    await drain(tester, raster);
+
+    await tester.pumpWidget(
+      view(FastLottieRenderMode.poster(rasterCache: raster)),
+    );
+    await drain(tester, raster);
+    final jobs = raster.workerDispatches;
+    final hits = raster.hits;
+    expect(jobs, 2);
+    progress.value = 0.9;
+    await tester.pump();
+    expect(raster.workerDispatches, jobs);
+    expect(raster.hits, hits);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'offscreen FastLottie and FastLottieView do not implicitly prewarm workers or allocate textures',
     (tester) async {

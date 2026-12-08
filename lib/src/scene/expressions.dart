@@ -67,7 +67,12 @@ class _ExpressionResolver {
       for (final key in value.keys) {
         // Property value / keyframe arrays ('k') never hold nested expressions;
         // expressions ('x') always live as a sibling of 'k' on the property map.
-        if (key == 'k') continue;
+        if (key == 'k' ||
+            (_compiler._lenient &&
+                segments.isEmpty &&
+                _Compiler._optionalLayerMetadata.contains(key))) {
+          continue;
+        }
         final child = value[key];
         if (child is! Map<String, dynamic> &&
             (child is! List || child is TypedData)) {
@@ -85,8 +90,16 @@ class _ExpressionResolver {
         segments.removeLast();
       }
     } else if (value is List && value is! TypedData) {
+      final skipUnknownEffects =
+          _compiler._lenient && segments.length == 1 && segments.single == 'ef';
       for (var i = 0; i < value.length; i++) {
         final child = value[i];
+        if (skipUnknownEffects &&
+            child is Map<String, dynamic> &&
+            child['ty'] is int &&
+            _layerEffect(child) == null) {
+          continue;
+        }
         if (child is! Map<String, dynamic> &&
             (child is! List || child is TypedData)) {
           continue;
@@ -164,7 +177,7 @@ class _ExpressionResolver {
 /// renderer. Only the source geometry is shared: each shape keeps its own
 /// transform, styles and modifiers, and samples the same composition frame.
 class _ShapePathCompiler {
-  _ShapePathCompiler(this.compiler, this.layers);
+  _ShapePathCompiler(this.compiler, this.layers, this.layersPath);
 
   static final reference = RegExp(
     r"^var \$bm_rt;\s*\$bm_rt\s*=\s*thisComp\.layer\('([^']*)'\)\.((?:content\('[^']*'\)\.)+)path;\s*$",
@@ -172,6 +185,7 @@ class _ShapePathCompiler {
 
   final _Compiler compiler;
   final List<dynamic> layers;
+  final _JsonPath layersPath;
   final _geometry = Map<Map<String, dynamic>, _BezierGeometry>.identity();
   final _resolving = Set<Map<String, dynamic>>.identity();
 
@@ -203,7 +217,7 @@ class _ShapePathCompiler {
   }
 
   (Map<String, dynamic>, _JsonPath) _target(RegExpMatch match, _JsonPath at) {
-    var (node, path) = _named(layers, match[1]!, _JsonPath.layers, at, 'layer');
+    var (node, path) = _named(layers, match[1]!, layersPath, at, 'layer');
     if (node['ty'] != 4) {
       compiler.fail(at, 'Path reference needs a shape layer');
     }

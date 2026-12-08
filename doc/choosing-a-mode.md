@@ -8,9 +8,9 @@ changing your animation assets.
 
 | Use Case | Recommended Setup | Memory Profile | Key Characteristics |
 | :--- | :--- | :--- | :--- |
-| **General UI, feeds, chat, sticker grids** *(default)* | `FastLottie(...)` (`usePipeline: true`) | Bounded GPU cache (default `32 MiB`) + bounded compressed RAM / optional disk cache | Renders off the UI thread; deduplicates identical assets automatically. |
-| **Static grid thumbnails that animate on focus** | `FastLottie(..., rasterMode: FastLottieRasterMode.poster)` | 1 image per visible poster | Shares cache key pattern with shared pipeline; switch to `animation` when focused. |
-| **Hero / zoomed / crisp resizing, or subframe scrubbing** | `FastLottie(..., usePipeline: false)` *(+ optional `pictureCache`)* | Vector display lists (`ui.Picture`), zero pixel buffers | Resolution-independent at any scale; supports `useFrameRate: false` for arbitrary subframes. |
+| **General UI, feeds, chat, sticker grids** *(default)* | `FastLottie(...)` or `mode: FastLottieRenderMode.raster()` | Bounded GPU cache (default `32 MiB`) plus compressed RAM and optional disk cache | Renders off the UI thread and deduplicates identical assets. |
+| **Static grid thumbnails that animate on focus** | `mode: FastLottieRenderMode.poster()` | 1 image per visible poster | Holds the first source frame. Switch to `.raster()` when focused. |
+| **Hero / zoomed / crisp resizing, or subframe scrubbing** | `mode: FastLottieRenderMode.vector()` | Vector display lists (`ui.Picture`), zero pixel buffers | Resolution-independent at any scale. Supports `useFrameRate: false` for arbitrary subframes. |
 | **Tight, fixed-size short loops with zero per-frame draw latency** | `FastLottiePlayer.prepareRaster(...)` + `FastLottieView` | Upfront uncompressed RGBA frames (`w × h × frames × 4`) | Pre-renders all frames once; highest RAM usage at high DPR if unscaled. |
 | **Custom `CustomPainter`, overlays, or game canvases** | `FastLottiePlayer.draw(...)` | Vector or attached `rasterCache` | Full control over `Canvas`, rect, `BoxFit`, `FilterQuality`, and `devicePixelRatio`. |
 
@@ -18,7 +18,13 @@ changing your animation assets.
 
 ## Mode Details & Trade-offs
 
-### 1. Shared Raster Pipeline (`usePipeline: true` — Default)
+Pass `mode` to `FastLottie`, `FastLottie.asset`, `FastLottie.bytes`, or
+`FastLottie.network`. An explicit mode supplies the renderer and its cache
+settings. Widgets that omit `mode` continue to use the existing individual
+options. Raster and poster sample authored frames, and vector mode follows
+`useFrameRate`.
+
+### 1. Shared Raster Pipeline (`FastLottieRenderMode.raster`)
 
 Best for almost every UI workload—especially multiple simultaneous animations,
 chat reactions, and scrolling lists.
@@ -33,7 +39,7 @@ chat reactions, and scrolling lists.
 
 ---
 
-### 2. Poster Mode (`FastLottieRasterMode.poster`)
+### 2. Poster Mode (`FastLottieRenderMode.poster`)
 
 Best for dense sticker keyboards, search results, or list items where only the
 selected/centered item should animate.
@@ -43,10 +49,9 @@ FastLottie(
   composition: composition,
   width: 64,
   height: 64,
-  rasterCache: pickerCache,
-  rasterMode: isSelected
-      ? FastLottieRasterMode.animation
-      : FastLottieRasterMode.poster,
+  mode: isSelected
+      ? FastLottieRenderMode.raster(rasterCache: pickerCache)
+      : FastLottieRenderMode.poster(rasterCache: pickerCache),
 );
 ```
 
@@ -55,7 +60,7 @@ FastLottie(
 
 ---
 
-### 3. Vector Playback (`usePipeline: false`)
+### 3. Vector Playback (`FastLottieRenderMode.vector`)
 
 Best for hero graphics, crisp scaling at arbitrary display sizes, or scrubbable
 progress bars where you want smooth intermediate motion between authored frames.
@@ -64,7 +69,7 @@ progress bars where you want smooth intermediate motion between authored frames.
 // Option A: Per-player bounded vector cache (good for single widgets)
 FastLottie(
   composition: composition,
-  usePipeline: false,
+  mode: const FastLottieRenderMode.vector(),
   width: 280,
   height: 280,
 );
@@ -74,8 +79,7 @@ final sharedPictures = FastLottiePictureCache();
 // ...
 FastLottie(
   composition: composition,
-  usePipeline: false,
-  pictureCache: sharedPictures,
+  mode: FastLottieRenderMode.vector(pictureCache: sharedPictures),
   width: 160,
   height: 160,
 );
@@ -85,11 +89,12 @@ Sub-options inside Vector Playback:
 
 | Variant | Configuration | Behavior |
 | :--- | :--- | :--- |
-| **Per-player vector cache** *(default when `usePipeline: false`)* | `cache: const FastLottieCache()` | Caches recorded `ui.Picture` objects locally (up to `maximumFrames: 120`, `maximumCommands: 100000`). Discards on dispose. |
-| **Shared `FastLottiePictureCache`** | `pictureCache: sharedPictures` | Shares recorded `ui.Picture` frames across identical compositions and keeps them warm (LRU) across widget mount/unmount cycles. Owner must call `sharedPictures.dispose()`. |
-| **Direct uncached vector** | `cache: FastLottieCache.none` or `useFrameRate: false` | Draws directly on every frame with zero retained picture cache. Use `useFrameRate: false` with an `AnimationController` for smooth subframe scrubbing, or `FastLottieCache.none` for zero frame cache memory. |
+| **Per-player vector cache** *(default)* | `FastLottieRenderMode.vector()` | Caches recorded `ui.Picture` objects locally (up to `maximumFrames: 120`, `maximumCommands: 100000`). Discards on dispose. |
+| **Shared `FastLottiePictureCache`** | `FastLottieRenderMode.vector(pictureCache: sharedPictures)` | Shares recorded `ui.Picture` frames across identical compositions and keeps them warm (LRU) across widget mount/unmount cycles. Owner must call `sharedPictures.dispose()`. |
+| **Direct uncached vector** | `FastLottieRenderMode.vector(cache: FastLottieCache.none)` or `useFrameRate: false` with vector mode | Draws directly on each frame. Use `useFrameRate: false` with an `AnimationController` for subframe scrubbing. |
 
-*(Important: Setting `cache: FastLottieCache.none` without `rasterCache` also disables the default raster pipeline, switching `FastLottie` directly to uncached vector drawing.)*
+With the individual widget options, `cache: FastLottieCache.none` disables the
+default raster pipeline when `rasterCache` is omitted.
 
 ---
 

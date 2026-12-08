@@ -409,7 +409,7 @@ final class RasterWorkerPool<T> {
         opRegisterScene,
         contentKey: request.contentKey,
         bytes: bytes,
-        useSimd: request.scene.options.useSimd,
+        options: request.scene.options,
       ));
     } else {
       handle.send((

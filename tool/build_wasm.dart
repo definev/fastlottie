@@ -6,6 +6,26 @@ const _wasmSources = [
   'native/fastlottie_simd.c',
 ];
 
+// Match the browser bindings in lib/src/platform/simd_wasm.dart. Exporting
+// the whole C library keeps unused native entry points and their code alive.
+const _wasmExports = [
+  'malloc',
+  'free',
+  'fastlottie_clear_pixels',
+  'fastlottie_fill_solid_spans_v2',
+  'fastlottie_blend_rect',
+  'fastlottie_blend_solid_v2',
+  'fastlottie_inner_shadow',
+  'fastlottie_gradient_spans_v2',
+  'fastlottie_composite_matte',
+  'fl_dense_new',
+  'fl_dense_free',
+  'fl_dense_trim',
+  'fl_dense_raster',
+  'fl_dense_raster_solid',
+  'fl_bezier_fill_solid',
+];
+
 Uri? _findZig() {
   final executable = Platform.isWindows ? 'zig.exe' : 'zig';
   final path = Platform.environment['PATH'] ?? '';
@@ -27,10 +47,8 @@ Future<void> _compileWasm(Uri zig, List<Uri> sources, Uri output) async {
     '-fno-sanitize=all',
     '-msimd128',
     '-mexec-model=reactor',
-    '-Wl,--export-dynamic',
     '-Wl,--strip-all',
-    '-Wl,--export=malloc',
-    '-Wl,--export=free',
+    for (final name in _wasmExports) '-Wl,--export=$name',
     ...sources.map((source) => source.toFilePath()),
     '-o',
     output.toFilePath(),
