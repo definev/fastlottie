@@ -78,18 +78,20 @@ FL_EXPORT void fl_dense_trim(void *s, int32_t max_cells) {
   }
 }
 
-static inline void fl_mark(FLDense *r, int y, int x, int f1, int f2, int d) {
+static inline void fl_mark_row(FLDense *r, uint64_t *row_used,
+                               FLCell *row_cells, int x, int f1, int f2,
+                               int d) {
   if (!d || x >= r->x1)
     return;
   if (x < r->x0) {
     x = r->x0;
     f1 = f2 = 0;
   }
-  int i = x - r->x0, j = y - r->y0;
-  uint64_t *word = r->used + (size_t)j * r->words + (i >> 6);
-  FLCell *cell = r->cells + (size_t)j * r->w + i;
-  uint64_t bit = UINT64_C(1) << (i & 63);
-  int area = (f1 + f2) * d;
+  const int i = x - r->x0;
+  uint64_t *const word = row_used + (i >> 6);
+  FLCell *const cell = row_cells + i;
+  const uint64_t bit = UINT64_C(1) << (i & 63);
+  const int area = (f1 + f2) * d;
   if (*word & bit) {
     cell->cover = (int32_t)((uint32_t)cell->cover + d);
     cell->area = (int32_t)((uint32_t)cell->area + area);
@@ -97,63 +99,36 @@ static inline void fl_mark(FLDense *r, int y, int x, int f1, int f2, int d) {
     *word |= bit;
     cell->cover = d;
     cell->area = area;
-    if (y < r->ymin)
-      r->ymin = y;
-    if (y > r->ymax)
-      r->ymax = y;
   }
 }
 
-static void fl_row(FLDense *r, int ey, int x1, int y1, int x2, int y2) {
-  int delta = y2 - y1;
-  if (!delta || ey < r->y0 || ey >= r->y1)
+static inline void fl_touch_y(FLDense *r, int ey) {
+  if (ey < r->ymin)
+    r->ymin = ey;
+  if (ey > r->ymax)
+    r->ymax = ey;
+}
+
+static inline void fl_mark(FLDense *r, int y, int x, int f1, int f2, int d) {
+  if (!d || x >= r->x1)
     return;
-  int ex1 = x1 >> 8, ex2 = x2 >> 8;
-  if (ex1 == ex2) {
-    fl_mark(r, ey, ex1, x1 - ex1 * 256, x2 - ex1 * 256, delta);
-    return;
+  if (x < r->x0) {
+    x = r->x0;
+    f1 = f2 = 0;
   }
-  int dx = x2 - x1, fx = x1 - ex1 * 256, fy = y1;
-  if (x2 > x1) {
-    if (ex1 < r->x0) {
-      if (ex2 < r->x0) {
-        fl_mark(r, ey, r->x0, 0, 0, delta);
-        return;
-      }
-      int cross = y1 + ((int64_t)(r->x0 * 256 - x1) * delta) / dx;
-      fl_mark(r, ey, r->x0, 0, 0, cross - fy);
-      fy = cross;
-      ex1 = r->x0;
-      fx = 0;
-    }
-    while (ex1 < ex2 && ex1 < r->x1) {
-      int ny = y1 + ((int64_t)((ex1 + 1) * 256 - x1) * delta) / dx;
-      fl_mark(r, ey, ex1, fx, 256, ny - fy);
-      fy = ny;
-      fx = 0;
-      ++ex1;
-    }
-    if (ex1 < r->x1)
-      fl_mark(r, ey, ex1, fx, x2 - ex2 * 256, y2 - fy);
+  const int i = x - r->x0, j = y - r->y0;
+  uint64_t *const word = r->used + (size_t)j * r->words + (i >> 6);
+  FLCell *const cell = r->cells + (size_t)j * r->w + i;
+  const uint64_t bit = UINT64_C(1) << (i & 63);
+  const int area = (f1 + f2) * d;
+  if (*word & bit) {
+    cell->cover = (int32_t)((uint32_t)cell->cover + d);
+    cell->area = (int32_t)((uint32_t)cell->area + area);
   } else {
-    if (ex1 >= r->x1) {
-      if (ex2 >= r->x1)
-        return;
-      fy = y1 + ((int64_t)(r->x1 * 256 - x1) * delta) / dx;
-      ex1 = r->x1 - 1;
-      fx = 256;
-    }
-    while (ex1 > ex2 && ex1 >= r->x0) {
-      int ny = y1 + ((int64_t)(ex1 * 256 - x1) * delta) / dx;
-      fl_mark(r, ey, ex1, fx, 0, ny - fy);
-      fy = ny;
-      fx = 256;
-      --ex1;
-    }
-    if (ex1 < r->x0)
-      fl_mark(r, ey, r->x0, 0, 0, y2 - fy);
-    else
-      fl_mark(r, ey, ex1, fx, x2 - ex2 * 256, y2 - fy);
+    *word |= bit;
+    cell->cover = d;
+    cell->area = area;
+    fl_touch_y(r, y);
   }
 }
 
@@ -176,6 +151,104 @@ static inline void fl_advance(FLStep *s) {
   if (s->r >= s->divisor) {
     s->r -= s->divisor;
     ++s->q;
+  }
+}
+
+static void fl_row(FLDense *r, int ey, int x1, int y1, int x2, int y2) {
+  const int delta = y2 - y1;
+  if (!delta || ey < r->y0 || ey >= r->y1)
+    return;
+  int ex1 = x1 >> 8, ex2 = x2 >> 8;
+  const size_t j = (size_t)(ey - r->y0);
+  uint64_t *const row_used = r->used + j * r->words;
+  FLCell *const row_cells = r->cells + j * r->w;
+  if (ex1 == ex2) {
+    if (ex1 < r->x1) {
+      fl_touch_y(r, ey);
+      fl_mark_row(r, row_used, row_cells, ex1, x1 - ex1 * 256, x2 - ex1 * 256,
+                  delta);
+    }
+    return;
+  }
+  const int dx = x2 - x1;
+  int fx = x1 - ex1 * 256, fy = y1;
+  if (x2 > x1) {
+    if (ex1 >= r->x1)
+      return;
+    fl_touch_y(r, ey);
+    if (ex1 < r->x0) {
+      if (ex2 < r->x0) {
+        fl_mark_row(r, row_used, row_cells, r->x0, 0, 0, delta);
+        return;
+      }
+      const int cross = y1 + ((int64_t)(r->x0 * 256 - x1) * delta) / dx;
+      fl_mark_row(r, row_used, row_cells, r->x0, 0, 0, cross - fy);
+      fy = cross;
+      ex1 = r->x0;
+      fx = 0;
+    }
+    const int limit = ex2 < r->x1 ? ex2 : r->x1;
+    if (limit - ex1 >= 3) {
+      const uint32_t mag_d = delta < 0 ? (uint32_t)(-delta) : (uint32_t)delta;
+      const int sign_d = delta < 0 ? -1 : 1;
+      FLStep step = fl_step((uint64_t)((ex1 + 1) * 256 - x1) * mag_d,
+                            (uint64_t)256 * mag_d, (uint32_t)dx);
+      while (ex1 < limit) {
+        const int ny = y1 + sign_d * step.q;
+        fl_mark_row(r, row_used, row_cells, ex1, fx, 256, ny - fy);
+        fl_advance(&step);
+        fy = ny;
+        fx = 0;
+        ++ex1;
+      }
+    } else {
+      while (ex1 < limit) {
+        const int ny = y1 + ((int64_t)((ex1 + 1) * 256 - x1) * delta) / dx;
+        fl_mark_row(r, row_used, row_cells, ex1, fx, 256, ny - fy);
+        fy = ny;
+        fx = 0;
+        ++ex1;
+      }
+    }
+    if (ex1 < r->x1)
+      fl_mark_row(r, row_used, row_cells, ex1, fx, x2 - ex2 * 256, y2 - fy);
+  } else {
+    if (ex2 >= r->x1)
+      return;
+    fl_touch_y(r, ey);
+    if (ex1 >= r->x1) {
+      fy = y1 + ((int64_t)(r->x1 * 256 - x1) * delta) / dx;
+      ex1 = r->x1 - 1;
+      fx = 256;
+    }
+    const int limit = ex2 > r->x0 - 1 ? ex2 : r->x0 - 1;
+    if (ex1 - limit >= 3) {
+      const uint32_t mag_d = delta < 0 ? (uint32_t)(-delta) : (uint32_t)delta;
+      const int sign_d = delta < 0 ? -1 : 1;
+      const uint32_t neg_dx = (uint32_t)(-dx);
+      FLStep step = fl_step((uint64_t)(x1 - ex1 * 256) * mag_d,
+                            (uint64_t)256 * mag_d, neg_dx);
+      while (ex1 > limit) {
+        const int ny = y1 + sign_d * step.q;
+        fl_mark_row(r, row_used, row_cells, ex1, fx, 0, ny - fy);
+        fl_advance(&step);
+        fy = ny;
+        fx = 256;
+        --ex1;
+      }
+    } else {
+      while (ex1 > limit) {
+        const int ny = y1 + ((int64_t)(ex1 * 256 - x1) * delta) / dx;
+        fl_mark_row(r, row_used, row_cells, ex1, fx, 0, ny - fy);
+        fy = ny;
+        fx = 256;
+        --ex1;
+      }
+    }
+    if (ex1 < r->x0)
+      fl_mark_row(r, row_used, row_cells, r->x0, 0, 0, y2 - fy);
+    else
+      fl_mark_row(r, row_used, row_cells, ex1, fx, x2 - ex2 * 256, y2 - fy);
   }
 }
 
@@ -205,7 +278,7 @@ static void fl_edge(FLDense *r, int x1, int y1, int x2, int y2) {
         fl_mark(r, ey1++, ex, fx, fx, ny - y);
         y = ny;
       }
-    } else if (limit - ey1 >= 5) {
+    } else if (limit - ey1 >= 3) {
       const uint32_t magnitude = dx < 0 ? -dx : dx;
       const int sign = dx < 0 ? -1 : 1;
       FLStep step = fl_step((uint64_t)((ey1 + 1) * 256 - y1) * magnitude,
@@ -249,7 +322,7 @@ static void fl_edge(FLDense *r, int x1, int y1, int x2, int y2) {
       const int ex = x1 >> 8, fx = x1 - ex * 256;
       while (ey1 > limit)
         fl_mark(r, ey1--, ex, fx, fx, -256);
-    } else if (ey1 - limit >= 5) {
+    } else if (ey1 - limit >= 3) {
       const uint32_t magnitude = dx < 0 ? -dx : dx;
       const int sign = dx < 0 ? -1 : 1;
       FLStep step = fl_step((uint64_t)(y1 - ey1 * 256) * magnitude,
@@ -599,6 +672,96 @@ static void fl_dense_sweep_solid_direct(
     int32_t origin_x, int32_t origin_y, int32_t stride, uint32_t color) {
   if (!dst || dst_len <= 0 || stride <= 0 || !color || r->ymax < r->ymin) return;
   const int32_t x0 = r->x0, y0 = r->y0, x1 = r->x1;
+  const int fast_x = (x0 >= origin_x && (x1 - origin_x) <= stride);
+  const int fast_y = (r->ymin >= origin_y &&
+                      (int64_t)(r->ymax - origin_y) * stride + (x1 - origin_x) <= dst_len);
+  const int fast_bounds = fast_x && fast_y;
+
+  if (!odd && fast_bounds) {
+    for (int cy = r->ymin; cy <= r->ymax; ++cy) {
+      int col = x0;
+      int64_t cover = 0;
+      const uint64_t *mask = r->used + (size_t)(cy - y0) * r->words;
+      const FLCell *row = r->cells + (size_t)(cy - y0) * r->w;
+      uint32_t *const dst_row = dst + (int64_t)(cy - origin_y) * stride - origin_x;
+      for (int w = 0; w < r->words; ++w) {
+        uint64_t word = mask[w];
+        while (word) {
+          const int ix = w * 64 + fl_ctz(word), cx = x0 + ix;
+          word &= word - 1;
+          if (cx > col && cover) {
+            int64_t cov = cover;
+            if (cov < 0) cov = -cov;
+            if (cov > 0) {
+              const uint32_t src = cov >= 256 ? color : fl_scale_premul(color, (uint32_t)cov);
+              if (src) fl_blend_solid_row(dst_row + col, cx - col, src);
+            }
+          }
+          cover += row[ix].cover;
+          {
+            int64_t cov = (cover * 512 - row[ix].area) >> 9;
+            if (cov < 0) cov = -cov;
+            if (cov > 0) {
+              const uint32_t src = cov >= 256 ? color : fl_scale_premul(color, (uint32_t)cov);
+              if (src) dst_row[cx] = fl_src_over(src, dst_row[cx]);
+            }
+          }
+          col = cx + 1;
+        }
+      }
+      if (cover && col < x1) {
+        int64_t cov = cover;
+        if (cov < 0) cov = -cov;
+        if (cov > 0) {
+          const uint32_t src = cov >= 256 ? color : fl_scale_premul(color, (uint32_t)cov);
+          if (src) fl_blend_solid_row(dst_row + col, x1 - col, src);
+        }
+      }
+    }
+    return;
+  }
+
+  if (odd && fast_bounds) {
+    for (int cy = r->ymin; cy <= r->ymax; ++cy) {
+      int col = x0;
+      int64_t cover = 0;
+      const uint64_t *mask = r->used + (size_t)(cy - y0) * r->words;
+      const FLCell *row = r->cells + (size_t)(cy - y0) * r->w;
+      uint32_t *const dst_row = dst + (int64_t)(cy - origin_y) * stride - origin_x;
+      for (int w = 0; w < r->words; ++w) {
+        uint64_t word = mask[w];
+        while (word) {
+          const int ix = w * 64 + fl_ctz(word), cx = x0 + ix;
+          word &= word - 1;
+          if (cx > col && cover) {
+            const int cov = fl_cov(cover * 512, 1);
+            if (cov > 0) {
+              const uint32_t src = cov >= 256 ? color : fl_scale_premul(color, (uint32_t)cov);
+              if (src) fl_blend_solid_row(dst_row + col, cx - col, src);
+            }
+          }
+          cover += row[ix].cover;
+          {
+            const int cov = fl_cov(cover * 512 - row[ix].area, 1);
+            if (cov > 0) {
+              const uint32_t src = cov >= 256 ? color : fl_scale_premul(color, (uint32_t)cov);
+              if (src) dst_row[cx] = fl_src_over(src, dst_row[cx]);
+            }
+          }
+          col = cx + 1;
+        }
+      }
+      if (cover && col < x1) {
+        const int cov = fl_cov(cover * 512, 1);
+        if (cov > 0) {
+          const uint32_t src = cov >= 256 ? color : fl_scale_premul(color, (uint32_t)cov);
+          if (src) fl_blend_solid_row(dst_row + col, x1 - col, src);
+        }
+      }
+    }
+    return;
+  }
+
   if (!odd) {
     for (int cy = r->ymin; cy <= r->ymax; ++cy) {
       int col = x0;

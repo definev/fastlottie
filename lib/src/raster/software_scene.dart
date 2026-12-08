@@ -47,6 +47,7 @@ void _renderSceneSoftware(
   final sy = pixelHeight / scene.height;
   final previousScene = ws._renderingScene;
   ws._renderingScene = scene;
+  ws._configureLoopCoverageBudget(total);
   try {
     _renderCompilerInto(
       scene,
@@ -2556,6 +2557,8 @@ void _renderStyleInto(
   if (a == 0) return;
   final retainStyle =
       ws.retainCoverage && stableTransform && style.hasStaticCoverage;
+  final retainLoop = ws.retainCoverage && !retainStyle;
+  final loopFrameKey = style.hasStaticCoverage ? 0.0 : frame;
   var spans = retainStyle
       ? ws._retained(
           style,
@@ -2570,7 +2573,24 @@ void _renderStyleInto(
           clipX1,
           clipY1,
         )
-      : null;
+      : (retainLoop
+            ? ws._retainedLoop(
+                style,
+                loopFrameKey,
+                ma,
+                mb,
+                mc,
+                md,
+                mtx,
+                mty,
+                clipX0,
+                clipY0,
+                clipX1,
+                clipY1,
+              )
+            : null);
+  final captureLoop = retainLoop && spans == null && ws._canInsertLoopCoverage;
+  final captureAny = retainStyle || captureLoop;
   if (spans == null) {
     if (!style.stroke && style.hasBooleanFill) {
       final bounds4 = ws._bounds4;
@@ -2616,7 +2636,7 @@ void _renderStyleInto(
     } else {
       final canFuseSolid =
           clipMask == null && style.gradient == null && blendMode == 0;
-      if (canFuseSolid && useNative && !retainStyle) {
+      if (canFuseSolid && useNative && !captureAny) {
         final staticLeaf = style.staticFillLeaf;
         if (staticLeaf != null) {
           final bounds4 = ws._bounds4;
@@ -2676,7 +2696,7 @@ void _renderStyleInto(
       if (source != null &&
           canFuseSolid &&
           useNative &&
-          !retainStyle &&
+          !captureAny &&
           ws.fuseFillTransforms) {
         {
           final pts = source.track.at(frame);
@@ -2775,7 +2795,7 @@ void _renderStyleInto(
         if (ws._rasterizeSolid(
           ws._workPolyB,
           useEvenOdd,
-          retainStyle ? ws._spans : null,
+          captureAny ? ws._spans : null,
           x0,
           y0,
           x1,
@@ -2801,10 +2821,26 @@ void _renderStyleInto(
               clipY1,
               ws._spans,
             );
+          } else if (captureLoop && ws._spans.spanCount > 0) {
+            ws._retainLoop(
+              style,
+              loopFrameKey,
+              ma,
+              mb,
+              mc,
+              md,
+              mtx,
+              mty,
+              clipX0,
+              clipY0,
+              clipX1,
+              clipY1,
+              ws._spans,
+            );
           }
           return;
         }
-      } else if (canFuseSolid && !useNative && !retainStyle) {
+      } else if (canFuseSolid && !useNative && !captureAny) {
         final color = _stylePremul(style, frame, a);
         if (ws._rasterizeSolidDart(
           ws._workPolyB,
@@ -2828,6 +2864,22 @@ void _renderStyleInto(
     if (retainStyle && spans.spanCount > 0) {
       ws._retain(
         style,
+        ma,
+        mb,
+        mc,
+        md,
+        mtx,
+        mty,
+        clipX0,
+        clipY0,
+        clipX1,
+        clipY1,
+        spans,
+      );
+    } else if (captureLoop && spans.spanCount > 0) {
+      ws._retainLoop(
+        style,
+        loopFrameKey,
         ma,
         mb,
         mc,
@@ -3434,16 +3486,22 @@ NativePixelBuffer _evalGradientLut(
     }
     final lut = NativePixelBuffer(1024);
     ws._staticGradientLuts[grad] = _SceneCacheEntry(ws._renderingScene!, lut);
-    _fillGradientLut(grad, frame, lut.typedList);
+    _fillGradientLutFromValues(grad, grad.stops.at(frame), lut.typedList);
     return lut;
   }
-  final lut = ws._scratchGradientLut ??= NativePixelBuffer(1024);
-  _fillGradientLut(grad, frame, lut.typedList);
+  final values = grad.stops.at(frame);
+  final cachedDyn = ws._getDynamicGradientLut(grad.count, values);
+  if (cachedDyn != null) return cachedDyn;
+  final lut = ws._putDynamicGradientLut(grad.count, values);
+  _fillGradientLutFromValues(grad, values, lut.typedList);
   return lut;
 }
 
-void _fillGradientLut(_GradientSpec grad, double frame, Uint32List lut) {
-  final values = grad.stops.at(frame);
+void _fillGradientLutFromValues(
+  _GradientSpec grad,
+  Float32List values,
+  Uint32List lut,
+) {
   final count = grad.count;
   final rgb = grad._rgb;
   final colorOffsets = grad._colorOffsets;
@@ -3453,34 +3511,118 @@ void _fillGradientLut(_GradientSpec grad, double frame, Uint32List lut) {
     rgb[outBase] = Track.linearToSrgb(values[base + 1]);
     rgb[outBase + 1] = Track.linearToSrgb(values[base + 2]);
     rgb[outBase + 2] = Track.linearToSrgb(values[base + 3]);
-    final v = values[base].clamp(0.0, 1.0);
-    colorOffsets[i] = i > 0 && v < colorOffsets[i - 1]
+    final v = values[base];
+    final clamped = v <= 0.0 ? 0.0 : (v >= 1.0 ? 1.0 : v);
+    colorOffsets[i] = i > 0 && clamped < colorOffsets[i - 1]
         ? colorOffsets[i - 1]
-        : v;
+        : clamped;
   }
+
+  const inv1023 = 1.0 / 1023.0;
+  final alphaCount = grad._alphaCount;
+
+  if (alphaCount == 0) {
+    // Fast path: opaque gradient (no alpha stops) — no premultiply or alpha search.
+    var left = 0;
+    var segPrev = -1;
+    var segRight = -1;
+    var pL = 0.0;
+    var invSpan = 0.0;
+    var r0 = 0.0, g0 = 0.0, b0 = 0.0;
+    var dr = 0.0, dg = 0.0, db = 0.0;
+    for (var k = 0; k < 1024; k++) {
+      final p = k * inv1023;
+      while (left < count - 1 && colorOffsets[left + 1] <= p) {
+        left++;
+      }
+      final prev = left == 0 ? 0 : (p < colorOffsets[left] ? left - 1 : left);
+      final right = prev + 1 < count ? prev + 1 : count - 1;
+      if (prev != segPrev || right != segRight) {
+        segPrev = prev;
+        segRight = right;
+        pL = colorOffsets[prev];
+        final span = colorOffsets[right] - pL;
+        invSpan = span <= 1e-12 ? 0.0 : 1.0 / span;
+        final l3 = prev * 3;
+        final r3 = right * 3;
+        r0 = rgb[l3];
+        g0 = rgb[l3 + 1];
+        b0 = rgb[l3 + 2];
+        dr = rgb[r3] - r0;
+        dg = rgb[r3 + 1] - g0;
+        db = rgb[r3 + 2] - b0;
+      }
+      final rawT = invSpan == 0.0 ? 0.0 : (p - pL) * invSpan;
+      final t = rawT <= 0.0 ? 0.0 : (rawT >= 1.0 ? 1.0 : rawT);
+      final rf = r0 + dr * t;
+      final gf = g0 + dg * t;
+      final bf = b0 + db * t;
+      final ri = rf <= 0.0 ? 0 : (rf >= 1.0 ? 255 : (rf * 255.0 + 0.5).toInt());
+      final gi = gf <= 0.0 ? 0 : (gf >= 1.0 ? 255 : (gf * 255.0 + 0.5).toInt());
+      final bi = bf <= 0.0 ? 0 : (bf >= 1.0 ? 255 : (bf * 255.0 + 0.5).toInt());
+      lut[k] = 0xFF000000 | (ri << 16) | (gi << 8) | bi;
+    }
+    return;
+  }
+
+  // General path with alpha stops: monotonic two-pointer cursor for alpha too.
+  final alphaFirst = count * 4;
+  final alphaEnd = values.length;
+  var aIdx = alphaFirst + 2;
   var left = 0;
+  var segPrev = -1;
+  var segRight = -1;
+  var pL = 0.0;
+  var invSpan = 0.0;
+  var r0 = 0.0, g0 = 0.0, b0 = 0.0;
+  var dr = 0.0, dg = 0.0, db = 0.0;
   for (var k = 0; k < 1024; k++) {
-    final p = k / 1023.0;
+    final p = k * inv1023;
     while (left < count - 1 && colorOffsets[left + 1] <= p) {
       left++;
     }
-    final prev = math.max(0, left - (p < colorOffsets[left] ? 1 : 0));
-    final right = math.min(count - 1, prev + 1);
-    final pL = colorOffsets[prev];
-    final pR = colorOffsets[right];
-    final span = pR - pL;
-    final t = span <= 1e-12 ? 0.0 : ((p - pL) / span).clamp(0.0, 1.0);
-    final l3 = prev * 3;
-    final r3 = right * 3;
-    final rf = rgb[l3] + (rgb[r3] - rgb[l3]) * t;
-    final gf = rgb[l3 + 1] + (rgb[r3 + 1] - rgb[l3 + 1]) * t;
-    final bf = rgb[l3 + 2] + (rgb[r3 + 2] - rgb[l3 + 2]) * t;
-    final af = grad._alphaAt(values, p);
-    lut[k] = SwarBlender.premulBgra(
-      _clampUnitByte(af),
-      _clampUnitByte(rf),
-      _clampUnitByte(gf),
-      _clampUnitByte(bf),
-    );
+    final prev = left == 0 ? 0 : (p < colorOffsets[left] ? left - 1 : left);
+    final right = prev + 1 < count ? prev + 1 : count - 1;
+    if (prev != segPrev || right != segRight) {
+      segPrev = prev;
+      segRight = right;
+      pL = colorOffsets[prev];
+      final span = colorOffsets[right] - pL;
+      invSpan = span <= 1e-12 ? 0.0 : 1.0 / span;
+      final l3 = prev * 3;
+      final r3 = right * 3;
+      r0 = rgb[l3];
+      g0 = rgb[l3 + 1];
+      b0 = rgb[l3 + 2];
+      dr = rgb[r3] - r0;
+      dg = rgb[r3 + 1] - g0;
+      db = rgb[r3 + 2] - b0;
+    }
+    final rawT = invSpan == 0.0 ? 0.0 : (p - pL) * invSpan;
+    final t = rawT <= 0.0 ? 0.0 : (rawT >= 1.0 ? 1.0 : rawT);
+    final rf = r0 + dr * t;
+    final gf = g0 + dg * t;
+    final bf = b0 + db * t;
+
+    final double af;
+    if (p <= values[alphaFirst]) {
+      af = values[alphaFirst + 1];
+    } else {
+      while (aIdx < alphaEnd && values[aIdx] < p) {
+        aIdx += 2;
+      }
+      if (aIdx >= alphaEnd) {
+        af = values[alphaEnd - 1];
+      } else {
+        final aSpan = values[aIdx] - values[aIdx - 2];
+        final at = aSpan == 0.0 ? 0.0 : (p - values[aIdx - 2]) / aSpan;
+        af = values[aIdx - 1] + (values[aIdx + 1] - values[aIdx - 1]) * at;
+      }
+    }
+    final ai = af <= 0.0 ? 0 : (af >= 1.0 ? 255 : (af * 255.0 + 0.5).toInt());
+    final ri = rf <= 0.0 ? 0 : (rf >= 1.0 ? 255 : (rf * 255.0 + 0.5).toInt());
+    final gi = gf <= 0.0 ? 0 : (gf >= 1.0 ? 255 : (gf * 255.0 + 0.5).toInt());
+    final bi = bf <= 0.0 ? 0 : (bf >= 1.0 ? 255 : (bf * 255.0 + 0.5).toInt());
+    lut[k] = SwarBlender.premulBgra(ai, ri, gi, bi);
   }
 }
