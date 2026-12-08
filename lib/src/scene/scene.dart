@@ -42,7 +42,7 @@ int _clampOpacityPercent(double value) {
 int _clampUnitByte(double value) {
   if (value.isNaN || value <= 0.0) return 0;
   if (value >= 1.0) return 255;
-  return (value * 255.0).round();
+  return (value * 255.0 + 0.5).toInt();
 }
 
 class _Transform {

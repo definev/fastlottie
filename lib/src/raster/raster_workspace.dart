@@ -44,10 +44,189 @@ class RasterWorkspace {
   bool _usedLargeNativeGeometry = false;
   static const _coverageByteBudget = 1024 * 1024;
   static const _coverageEntryLimit = 256;
+  static const _loopCoverageEntryMaxBytes = 64 * 1024;
+  static const _loopCoverageEntryLimit = 4096;
+  static const int maxDynamicLuts = 128;
   final _coverage = Map<Object, _CoverageEntry>.identity();
+  final _loopCoverage = <int, List<_LoopCoverageEntry>>{};
+  int _loopCoverageBytes = 0;
+  int _loopCoverageCount = 0;
+  int _loopCoverageBudget = 4 * 1024 * 1024;
+  bool _loopCoverageFrozen = false;
   final _retiredCoverageSpans = <RleSpans>[];
   int _coverageBytes = 0;
   _Compiler? _renderingScene;
+
+  bool get _canInsertLoopCoverage =>
+      retainCoverage &&
+      !_loopCoverageFrozen &&
+      _loopCoverageCount < _loopCoverageEntryLimit;
+
+  void _configureLoopCoverageBudget(int framePixels) {
+    _loopCoverageBudget = framePixels <= _smallFramePixels
+        ? 4 * 1024 * 1024
+        : 2 * 1024 * 1024;
+  }
+
+  static int _loopCoverageHash(
+    Object owner,
+    double frameKey,
+    double a,
+    double b,
+    double c,
+    double d,
+    double tx,
+    double ty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+  ) {
+    var h = identityHashCode(owner);
+    h = (h * 0x01000193) ^ frameKey.hashCode;
+    h = (h * 0x01000193) ^ a.hashCode;
+    h = (h * 0x01000193) ^ b.hashCode;
+    h = (h * 0x01000193) ^ c.hashCode;
+    h = (h * 0x01000193) ^ d.hashCode;
+    h = (h * 0x01000193) ^ tx.hashCode;
+    h = (h * 0x01000193) ^ ty.hashCode;
+    h = (h * 0x01000193) ^ x0;
+    h = (h * 0x01000193) ^ y0;
+    h = (h * 0x01000193) ^ x1;
+    h = (h * 0x01000193) ^ y1;
+    return h & 0x3fffffff;
+  }
+
+  RleSpans? _retainedLoop(
+    Object owner,
+    double frameKey,
+    double a,
+    double b,
+    double c,
+    double d,
+    double tx,
+    double ty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+  ) {
+    if (_loopCoverageCount == 0) return null;
+    final hash = _loopCoverageHash(
+      owner,
+      frameKey,
+      a,
+      b,
+      c,
+      d,
+      tx,
+      ty,
+      x0,
+      y0,
+      x1,
+      y1,
+    );
+    final bucket = _loopCoverage[hash];
+    if (bucket == null) return null;
+    for (var i = 0; i < bucket.length; i++) {
+      final e = bucket[i];
+      if (identical(e.owner, owner) &&
+          e.frameKey == frameKey &&
+          e.a == a &&
+          e.b == b &&
+          e.c == c &&
+          e.d == d &&
+          e.tx == tx &&
+          e.ty == ty &&
+          e.x0 == x0 &&
+          e.y0 == y0 &&
+          e.x1 == x1 &&
+          e.y1 == y1) {
+        return e.spans;
+      }
+    }
+    return null;
+  }
+
+  void _retainLoop(
+    Object owner,
+    double frameKey,
+    double a,
+    double b,
+    double c,
+    double d,
+    double tx,
+    double ty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    RleSpans spans,
+  ) {
+    if (_loopCoverageFrozen) return;
+    final bytes = 112 + spans.spanCount * 8;
+    if (bytes > _loopCoverageEntryMaxBytes) return;
+    if (_loopCoverageBytes + bytes > _loopCoverageBudget ||
+        _loopCoverageCount >= _loopCoverageEntryLimit) {
+      // Freeze resident set rather than evicting: prevents sequential-scan
+      // thrashing on large 512x512 loops while keeping resident entries hot.
+      _loopCoverageFrozen = true;
+      return;
+    }
+    final hash = _loopCoverageHash(
+      owner,
+      frameKey,
+      a,
+      b,
+      c,
+      d,
+      tx,
+      ty,
+      x0,
+      y0,
+      x1,
+      y1,
+    );
+    final bucket = _loopCoverage[hash] ??= <_LoopCoverageEntry>[];
+    for (var i = 0; i < bucket.length; i++) {
+      final e = bucket[i];
+      if (identical(e.owner, owner) &&
+          e.frameKey == frameKey &&
+          e.a == a &&
+          e.b == b &&
+          e.c == c &&
+          e.d == d &&
+          e.tx == tx &&
+          e.ty == ty &&
+          e.x0 == x0 &&
+          e.y0 == y0 &&
+          e.x1 == x1 &&
+          e.y1 == y1) {
+        return;
+      }
+    }
+    bucket.add(
+      _LoopCoverageEntry(
+        _renderingScene!,
+        owner,
+        frameKey,
+        a,
+        b,
+        c,
+        d,
+        tx,
+        ty,
+        x0,
+        y0,
+        x1,
+        y1,
+        spans.copy(),
+        bytes,
+      ),
+    );
+    _loopCoverageBytes += bytes;
+    _loopCoverageCount++;
+  }
 
   void _disposeOrDeferCoverageSpans(RleSpans spans) {
     if (_renderingScene != null) {
@@ -648,13 +827,64 @@ class RasterWorkspace {
   final _staticTrimMetrics = Map<Object, _SceneCacheEntry<double>>.identity();
   final _staticGradientLuts =
       Map<_GradientSpec, _SceneCacheEntry<NativePixelBuffer>>.identity();
+  final _dynamicGradientLuts = <int, List<_DynamicLutEntry>>{};
+  int _dynamicGradientLutCount = 0;
   NativePixelBuffer? _scratchGradientLut;
+
+  static int _gradientValuesHash(int count, Float32List values) {
+    var h = count * 0x01000193;
+    final len = values.length;
+    for (var i = 0; i < len; i++) {
+      h = ((h * 0x01000193) ^ values[i].hashCode) & 0x3fffffff;
+    }
+    return h;
+  }
+
+  NativePixelBuffer? _getDynamicGradientLut(int count, Float32List values) {
+    if (_dynamicGradientLutCount == 0) return null;
+    final bucket = _dynamicGradientLuts[_gradientValuesHash(count, values)];
+    if (bucket == null) return null;
+    for (var i = 0; i < bucket.length; i++) {
+      final entry = bucket[i];
+      if (entry.matches(count, values)) return entry.lut;
+    }
+    return null;
+  }
+
+  NativePixelBuffer _putDynamicGradientLut(int count, Float32List values) {
+    if (_dynamicGradientLutCount >= maxDynamicLuts) {
+      _releaseDynamicGradientLuts();
+    }
+    final lut = NativePixelBuffer(1024);
+    final hash = _gradientValuesHash(count, values);
+    (_dynamicGradientLuts[hash] ??= <_DynamicLutEntry>[]).add(
+      _DynamicLutEntry(
+        _renderingScene!,
+        count,
+        Float32List.fromList(values),
+        lut,
+      ),
+    );
+    _dynamicGradientLutCount++;
+    return lut;
+  }
+
+  void _releaseDynamicGradientLuts() {
+    for (final bucket in _dynamicGradientLuts.values) {
+      for (var i = 0; i < bucket.length; i++) {
+        bucket[i].lut.dispose();
+      }
+    }
+    _dynamicGradientLuts.clear();
+    _dynamicGradientLutCount = 0;
+  }
 
   void _releaseGradientLuts() {
     for (final lut in _staticGradientLuts.values) {
       lut.value.dispose();
     }
     _staticGradientLuts.clear();
+    _releaseDynamicGradientLuts();
   }
 
   final _matrixStack = <Float64List>[];
@@ -697,6 +927,22 @@ class RasterWorkspace {
       _disposeOrDeferCoverageSpans(entry.spans);
       return true;
     });
+    _loopCoverage.removeWhere((_, bucket) {
+      for (var i = bucket.length - 1; i >= 0; i--) {
+        final entry = bucket[i];
+        if (identical(entry.scene, compiler)) {
+          _loopCoverageBytes -= entry.bytes;
+          _loopCoverageCount--;
+          _disposeOrDeferCoverageSpans(entry.spans);
+          bucket.removeAt(i);
+        }
+      }
+      return bucket.isEmpty;
+    });
+    if (_loopCoverageBytes < _loopCoverageBudget &&
+        _loopCoverageCount < _loopCoverageEntryLimit) {
+      _loopCoverageFrozen = false;
+    }
     _staticPaths.removeWhere((_, entry) => identical(entry.scene, compiler));
     _staticTrimMetrics.removeWhere(
       (_, entry) => identical(entry.scene, compiler),
@@ -705,6 +951,16 @@ class RasterWorkspace {
       if (!identical(entry.scene, compiler)) return false;
       entry.value.dispose();
       return true;
+    });
+    _dynamicGradientLuts.removeWhere((_, bucket) {
+      for (var i = bucket.length - 1; i >= 0; i--) {
+        if (identical(bucket[i].scene, compiler)) {
+          bucket[i].lut.dispose();
+          bucket.removeAt(i);
+          _dynamicGradientLutCount--;
+        }
+      }
+      return bucket.isEmpty;
     });
   }
 
@@ -716,6 +972,15 @@ class RasterWorkspace {
     }
     _coverage.clear();
     _coverageBytes = 0;
+    for (final bucket in _loopCoverage.values) {
+      for (var i = 0; i < bucket.length; i++) {
+        bucket[i].spans.dispose();
+      }
+    }
+    _loopCoverage.clear();
+    _loopCoverageBytes = 0;
+    _loopCoverageCount = 0;
+    _loopCoverageFrozen = false;
     _staticPaths.clear();
     _staticTrimMetrics.clear();
     _releaseGradientLuts();
@@ -968,4 +1233,49 @@ final class _CoverageEntry {
   final int x0, y0, x1, y1;
   final RleSpans spans;
   final int bytes;
+}
+
+final class _LoopCoverageEntry {
+  _LoopCoverageEntry(
+    this.scene,
+    this.owner,
+    this.frameKey,
+    this.a,
+    this.b,
+    this.c,
+    this.d,
+    this.tx,
+    this.ty,
+    this.x0,
+    this.y0,
+    this.x1,
+    this.y1,
+    this.spans,
+    this.bytes,
+  );
+  final _Compiler scene;
+  final Object owner;
+  final double frameKey;
+  final double a, b, c, d, tx, ty;
+  final int x0, y0, x1, y1;
+  final RleSpans spans;
+  final int bytes;
+}
+
+final class _DynamicLutEntry {
+  _DynamicLutEntry(this.scene, this.count, this.values, this.lut);
+  final _Compiler scene;
+  final int count;
+  final Float32List values;
+  final NativePixelBuffer lut;
+
+  bool matches(int otherCount, Float32List otherValues) {
+    if (count != otherCount || values.length != otherValues.length) {
+      return false;
+    }
+    for (var i = 0; i < values.length; i++) {
+      if (values[i] != otherValues[i]) return false;
+    }
+    return true;
+  }
 }

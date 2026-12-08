@@ -58,20 +58,6 @@ class _GradientSpec {
     return (math.cos(angle) * fraction, math.sin(angle) * fraction);
   }
 
-  double _alphaAt(Float32List values, double p) {
-    if (_alphaCount == 0) return 1;
-    final first = count * 4;
-    if (p <= values[first]) return values[first + 1];
-    for (var i = first + 2; i < values.length; i += 2) {
-      if (p <= values[i]) {
-        final span = values[i] - values[i - 2];
-        final t = span == 0 ? 0.0 : (p - values[i - 2]) / span;
-        return values[i - 1] + (values[i + 1] - values[i - 1]) * t;
-      }
-    }
-    return values.last;
-  }
-
   Shader shader(double frame) {
     if (_cached != null && (isStatic || frame == _last)) return _cached!;
     _last = frame;
