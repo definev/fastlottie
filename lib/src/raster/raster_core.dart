@@ -29,6 +29,8 @@ part 'software_scene.dart';
 part 'path_flattening.dart';
 part 'polygon_boolean.dart';
 part '../scene/content_key.dart';
+part '../scene/flat_scene.dart';
+part '../scene/scene_census.dart';
 
 const _isWeb = bool.fromEnvironment('dart.library.js_interop');
 const _isWasm = bool.fromEnvironment('dart.tool.dart2wasm');

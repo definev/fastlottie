@@ -107,263 +107,42 @@ void _renderCompilerInto(
 ]) {
   if (clipX0 >= clipX1 || clipY0 >= clipY1 || alpha <= 0) return;
 
+  final flat = comp.flatScene;
+  final nOps = flat.opCount;
+  if (nOps == 0) return;
+
   final nativeDst = useNative ? dst : null;
-  final layers = comp.layers;
-  final prevMats = ws._activeParentMats;
-  final useParentCache = comp.hasSharedParents;
-  if (useParentCache) {
-    ws._activeParentMats = ws._pushMatSlab(layers.length);
-  } else {
-    ws._activeParentMats = null;
-  }
-  try {
-    for (var i = layers.length - 1; i >= 0; i--) {
-      final layer = layers[i];
-      if (layer.isMatteSource || !layer.visible(frame)) continue;
-      final layerAlpha = layer.effectiveAlpha(frame, alpha);
-      if (layerAlpha == 0) continue;
 
-      final matte = layer.matte;
-      final bm = layer.blendMode;
-      final isDstOut = layer.matteType == 2 || layer.matteType == 4;
-      final matteParentAlpha = layer.usesSetMatte ? 255 : alpha;
-      final matteActive =
-          matte != null &&
-          matte.visible(frame) &&
-          matte.effectiveAlpha(frame, matteParentAlpha) > 0;
-      if (matte != null && !matteActive && !isDstOut) continue;
-      if (!matteActive) {
-        if (bm == 0) {
-          _renderLayerInto(
-            layer,
-            frame,
-            alpha,
-            dst,
-            dstOriginX,
-            dstOriginY,
-            dstStride,
-            clipX0,
-            clipY0,
-            clipX1,
-            clipY1,
-            ma,
-            mb,
-            mc,
-            md,
-            mtx,
-            mty,
-            clipMask,
-            ws,
-            depth,
-            stableTransform,
-            useNative,
-          );
-        } else {
-          final bounds = layer.worldBounds(frame);
-          if (bounds != null) {
-            final bx0 = _clampFloor(
-              _transformedMinX(bounds, ma, mc, mtx),
-              clipX0,
-              clipX1,
-              -1,
-            );
-            final by0 = _clampFloor(
-              _transformedMinY(bounds, mb, md, mty),
-              clipY0,
-              clipY1,
-              -1,
-            );
-            final bx1 = _clampCeil(
-              _transformedMaxX(bounds, ma, mc, mtx),
-              clipX0,
-              clipX1,
-              1,
-            );
-            final by1 = _clampCeil(
-              _transformedMaxY(bounds, mb, md, mty),
-              clipY0,
-              clipY1,
-              1,
-            );
-            final bw = bx1 - bx0;
-            final bh = by1 - by0;
-            if (bw > 0 && bh > 0) {
-              final paint = layer.child == null
-                  ? layer.group?.singlePaint
-                  : null;
-              if (paint != null &&
-                  (paint.gradient == null ||
-                      (nativeDst != null &&
-                          isNativeGradientSupported &&
-                          !paint.gradient!.hasFocalPoint))) {
-                _renderLayerInto(
-                  layer,
-                  frame,
-                  alpha,
-                  dst,
-                  dstOriginX,
-                  dstOriginY,
-                  dstStride,
-                  bx0,
-                  by0,
-                  bx1,
-                  by1,
-                  ma,
-                  mb,
-                  mc,
-                  md,
-                  mtx,
-                  mty,
-                  clipMask,
-                  ws,
-                  depth,
-                  stableTransform,
-                  useNative,
-                  bm,
-                );
-                continue;
-              }
-              final layerBufPlane = ws._acquireScratch(depth * 3 + 2, bw * bh);
-              if (useNative) {
-                simdClearPixels(layerBufPlane, bw * bh);
-              } else {
-                SwarBlender.clearPixels(layerBufPlane.typedList, bw * bh);
-              }
-
-              _renderLayerInto(
-                layer,
-                frame,
-                alpha,
-                layerBufPlane,
-                bx0,
-                by0,
-                bw,
-                bx0,
-                by0,
-                bx1,
-                by1,
-                ma,
-                mb,
-                mc,
-                md,
-                mtx,
-                mty,
-                clipMask,
-                ws,
-                depth + 1,
-                stableTransform,
-                useNative,
-                0,
-                true,
-                true,
-              );
-
-              final nativeComposited =
-                  nativeDst != null &&
-                  nativeBlendRect(
-                    nativeDst,
-                    (by0 - dstOriginY) * dstStride + bx0 - dstOriginX,
-                    dstStride,
-                    layerBufPlane,
-                    bw,
-                    bh,
-                    bm,
-                  );
-              if (!nativeComposited) {
-                SwarBlender.compositeBlended(
-                  dst.typedList,
-                  bx0 - dstOriginX,
-                  by0 - dstOriginY,
-                  dstStride,
-                  layerBufPlane.typedList,
-                  0,
-                  0,
-                  bw,
-                  bw,
-                  bh,
-                  bm,
-                );
-              }
-            }
-          }
-        }
-        continue;
-      }
-
-      final isLuma = layer.matteType == 3 || layer.matteType == 4;
-
-      // Tight world-to-device pixel box for target layer (+ 1px padding for AA).
-      final targetBounds = layer.worldBounds(frame);
-      if (targetBounds == null) continue;
-      final tx0 = _clampFloor(
-        _transformedMinX(targetBounds, ma, mc, mtx),
-        clipX0,
-        clipX1,
-        -1,
-      );
-      final ty0 = _clampFloor(
-        _transformedMinY(targetBounds, mb, md, mty),
-        clipY0,
-        clipY1,
-        -1,
-      );
-      final tx1 = _clampCeil(
-        _transformedMaxX(targetBounds, ma, mc, mtx),
-        clipX0,
-        clipX1,
-        1,
-      );
-      final ty1 = _clampCeil(
-        _transformedMaxY(targetBounds, mb, md, mty),
-        clipY0,
-        clipY1,
-        1,
-      );
-      if (tx0 >= tx1 || ty0 >= ty1) continue;
-
-      final matteBounds = matte.worldBounds(frame);
-      var mx0 = clipX0, my0 = clipY0, mx1 = clipX0, my1 = clipY0;
-      if (matteBounds != null) {
-        mx0 = _clampFloor(
-          _transformedMinX(matteBounds, ma, mc, mtx),
-          tx0,
-          tx1,
-          -1,
-        );
-        my0 = _clampFloor(
-          _transformedMinY(matteBounds, mb, md, mty),
-          ty0,
-          ty1,
-          -1,
-        );
-        mx1 = _clampCeil(
-          _transformedMaxX(matteBounds, ma, mc, mtx),
-          tx0,
-          tx1,
-          1,
-        );
-        my1 = _clampCeil(
-          _transformedMaxY(matteBounds, mb, md, mty),
-          ty0,
-          ty1,
-          1,
-        );
-      }
-      final overlap = mx0 < mx1 && my0 < my1;
-      if (!isDstOut && !overlap) continue;
-      if (isDstOut && !overlap && bm == 0 && clipMask == null) {
-        _renderLayerInto(
+  // Ultra-rare case: this sub-comp has inlined precomps AND is being rendered
+  // under a rotated/skewed parent precomp. Use per-layer fallback so inner
+  // precomp clip quads remain rotated.
+  if ((mb.abs() >= 1e-9 || mc.abs() >= 1e-9) &&
+      flat.precompOpacityTracks.isNotEmpty) {
+    final prevMats = ws._activeParentMats;
+    final useParentCache = comp.hasSharedParents;
+    if (useParentCache) {
+      ws._activeParentMats = ws._pushMatSlab(comp.layers.length);
+    } else {
+      ws._activeParentMats = null;
+    }
+    try {
+      final layers = comp.layers;
+      for (var i = layers.length - 1; i >= 0; i--) {
+        final layer = layers[i];
+        if (layer.isMatteSource || !layer.visible(frame)) continue;
+        _renderComplexLayerInto(
           layer,
           frame,
           alpha,
           dst,
+          nativeDst,
           dstOriginX,
           dstOriginY,
           dstStride,
-          tx0,
-          ty0,
-          tx1,
-          ty1,
+          clipX0,
+          clipY0,
+          clipX1,
+          clipY1,
           ma,
           mb,
           mc,
@@ -376,148 +155,757 @@ void _renderCompilerInto(
           stableTransform,
           useNative,
         );
-        continue;
       }
+    } finally {
+      if (useParentCache) ws._popMatSlab();
+      ws._activeParentMats = prevMats;
+    }
+    return;
+  }
 
-      // For dstIn: only rasterize target within overlap bbox!
-      final bx0 = isDstOut ? tx0 : mx0;
-      final by0 = isDstOut ? ty0 : my0;
-      final bx1 = isDstOut ? tx1 : mx1;
-      final by1 = isDstOut ? ty1 : my1;
-      final bw = bx1 - bx0;
-      final bh = by1 - by0;
-      final boxPixels = bw * bh;
+  final hasTransforms = flat.transformCount > 0;
+  final flatSlab = hasTransforms ? ws._pushMatSlab(flat.transformCount) : null;
+  final prevMats = ws._activeParentMats;
+  final useParentCache = flat.hasComplexLayers && comp.hasSharedParents;
+  if (useParentCache) {
+    ws._activeParentMats = ws._pushMatSlab(comp.layers.length);
+  } else {
+    ws._activeParentMats = null;
+  }
 
-      final layerBufPlane = ws._acquireScratch(depth * 3, boxPixels);
-      if (useNative) {
-        simdClearPixels(layerBufPlane, boxPixels);
-      } else {
-        SwarBlender.clearPixels(layerBufPlane.typedList, boxPixels);
+  final opcodes = flat.opcodes;
+  final args = flat.args;
+  final layerIp = flat.layerIp;
+  final layerOp = flat.layerOp;
+  final layerOpacityTracks = flat.layerOpacityTracks;
+  final groupOpacityTracks = flat.groupOpacityTracks;
+  final precompMeta = flat.precompMeta;
+  final precompOpacityTracks = flat.precompOpacityTracks;
+  final styles = flat.styles;
+  final complexLayers = flat.complexLayers;
+  final complexParentXf = flat.complexParentXf;
+  final alphaStack = ws._alphaStack;
+  final pcFrameStack = ws._precompFrameStack;
+  final pcAlphaStack = ws._precompAlphaStack;
+  final pcClipStack = ws._precompClipStack;
+  final tmp6 = ws._flatTmp6;
+
+  void runRange(int pcStart, int pcEnd) {
+    var curFrame = frame;
+    var compAlpha = alpha;
+    var curAlpha = alpha;
+    var cx0 = clipX0, cy0 = clipY0, cx1 = clipX1, cy1 = clipY1;
+    var pc = pcStart;
+
+    while (pc < pcEnd) {
+      final op = opcodes[pc];
+      final aBase = pc * 4;
+      switch (op) {
+        case _opLayerSimple:
+          final metaIdx = args[aBase];
+          if (curFrame < layerIp[metaIdx] || curFrame >= layerOp[metaIdx]) {
+            pc = args[aBase + 1];
+            continue;
+          }
+          final flags = args[aBase + 3];
+          if ((flags & _layerFlagDynamicOpacity) != 0) {
+            final pct = _clampOpacityPercent(
+              layerOpacityTracks[metaIdx]!.scalar(curFrame),
+            );
+            curAlpha = (compAlpha * pct / 100).toInt().clamp(0, 255);
+          } else {
+            final staticAlpha = args[aBase + 2];
+            curAlpha = staticAlpha == 255
+                ? compAlpha
+                : (compAlpha * staticAlpha / 255).toInt().clamp(0, 255);
+          }
+          if (curAlpha == 0) {
+            pc = args[aBase + 1];
+            continue;
+          }
+          pc++;
+
+        case _opGroupOpacity:
+          final stackDepth = args[aBase + 2];
+          alphaStack[stackDepth] = curAlpha;
+          final pct = _clampOpacityPercent(
+            groupOpacityTracks[args[aBase]].scalar(curFrame),
+          );
+          curAlpha = (curAlpha * pct / 100).round().clamp(0, 255);
+          if (curAlpha == 0) {
+            curAlpha = alphaStack[stackDepth];
+            pc = args[aBase + 1];
+            continue;
+          }
+          pc++;
+
+        case _opGroupOpacityPop:
+          curAlpha = alphaStack[args[aBase]];
+          pc++;
+
+        case _opDrawStyle:
+          final staticAlpha = args[aBase + 2];
+          final drawAlpha = staticAlpha == 255
+              ? curAlpha
+              : SwarBlender.div255(curAlpha * staticAlpha);
+          if (drawAlpha != 0) {
+            final xfIdx = args[aBase + 1];
+            final double sa, sb, sc, sd, stx, sty;
+            if (xfIdx < 0) {
+              sa = ma;
+              sb = mb;
+              sc = mc;
+              sd = md;
+              stx = mtx;
+              sty = mty;
+            } else {
+              final base = flat._ensureWorldMatrix(
+                xfIdx,
+                frame,
+                ma,
+                mb,
+                mc,
+                md,
+                mtx,
+                mty,
+                flatSlab!,
+                tmp6,
+              );
+              final mats = flatSlab.mats;
+              sa = mats[base];
+              sb = mats[base + 1];
+              sc = mats[base + 2];
+              sd = mats[base + 3];
+              stx = mats[base + 4];
+              sty = mats[base + 5];
+            }
+            final styleStable =
+                stableTransform &&
+                (args[aBase + 3] & _styleFlagStableTransform) != 0;
+            _renderStyleInto(
+              styles[args[aBase]],
+              curFrame,
+              drawAlpha,
+              dst,
+              dstOriginX,
+              dstOriginY,
+              dstStride,
+              cx0,
+              cy0,
+              cx1,
+              cy1,
+              sa,
+              sb,
+              sc,
+              sd,
+              stx,
+              sty,
+              clipMask,
+              ws,
+              styleStable,
+              useNative,
+            );
+          }
+          pc++;
+
+        case _opPushPrecomp:
+          final metaIdx = args[aBase];
+          final mBase = metaIdx * _precompMetaStride;
+          final ip = precompMeta[mBase];
+          final opEnd = precompMeta[mBase + 1];
+          if (curFrame < ip || curFrame >= opEnd) {
+            pc = args[aBase + 1];
+            continue;
+          }
+          final packed = args[aBase + 3];
+          final hasDyn = (packed & 1) != 0;
+          final pDepth = (packed >>> 1) & 0x7F;
+          final staticAlpha = packed >>> 8;
+          final int nextCompAlpha;
+          if (hasDyn) {
+            final pct = _clampOpacityPercent(
+              precompOpacityTracks[metaIdx]!.scalar(curFrame),
+            );
+            nextCompAlpha = (compAlpha * pct / 100).toInt().clamp(0, 255);
+          } else {
+            nextCompAlpha = staticAlpha == 255
+                ? compAlpha
+                : (compAlpha * staticAlpha / 255).toInt().clamp(0, 255);
+          }
+          if (nextCompAlpha == 0) {
+            pc = args[aBase + 1];
+            continue;
+          }
+          final cw = precompMeta[mBase + 4];
+          final ch = precompMeta[mBase + 5];
+          final xfIdx = args[aBase + 2];
+          final double pa, pd, ptx, pty;
+          if (xfIdx < 0) {
+            pa = ma;
+            pd = md;
+            ptx = mtx;
+            pty = mty;
+          } else {
+            final base = flat._ensureWorldMatrix(
+              xfIdx,
+              frame,
+              ma,
+              mb,
+              mc,
+              md,
+              mtx,
+              mty,
+              flatSlab!,
+              tmp6,
+            );
+            final mats = flatSlab.mats;
+            pa = mats[base];
+            pd = mats[base + 3];
+            ptx = mats[base + 4];
+            pty = mats[base + 5];
+          }
+          final x0f = pa >= 0 ? ptx : pa * cw + ptx;
+          final x1f = pa >= 0 ? pa * cw + ptx : ptx;
+          final y0f = pd >= 0 ? pty : pd * ch + pty;
+          final y1f = pd >= 0 ? pd * ch + pty : pty;
+          final nx0 = _clampFloor(x0f, cx0, cx1);
+          final nx1 = _clampCeil(x1f, cx0, cx1);
+          final ny0 = _clampFloor(y0f, cy0, cy1);
+          final ny1 = _clampCeil(y1f, cy0, cy1);
+          if (nx0 >= nx1 || ny0 >= ny1) {
+            pc = args[aBase + 1];
+            continue;
+          }
+          pcFrameStack[pDepth] = curFrame;
+          pcAlphaStack[pDepth] = compAlpha;
+          final cBase = pDepth * 4;
+          pcClipStack[cBase] = cx0;
+          pcClipStack[cBase + 1] = cy0;
+          pcClipStack[cBase + 2] = cx1;
+          pcClipStack[cBase + 3] = cy1;
+          cx0 = nx0;
+          cy0 = ny0;
+          cx1 = nx1;
+          cy1 = ny1;
+          curFrame =
+              (curFrame - precompMeta[mBase + 2]) * precompMeta[mBase + 3];
+          compAlpha = nextCompAlpha;
+          curAlpha = nextCompAlpha;
+          pc++;
+
+        case _opPopPrecomp:
+          final pDepth = args[aBase];
+          curFrame = pcFrameStack[pDepth];
+          compAlpha = pcAlphaStack[pDepth];
+          curAlpha = compAlpha;
+          final cBase = pDepth * 4;
+          cx0 = pcClipStack[cBase];
+          cy0 = pcClipStack[cBase + 1];
+          cx1 = pcClipStack[cBase + 2];
+          cy1 = pcClipStack[cBase + 3];
+          pc++;
+
+        case _opLayerComplex:
+          final cIdx = args[aBase];
+          final pXf = complexParentXf[cIdx];
+          if (pXf >= 0) {
+            final base = flat._ensureWorldMatrix(
+              pXf,
+              frame,
+              ma,
+              mb,
+              mc,
+              md,
+              mtx,
+              mty,
+              flatSlab!,
+              tmp6,
+            );
+            final mats = flatSlab.mats;
+            final savedParentMats = ws._activeParentMats;
+            ws._activeParentMats = null;
+            try {
+              _renderComplexLayerInto(
+                complexLayers[cIdx],
+                curFrame,
+                compAlpha,
+                dst,
+                nativeDst,
+                dstOriginX,
+                dstOriginY,
+                dstStride,
+                cx0,
+                cy0,
+                cx1,
+                cy1,
+                mats[base],
+                mats[base + 1],
+                mats[base + 2],
+                mats[base + 3],
+                mats[base + 4],
+                mats[base + 5],
+                clipMask,
+                ws,
+                depth + 1,
+                stableTransform && (flat.xfFlags[pXf] & _xfStaticChain) != 0,
+                useNative,
+              );
+            } finally {
+              ws._activeParentMats = savedParentMats;
+            }
+          } else {
+            _renderComplexLayerInto(
+              complexLayers[cIdx],
+              curFrame,
+              compAlpha,
+              dst,
+              nativeDst,
+              dstOriginX,
+              dstOriginY,
+              dstStride,
+              cx0,
+              cy0,
+              cx1,
+              cy1,
+              ma,
+              mb,
+              mc,
+              md,
+              mtx,
+              mty,
+              clipMask,
+              ws,
+              depth,
+              stableTransform,
+              useNative,
+            );
+          }
+          pc++;
+
+        default:
+          pc++;
       }
+    }
+  }
+
+  try {
+    if (flat.hasIntervalIndex) {
+      final k = flat.findInterval(frame);
+      if (k >= 0) {
+        final rStart = flat.intervalRangeOffset[k];
+        final rEnd = flat.intervalRangeOffset[k + 1];
+        final ranges = flat.activeRanges;
+        for (var r = rStart; r < rEnd; r += 2) {
+          runRange(ranges[r], ranges[r + 1]);
+        }
+        return;
+      }
+    }
+    runRange(0, nOps);
+  } finally {
+    if (useParentCache) ws._popMatSlab();
+    if (hasTransforms) ws._popMatSlab();
+    ws._activeParentMats = prevMats;
+  }
+}
+
+void _renderComplexLayerInto(
+  _Layer layer,
+  double frame,
+  int alpha,
+  NativePixelBuffer dst,
+  NativePixelBuffer? nativeDst,
+  int dstOriginX,
+  int dstOriginY,
+  int dstStride,
+  int clipX0,
+  int clipY0,
+  int clipX1,
+  int clipY1,
+  double ma,
+  double mb,
+  double mc,
+  double md,
+  double mtx,
+  double mty,
+  RleSpans? clipMask,
+  RasterWorkspace ws,
+  int depth,
+  bool stableTransform,
+  bool useNative,
+) {
+  if (!layer.visible(frame)) return;
+  final layerAlpha = layer.effectiveAlpha(frame, alpha);
+  if (layerAlpha == 0) return;
+
+  final matte = layer.matte;
+  final bm = layer.blendMode;
+  final isDstOut = layer.matteType == 2 || layer.matteType == 4;
+  final matteParentAlpha = layer.usesSetMatte ? 255 : alpha;
+  final matteActive =
+      matte != null &&
+      matte.visible(frame) &&
+      matte.effectiveAlpha(frame, matteParentAlpha) > 0;
+  if (matte != null && !matteActive && !isDstOut) return;
+  if (!matteActive) {
+    if (bm == 0) {
       _renderLayerInto(
         layer,
         frame,
         alpha,
-        layerBufPlane,
-        bx0,
-        by0,
-        bw,
-        bx0,
-        by0,
-        bx1,
-        by1,
+        dst,
+        dstOriginX,
+        dstOriginY,
+        dstStride,
+        clipX0,
+        clipY0,
+        clipX1,
+        clipY1,
         ma,
         mb,
         mc,
         md,
         mtx,
         mty,
-        null,
+        clipMask,
         ws,
-        depth + 1,
+        depth,
         stableTransform,
         useNative,
-        0,
-        true,
-        true,
       );
-
-      final matteBufPlane = ws._acquireScratch(depth * 3 + 1, boxPixels);
-      if (useNative) {
-        simdClearPixels(matteBufPlane, boxPixels);
-      } else {
-        SwarBlender.clearPixels(matteBufPlane.typedList, boxPixels);
-      }
-      if (overlap) {
-        _renderLayerInto(
-          matte,
-          frame,
-          matteParentAlpha,
-          matteBufPlane,
-          bx0,
-          by0,
-          bw,
-          mx0,
-          my0,
-          mx1,
-          my1,
-          ma,
-          mb,
-          mc,
-          md,
-          mtx,
-          mty,
-          null,
-          ws,
-          depth + 1,
-          stableTransform,
-          useNative,
-          0,
-          true,
-          true,
-          !isLuma,
+    } else {
+      final bounds = layer.worldBounds(frame);
+      if (bounds != null) {
+        final bx0 = _clampFloor(
+          _transformedMinX(bounds, ma, mc, mtx),
+          clipX0,
+          clipX1,
+          -1,
         );
-      }
-
-      // Composite matte into layerBuf, and blend layerBuf onto dst.
-      if (clipMask != null) {
-        _compositeMatteWithClipMaskDart(
-          dst.typedList,
-          dstOriginX,
-          dstOriginY,
-          dstStride,
-          layerBufPlane.typedList,
-          matteBufPlane.typedList,
-          bw,
-          bh,
-          bx0,
-          by0,
-          isDstOut,
-          isLuma,
-          bm,
-          clipMask,
+        final by0 = _clampFloor(
+          _transformedMinY(bounds, mb, md, mty),
+          clipY0,
+          clipY1,
+          -1,
         );
-        continue;
-      }
-      if (bm == 0 &&
-          useNative &&
-          nativeCompositeMatte(
-            dst,
-            dstOriginX,
-            dstOriginY,
-            dstStride,
+        final bx1 = _clampCeil(
+          _transformedMaxX(bounds, ma, mc, mtx),
+          clipX0,
+          clipX1,
+          1,
+        );
+        final by1 = _clampCeil(
+          _transformedMaxY(bounds, mb, md, mty),
+          clipY0,
+          clipY1,
+          1,
+        );
+        final bw = bx1 - bx0;
+        final bh = by1 - by0;
+        if (bw > 0 && bh > 0) {
+          final paint = layer.child == null ? layer.group?.singlePaint : null;
+          if (paint != null &&
+              (paint.gradient == null ||
+                  (nativeDst != null &&
+                      isNativeGradientSupported &&
+                      !paint.gradient!.hasFocalPoint))) {
+            _renderLayerInto(
+              layer,
+              frame,
+              alpha,
+              dst,
+              dstOriginX,
+              dstOriginY,
+              dstStride,
+              bx0,
+              by0,
+              bx1,
+              by1,
+              ma,
+              mb,
+              mc,
+              md,
+              mtx,
+              mty,
+              clipMask,
+              ws,
+              depth,
+              stableTransform,
+              useNative,
+              bm,
+            );
+            return;
+          }
+          final layerBufPlane = ws._acquireScratch(depth * 3 + 2, bw * bh);
+          if (useNative) {
+            simdClearPixels(layerBufPlane, bw * bh);
+          } else {
+            SwarBlender.clearPixels(layerBufPlane.typedList, bw * bh);
+          }
+
+          _renderLayerInto(
+            layer,
+            frame,
+            alpha,
             layerBufPlane,
-            matteBufPlane,
-            bw,
-            bh,
             bx0,
             by0,
-            isDstOut,
-            isLuma,
-          )) {
-        if (fastlottieTelemetryEnabled) ws.nativeMatteComposites++;
-        continue;
+            bw,
+            bx0,
+            by0,
+            bx1,
+            by1,
+            ma,
+            mb,
+            mc,
+            md,
+            mtx,
+            mty,
+            clipMask,
+            ws,
+            depth + 1,
+            stableTransform,
+            useNative,
+            0,
+            true,
+            true,
+          );
+
+          final nativeComposited =
+              nativeDst != null &&
+              nativeBlendRect(
+                nativeDst,
+                (by0 - dstOriginY) * dstStride + bx0 - dstOriginX,
+                dstStride,
+                layerBufPlane,
+                bw,
+                bh,
+                bm,
+              );
+          if (!nativeComposited) {
+            SwarBlender.compositeBlended(
+              dst.typedList,
+              bx0 - dstOriginX,
+              by0 - dstOriginY,
+              dstStride,
+              layerBufPlane.typedList,
+              0,
+              0,
+              bw,
+              bw,
+              bh,
+              bm,
+            );
+          }
+        }
       }
-      _compositeMatteDart(
-        dst.typedList,
+    }
+    return;
+  }
+
+  final isLuma = layer.matteType == 3 || layer.matteType == 4;
+
+  // Tight world-to-device pixel box for target layer (+ 1px padding for AA).
+  final targetBounds = layer.worldBounds(frame);
+  if (targetBounds == null) return;
+  final tx0 = _clampFloor(
+    _transformedMinX(targetBounds, ma, mc, mtx),
+    clipX0,
+    clipX1,
+    -1,
+  );
+  final ty0 = _clampFloor(
+    _transformedMinY(targetBounds, mb, md, mty),
+    clipY0,
+    clipY1,
+    -1,
+  );
+  final tx1 = _clampCeil(
+    _transformedMaxX(targetBounds, ma, mc, mtx),
+    clipX0,
+    clipX1,
+    1,
+  );
+  final ty1 = _clampCeil(
+    _transformedMaxY(targetBounds, mb, md, mty),
+    clipY0,
+    clipY1,
+    1,
+  );
+  if (tx0 >= tx1 || ty0 >= ty1) return;
+
+  final matteBounds = matte.worldBounds(frame);
+  var mx0 = clipX0, my0 = clipY0, mx1 = clipX0, my1 = clipY0;
+  if (matteBounds != null) {
+    mx0 = _clampFloor(_transformedMinX(matteBounds, ma, mc, mtx), tx0, tx1, -1);
+    my0 = _clampFloor(_transformedMinY(matteBounds, mb, md, mty), ty0, ty1, -1);
+    mx1 = _clampCeil(_transformedMaxX(matteBounds, ma, mc, mtx), tx0, tx1, 1);
+    my1 = _clampCeil(_transformedMaxY(matteBounds, mb, md, mty), ty0, ty1, 1);
+  }
+  final overlap = mx0 < mx1 && my0 < my1;
+  if (!isDstOut && !overlap) return;
+  if (isDstOut && !overlap && bm == 0 && clipMask == null) {
+    _renderLayerInto(
+      layer,
+      frame,
+      alpha,
+      dst,
+      dstOriginX,
+      dstOriginY,
+      dstStride,
+      tx0,
+      ty0,
+      tx1,
+      ty1,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      clipMask,
+      ws,
+      depth,
+      stableTransform,
+      useNative,
+    );
+    return;
+  }
+
+  // For dstIn: only rasterize target within overlap bbox!
+  final bx0 = isDstOut ? tx0 : mx0;
+  final by0 = isDstOut ? ty0 : my0;
+  final bx1 = isDstOut ? tx1 : mx1;
+  final by1 = isDstOut ? ty1 : my1;
+  final bw = bx1 - bx0;
+  final bh = by1 - by0;
+  final boxPixels = bw * bh;
+
+  final layerBufPlane = ws._acquireScratch(depth * 3, boxPixels);
+  if (useNative) {
+    simdClearPixels(layerBufPlane, boxPixels);
+  } else {
+    SwarBlender.clearPixels(layerBufPlane.typedList, boxPixels);
+  }
+  _renderLayerInto(
+    layer,
+    frame,
+    alpha,
+    layerBufPlane,
+    bx0,
+    by0,
+    bw,
+    bx0,
+    by0,
+    bx1,
+    by1,
+    ma,
+    mb,
+    mc,
+    md,
+    mtx,
+    mty,
+    null,
+    ws,
+    depth + 1,
+    stableTransform,
+    useNative,
+    0,
+    true,
+    true,
+  );
+
+  final matteBufPlane = ws._acquireScratch(depth * 3 + 1, boxPixels);
+  if (useNative) {
+    simdClearPixels(matteBufPlane, boxPixels);
+  } else {
+    SwarBlender.clearPixels(matteBufPlane.typedList, boxPixels);
+  }
+  if (overlap) {
+    _renderLayerInto(
+      matte,
+      frame,
+      matteParentAlpha,
+      matteBufPlane,
+      bx0,
+      by0,
+      bw,
+      mx0,
+      my0,
+      mx1,
+      my1,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      null,
+      ws,
+      depth + 1,
+      stableTransform,
+      useNative,
+      0,
+      true,
+      true,
+      !isLuma,
+    );
+  }
+
+  // Composite matte into layerBuf, and blend layerBuf onto dst.
+  if (clipMask != null) {
+    _compositeMatteWithClipMaskDart(
+      dst.typedList,
+      dstOriginX,
+      dstOriginY,
+      dstStride,
+      layerBufPlane.typedList,
+      matteBufPlane.typedList,
+      bw,
+      bh,
+      bx0,
+      by0,
+      isDstOut,
+      isLuma,
+      bm,
+      clipMask,
+    );
+    return;
+  }
+  if (bm == 0 &&
+      useNative &&
+      nativeCompositeMatte(
+        dst,
         dstOriginX,
         dstOriginY,
         dstStride,
-        layerBufPlane.typedList,
-        matteBufPlane.typedList,
+        layerBufPlane,
+        matteBufPlane,
         bw,
         bh,
         bx0,
         by0,
         isDstOut,
         isLuma,
-        bm,
-      );
-    }
-  } finally {
-    if (useParentCache) ws._popMatSlab();
-    ws._activeParentMats = prevMats;
+      )) {
+    if (fastlottieTelemetryEnabled) ws.nativeMatteComposites++;
+    return;
   }
+  _compositeMatteDart(
+    dst.typedList,
+    dstOriginX,
+    dstOriginY,
+    dstStride,
+    layerBufPlane.typedList,
+    matteBufPlane.typedList,
+    bw,
+    bh,
+    bx0,
+    by0,
+    isDstOut,
+    isLuma,
+    bm,
+  );
 }
 
 void _compositeMatteWithClipMaskDart(
@@ -2228,20 +2616,13 @@ void _renderStyleInto(
     } else {
       final canFuseSolid =
           clipMask == null && style.gradient == null && blendMode == 0;
-      if (canFuseSolid &&
+      final source = style.dynamicBezierFillLeaf;
+      if (source != null &&
+          canFuseSolid &&
           useNative &&
           !retainStyle &&
-          ws.fuseFillTransforms &&
-          !style.stroke &&
-          style.dash == null &&
-          style.sources.length == 1) {
-        var source = style.sources.single;
-        while (source is _Shape) {
-          source = source.content;
-        }
-        if (source is _BezierGeometry &&
-            !source.isPathStatic &&
-            !source.reverse) {
+          ws.fuseFillTransforms) {
+        {
           final pts = source.track.at(frame);
           final count = pts.length ~/ 6;
           if (count >= 1 &&

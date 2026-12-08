@@ -1808,6 +1808,20 @@ class _Style implements _Draw {
   late final bool hasBooleanFill = sources.any(_hasBooleanPath);
   late final Rect? _staticGeometryBounds = _geometryBounds(0);
   late final _PathSource? staticFillLeaf = _resolveStaticFillLeaf();
+  late final _BezierGeometry? dynamicBezierFillLeaf =
+      _resolveDynamicBezierFillLeaf();
+
+  _BezierGeometry? _resolveDynamicBezierFillLeaf() {
+    if (stroke || dash != null || sources.length != 1) return null;
+    var source = sources.single;
+    while (source is _Shape) {
+      source = source.content;
+    }
+    if (source is _BezierGeometry && !source.isPathStatic && !source.reverse) {
+      return source;
+    }
+    return null;
+  }
 
   _PathSource? _resolveStaticFillLeaf() {
     if (stroke || dash != null || sources.length != 1) return null;

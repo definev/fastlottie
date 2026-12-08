@@ -81,6 +81,8 @@ class _Compiler {
   bool get _lenient => options.compliance == FastLottieCompliance.lenient;
   int _canonicalSourceCount = -1;
   Uint16List? _canonicalSourceFrames;
+  _FlatScene? _flatScene;
+  _FlatScene get flatScene => _flatScene ??= _FlatScene.compile(this);
   bool get hasCanonicalSourceFrames =>
       isStatic || _canonicalSourceFrames != null;
 
@@ -721,74 +723,80 @@ class _Compiler {
       canvas.save();
       canvas.clipRect(boundsRect);
     }
-    final bounds = boundsRect;
-    for (var i = layers.length - 1; i >= 0; i--) {
-      final layer = layers[i];
-      if (layer.isMatteSource || !layer.visible(frame)) continue;
-      final layerAlpha = layer.effectiveAlpha(frame, alpha);
-      if (layerAlpha == 0) continue;
-      final matte = layer.matte;
-      if (matte == null) {
-        layer.draw(canvas, frame, alpha);
-        continue;
-      }
-      final isDstOut = layer.matteType == 2 || layer.matteType == 4;
-      final matteParentAlpha = layer.usesSetMatte ? 255 : alpha;
-      final matteAlpha = matte.visible(frame)
-          ? matte.effectiveAlpha(frame, matteParentAlpha)
-          : 0;
-      if (matteAlpha == 0) {
-        // Invisible or transparent matte: dstIn erases target, dstOut leaves target intact.
-        if (isDstOut) layer.draw(canvas, frame, alpha);
-        continue;
-      }
-      final targetRaw = layer.worldBounds(frame);
-      if (targetRaw == null) continue;
-      final targetRect = targetRaw.inflate(1.0).intersect(bounds);
-      if (targetRect.isEmpty) continue;
-      final matteRaw = matte.worldBounds(frame);
-      final matteRect = matteRaw != null
-          ? matteRaw.inflate(1.0).intersect(bounds)
-          : Rect.zero;
-      if (!isDstOut) {
-        if (matteRect.isEmpty || !targetRect.overlaps(matteRect)) continue;
-      } else if (matteRect.isEmpty || !targetRect.overlaps(matteRect)) {
-        layer.draw(canvas, frame, alpha);
-        continue;
-      }
-      // Isolate the destination before masking; the source never appears as
-      // ordinary artwork. Include both target and matte bounds so Skia/Impeller
-      // never clips a curved mask/target contour at an arbitrary boundary.
-      final layerBounds = _unionRect(
-        targetRect,
-        matteRect,
-      )!.inflate(1.0).intersect(bounds);
-      final isolateLumaMatte = layer.matteType >= 3 && matte.usesNonNormalBlend;
-      canvas.saveLayer(layerBounds, layer.blendPaint ?? layer.contentPaint);
-      layer.draw(canvas, frame, alpha, applyBlendMode: false);
-      canvas.saveLayer(layerBounds, layer.mattePaint);
-      if (layer.matteType >= 3) {
-        // Composite the matte onto opaque black so ColorFilter.matrix sees
-        // premultiplied RGB (mAlpha * straightRGB) with alpha == 1, preserving
-        // subpixel anti-aliasing and matte opacity fades.
-        canvas.drawRect(layerBounds, _lumaBackdropPaint);
-        if (isolateLumaMatte) {
-          // Draw non-normal matte blend modes against transparent first so
-          // modes such as multiply do not blend with the synthetic black backdrop.
-          canvas.saveLayer(layerBounds, _matteIsolationPaint);
-        }
-      }
-      matte.draw(
-        canvas,
-        frame,
-        matteParentAlpha,
-        alphaOnly: layer.matteType < 3,
-        applyBlendMode: layer.matteType >= 3,
-      );
-      if (isolateLumaMatte) canvas.restore();
-      canvas.restore();
-      canvas.restore();
+    flatScene.drawCanvas(this, canvas, frame, alpha);
+    canvas.restore();
+  }
+
+  void _drawComplexLayerCanvas(
+    _Layer layer,
+    Canvas canvas,
+    double frame,
+    int alpha,
+  ) {
+    if (!layer.visible(frame)) return;
+    final layerAlpha = layer.effectiveAlpha(frame, alpha);
+    if (layerAlpha == 0) return;
+    final matte = layer.matte;
+    if (matte == null) {
+      layer.draw(canvas, frame, alpha);
+      return;
     }
+    final bounds = boundsRect;
+    final isDstOut = layer.matteType == 2 || layer.matteType == 4;
+    final matteParentAlpha = layer.usesSetMatte ? 255 : alpha;
+    final matteAlpha = matte.visible(frame)
+        ? matte.effectiveAlpha(frame, matteParentAlpha)
+        : 0;
+    if (matteAlpha == 0) {
+      // Invisible or transparent matte: dstIn erases target, dstOut leaves target intact.
+      if (isDstOut) layer.draw(canvas, frame, alpha);
+      return;
+    }
+    final targetRaw = layer.worldBounds(frame);
+    if (targetRaw == null) return;
+    final targetRect = targetRaw.inflate(1.0).intersect(bounds);
+    if (targetRect.isEmpty) return;
+    final matteRaw = matte.worldBounds(frame);
+    final matteRect = matteRaw != null
+        ? matteRaw.inflate(1.0).intersect(bounds)
+        : Rect.zero;
+    if (!isDstOut) {
+      if (matteRect.isEmpty || !targetRect.overlaps(matteRect)) return;
+    } else if (matteRect.isEmpty || !targetRect.overlaps(matteRect)) {
+      layer.draw(canvas, frame, alpha);
+      return;
+    }
+    // Isolate the destination before masking; the source never appears as
+    // ordinary artwork. Include both target and matte bounds so Skia/Impeller
+    // never clips a curved mask/target contour at an arbitrary boundary.
+    final layerBounds = _unionRect(
+      targetRect,
+      matteRect,
+    )!.inflate(1.0).intersect(bounds);
+    final isolateLumaMatte = layer.matteType >= 3 && matte.usesNonNormalBlend;
+    canvas.saveLayer(layerBounds, layer.blendPaint ?? layer.contentPaint);
+    layer.draw(canvas, frame, alpha, applyBlendMode: false);
+    canvas.saveLayer(layerBounds, layer.mattePaint);
+    if (layer.matteType >= 3) {
+      // Composite the matte onto opaque black so ColorFilter.matrix sees
+      // premultiplied RGB (mAlpha * straightRGB) with alpha == 1, preserving
+      // subpixel anti-aliasing and matte opacity fades.
+      canvas.drawRect(layerBounds, _lumaBackdropPaint);
+      if (isolateLumaMatte) {
+        // Draw non-normal matte blend modes against transparent first so
+        // modes such as multiply do not blend with the synthetic black backdrop.
+        canvas.saveLayer(layerBounds, _matteIsolationPaint);
+      }
+    }
+    matte.draw(
+      canvas,
+      frame,
+      matteParentAlpha,
+      alphaOnly: layer.matteType < 3,
+      applyBlendMode: layer.matteType >= 3,
+    );
+    if (isolateLumaMatte) canvas.restore();
+    canvas.restore();
     canvas.restore();
   }
 
