@@ -604,6 +604,11 @@ class RasterWorkspace {
   final _matrixStack = <Float64List>[];
   final Float64List _bounds4 = Float64List(4);
   final Float64List _tmpBounds4 = Float64List(4);
+  final Float64List _flatTmp6 = Float64List(6);
+  final Int32List _alphaStack = Int32List(64);
+  final Float64List _precompFrameStack = Float64List(32);
+  final Int32List _precompAlphaStack = Int32List(32);
+  final Int32List _precompClipStack = Int32List(32 * 4);
   int _clipX0 = 0, _clipY0 = 0, _clipX1 = 0, _clipY1 = 0;
   final _matSlabs = <_MatCacheSlab>[];
   int _matSlabDepth = 0;
