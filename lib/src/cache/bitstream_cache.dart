@@ -93,7 +93,7 @@ final class RamFrameRef {
       return false;
     }
     if (a.isEmpty) return true;
-    if (a.codec == _RamCodec.flq) {
+    if (!_isWeb && a.codec == _RamCodec.flq) {
       if (a.bytes.length != b.bytes.length) return false;
       return bytesEqualU8(a.bytes, b.bytes, a.bytes.length);
     }
@@ -826,7 +826,7 @@ class BitstreamStore {
     final bool ok;
     if (box.isEmpty) {
       ok = true;
-    } else if (box.codec == _RamCodec.flq) {
+    } else if (!_isWeb && box.codec == _RamCodec.flq) {
       final tmp = _ensureU32Scratch(box.cropW * box.cropH);
       ok = _decodeRamBoxStrided(box, tmp, 0, box.cropW, 0, 0);
       if (ok) {
@@ -916,7 +916,7 @@ class BitstreamStore {
       }
       return true;
     }
-    if (box.codec == _RamCodec.flq) {
+    if (!_isWeb && box.codec == _RamCodec.flq) {
       if (useNativeDecoder) {
         final decoded = decodeFlqStridedNative(
           box.bytes,

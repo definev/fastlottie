@@ -312,6 +312,9 @@ class FastLottieComposition {
   /// Options used when compiling this composition.
   final FastLottieOptions options;
 
+  /// Read-only diagnostics for data omitted during lenient compilation.
+  List<FastLottieWarning> get warnings => _template.warnings;
+
   /// Whether every visible value and layer visibility is constant over playback.
   final bool isStatic;
   final RasterScene _template;

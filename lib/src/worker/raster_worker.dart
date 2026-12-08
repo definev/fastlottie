@@ -21,7 +21,7 @@ import '../scene/options.dart';
 import 'worker_messages.dart';
 
 const _isWasm = bool.fromEnvironment('dart.tool.dart2wasm');
-const _noWorkerArchive = bool.fromEnvironment('FASTLOTTIE_WORKER_NO_ARCHIVE');
+const _isBrowserWorker = bool.fromEnvironment('FASTLOTTIE_BROWSER_WORKER');
 
 void _unpackU32ToU8(Uint32List src, int pxCount, Uint8List dst) {
   var i = 0;
@@ -72,6 +72,32 @@ int resolveWorkerSourceIndex(int sampleIdx, int totalFrames, double frameStep) {
       .min(sampleIdx * frameStep, totalFrames - 1.0)
       .floor()
       .clamp(0, totalFrames - 1);
+}
+
+// The transparent guard pixel protects bilinear filtering. Quantized sizes
+// improve texture reuse and align the row pitch for larger strips.
+({int x, int y, int width, int height}) _stripCrop(
+  int width,
+  int height,
+  int minX,
+  int minY,
+  int maxX,
+  int maxY,
+) {
+  final left = math.max(0, minX - 1);
+  final top = math.max(0, minY - 1);
+  final rawWidth = math.min(width, maxX + 2) - left;
+  final rawHeight = math.min(height, maxY + 2) - top;
+  final alignW = width <= 64 ? 8 : 16;
+  final alignH = height <= 64 ? 8 : 16;
+  final cropW = math.min(width, ((rawWidth + alignW - 1) ~/ alignW) * alignW);
+  final cropH = math.min(height, ((rawHeight + alignH - 1) ~/ alignH) * alignH);
+  return (
+    x: math.min(left, width - cropW),
+    y: math.min(top, height - cropH),
+    width: cropW,
+    height: cropH,
+  );
 }
 
 void softwareWorkerEntry(WorkerEndpoint endpoint) {
@@ -180,6 +206,16 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
 
   Uint8List pixelBytes(int count) =>
       Uint8List.sublistView(pixels.typedList, 0, count);
+
+  // postMessage detaches a browser worker's output, so write cropped strips
+  // directly to a dedicated buffer. Inline and isolate workers reuse scratch.
+  Uint32List croppedOutput(int count) =>
+      _isBrowserWorker ? Uint32List(count) : ensureCroppedU32(count);
+
+  Object packCroppedOutput(Uint32List words, int count) {
+    final bytes = Uint8List.sublistView(words, 0, count);
+    return _isBrowserWorker ? bytes : packBytesForIsolate(bytes);
+  }
 
   void recordPixelUse(int pxCount) {
     final oversizedPixels =
@@ -410,22 +446,14 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           return;
         }
 
-        var cropX = math.max(0, warmUnionMinX - 1);
-        var cropY = math.max(0, warmUnionMinY - 1);
-        final rawCropW = math.min(width, warmUnionMaxX + 2) - cropX;
-        final rawCropH = math.min(height, warmUnionMaxY + 2) - cropY;
-        final alignW = width <= 64 ? 8 : 16;
-        final alignH = height <= 64 ? 8 : 16;
-        final cropW = math.min(
+        final (x: cropX, y: cropY, width: cropW, height: cropH) = _stripCrop(
           width,
-          ((rawCropW + alignW - 1) ~/ alignW) * alignW,
-        );
-        final cropH = math.min(
           height,
-          ((rawCropH + alignH - 1) ~/ alignH) * alignH,
+          warmUnionMinX,
+          warmUnionMinY,
+          warmUnionMaxX,
+          warmUnionMaxY,
         );
-        if (cropX + cropW > width) cropX = width - cropW;
-        if (cropY + cropH > height) cropY = height - cropH;
 
         final uniqueCount = uniqueRefs.length;
         final outPadY = uniqueCount > 1 ? 1 : 0;
@@ -460,13 +488,13 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           }
           wasmPackedOut = outBytes;
         } else {
-          final Uint32List outU32 = ensureCroppedU32(outPxCount);
+          final outU32 = croppedOutput(outPxCount);
           for (var u = 0; u < uniqueCount; u++) {
             final ref = uniqueRefs[u];
             final dstBase = u * (cropH + outPadY) * cropW;
             final preZero =
                 ref.isEmpty || ref.cropW < cropW || ref.cropH < cropH;
-            if (preZero) {
+            if (preZero && !_isBrowserWorker) {
               Rle32Codec.zeroFillU32(outU32, dstBase, cropW * cropH);
             }
             final ok = store.decodeRamFrameStrided(
@@ -476,13 +504,13 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
               dstStride: cropW,
               dstX: ref.isEmpty ? 0 : ref.minX - cropX,
               dstY: ref.isEmpty ? 0 : ref.minY - cropY,
-              skipZeroRuns: preZero,
+              skipZeroRuns: preZero || _isBrowserWorker,
             );
             if (!ok) {
               decodeOk = false;
               break;
             }
-            if (outPadY > 0 && u + 1 < uniqueCount) {
+            if (!_isBrowserWorker && outPadY > 0 && u + 1 < uniqueCount) {
               final padStart = dstBase + cropH * cropW;
               Rle32Codec.zeroFillU32(outU32, padStart, cropW);
             }
@@ -491,20 +519,9 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         }
 
         if (decodeOk) {
-          var isIdentity = uniqueCount == stripCount;
-          if (isIdentity) {
-            for (var j = 0; j < stripCount; j++) {
-              if (warmSlotMap[j] != j) {
-                isIdentity = false;
-                break;
-              }
-            }
-          }
           final Object packed = _isWasm
               ? wasmPackedOut!
-              : packBytesForIsolate(
-                  Uint8List.sublistView(nativeOutU32!, 0, outPxCount),
-                );
+              : packCroppedOutput(nativeOutU32!, outPxCount);
 
           var hasStripFp = store.computeFingerprints;
           var stripFpHi = 0x9E3779B9;
@@ -568,7 +585,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
             cropW: cropW,
             cropH: cropH,
             uniqueCount: uniqueCount,
-            slotMap: isIdentity ? null : warmSlotMap,
+            slotMap: uniqueCount == stripCount ? null : warmSlotMap,
           ));
           recordPixelUse(outPxCount);
           releaseSceneIfCached(
@@ -987,41 +1004,21 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         return;
       }
 
-      // Expand tight union bbox by 1px transparent guard margin for bilinear
-      // filtering (FilterQuality.low / resolutionScale < 1), then quantize
-      // width/height to 16px (8px for <=64px) buckets so Metal/Skia/Impeller
-      // texture pools recycle allocations by exact size and keep 64B row pitch.
-      var cropX = math.max(0, unionMinX - 1);
-      var cropY = math.max(0, unionMinY - 1);
-      final rawCropW = math.min(width, unionMaxX + 2) - cropX;
-      final rawCropH = math.min(height, unionMaxY + 2) - cropY;
-      final alignW = width <= 64 ? 8 : 16;
-      final alignH = height <= 64 ? 8 : 16;
-      final cropW = math.min(
+      final (x: cropX, y: cropY, width: cropW, height: cropH) = _stripCrop(
         width,
-        ((rawCropW + alignW - 1) ~/ alignW) * alignW,
-      );
-      final cropH = math.min(
         height,
-        ((rawCropH + alignH - 1) ~/ alignH) * alignH,
+        unionMinX,
+        unionMinY,
+        unionMaxX,
+        unionMaxY,
       );
-      if (cropX + cropW > width) cropX = width - cropW;
-      if (cropY + cropH > height) cropY = height - cropH;
       final outPadY = uniqueCount > 1 ? 1 : 0;
       final outStripHeight = uniqueCount * cropH + (uniqueCount - 1) * outPadY;
       final outPxCount = cropW * outStripHeight;
       final outByteCount = outPxCount << 2;
 
-      var isIdentitySlotMap = uniqueCount == stripCount;
-      if (isIdentitySlotMap) {
-        for (var j = 0; j < stripCount; j++) {
-          if (slotMap[j] != j) {
-            isIdentitySlotMap = false;
-            break;
-          }
-        }
-      }
-      final Uint8List? outSlotMap = isIdentitySlotMap ? null : slotMap;
+      // Unique slots are assigned in first-appearance order.
+      final outSlotMap = uniqueCount == stripCount ? null : slotMap;
 
       final fullFrameZeroCopy =
           cropX == 0 &&
@@ -1047,7 +1044,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           packed = packBytesForIsolate(pixelBytes(outPxCount));
         }
       } else {
-        final Uint32List outU32 = ensureCroppedU32(outPxCount);
+        final outU32 = croppedOutput(outPxCount);
         for (var u = 0; u < uniqueCount; u++) {
           final dstOffset = u * (cropH + outPadY) * cropW;
           copyCroppedU32(
@@ -1062,7 +1059,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
             cropW,
             cropH,
           );
-          if (outPadY > 0 && u + 1 < uniqueCount) {
+          if (!_isBrowserWorker && outPadY > 0 && u + 1 < uniqueCount) {
             final padStart = dstOffset + cropH * cropW;
             Rle32Codec.zeroFillU32(outU32, padStart, cropW);
           }
@@ -1072,9 +1069,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           _unpackU32ToU8(outU32, outPxCount, outBytes);
           packed = outBytes;
         } else {
-          packed = packBytesForIsolate(
-            Uint8List.sublistView(outU32, 0, outPxCount),
-          );
+          packed = packCroppedOutput(outU32, outPxCount);
         }
       }
 
@@ -1187,11 +1182,11 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
         opRegisterScene,
         contentKey: final String contentKey,
         bytes: final Uint8List bytes,
-        useSimd: final bool simd,
+        options: final FastLottieOptions options,
       ):
         try {
           final Uint8List utf8Json;
-          if (_noWorkerArchive) {
+          if (_isBrowserWorker) {
             if (bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
               throw const FormatException(
                 'Compressed scene payload must be decoded before worker registration',
@@ -1203,10 +1198,7 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           }
           register(
             contentKey,
-            RasterScene.compileBytes(
-              utf8Json,
-              FastLottieOptions(useSimd: simd),
-            ),
+            RasterScene.compileBytes(utf8Json, options, collectWarnings: false),
           );
         } catch (error) {
           if (failedScenes.length >= maxWorkerScenes) {
@@ -1370,21 +1362,14 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
           final telemetry = fastlottieTelemetryEnabled
               ? frameTelemetry(startedMicros, beforeNative, beforeGeometryCalls)
               : const (0, 0, 0);
-          final Uint8List renderedBytes;
-          if (_isWasm) {
-            _unpackU32ToU8(pixels.typedList, pxCount, dstBytes);
-            renderedBytes = dstBytes;
-          } else {
-            renderedBytes = pixelBytes(pxCount);
-          }
-          final stored = store.storeFrame(
+          final stored = store.storeFrameU32(
             entryKey: entryKey,
             width: width,
             height: height,
             totalFrames: totalFrames,
             poster: poster,
             frameIndex: canonIdx,
-            srcBgra: renderedBytes,
+            srcPixels: pixels.typedList,
             scratch: lz4,
           );
           var entryDiskBytes = stored.entryDiskBytes;
@@ -1401,6 +1386,13 @@ void softwareWorkerEntry(WorkerEndpoint endpoint) {
             if (aliased.entryDiskBytes > entryDiskBytes) {
               entryDiskBytes = aliased.entryDiskBytes;
             }
+          }
+          final Uint8List renderedBytes;
+          if (_isWasm) {
+            _unpackU32ToU8(pixels.typedList, pxCount, dstBytes);
+            renderedBytes = dstBytes;
+          } else {
+            renderedBytes = pixelBytes(pxCount);
           }
           sendReady(
             bytes: renderedBytes,

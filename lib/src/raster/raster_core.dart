@@ -58,24 +58,43 @@ const _useNativeBezier =
 const int rasterSemanticsVersion = 2;
 
 final class RasterScene {
-  RasterScene._(this._compiler);
+  RasterScene._(this._compiler, [this.warnings = const []]);
 
   factory RasterScene.compile(
     Map<String, dynamic> document,
-    FastLottieOptions options,
-  ) => RasterScene._(_Compiler(options)..compile(document));
+    FastLottieOptions options, {
+    bool collectWarnings = true,
+  }) {
+    final warnings =
+        collectWarnings && options.compliance == FastLottieCompliance.lenient
+        ? <String, String>{}
+        : null;
+    final compiler = _Compiler(options)..compile(document, warnings: warnings);
+    return RasterScene._(
+      compiler,
+      warnings == null || warnings.isEmpty
+          ? const []
+          : List.unmodifiable([
+              for (final entry in warnings.entries)
+                FastLottieWarning(entry.key, entry.value),
+            ]),
+    );
+  }
 
   /// Parses UTF-8 Lottie JSON directly into a compiled [RasterScene] using
   /// packed Bezier point/number slabs to cut transient DOM allocations.
   factory RasterScene.compileBytes(
     Uint8List utf8Json,
-    FastLottieOptions options,
-  ) => RasterScene._(
-    _Compiler(options)
-      ..compile(parseLottieJsonBytes(utf8Json, skipUnusedNames: true)),
+    FastLottieOptions options, {
+    bool collectWarnings = true,
+  }) => RasterScene.compile(
+    parseLottieJsonBytes(utf8Json, skipUnusedNames: true),
+    options,
+    collectWarnings: collectWarnings,
   );
 
   final _Compiler _compiler;
+  final List<FastLottieWarning> warnings;
   double get width => _compiler.width;
   double get height => _compiler.height;
   double get start => _compiler.start;
@@ -95,7 +114,7 @@ final class RasterScene {
   }
 
   RasterScene fork({bool warm = false}) =>
-      RasterScene._(_Fork(warm: warm).scene(_compiler));
+      RasterScene._(_Fork(warm: warm).scene(_compiler), warnings);
 
   void draw(Object canvas, double frame) =>
       _compiler.draw(canvas as Canvas, frame);

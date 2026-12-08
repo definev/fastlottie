@@ -7,9 +7,11 @@ Effects export guidelines for designers, and how to read
 ## 1. Supported Feature Matrix
 
 `fastlottie` supports standard Lottie JSON (`.json`) and gzip-compressed
-Telegram stickers (`.tgs`). The compiler validates the entire document—including
-hidden layers (`hd: true`)—and throws `UnsupportedLottieException` if an asset
-uses an unsupported feature.
+Telegram stickers (`.tgs`). By default, the compiler validates the document,
+including hidden layers (`hd: true`), and throws `UnsupportedLottieException`
+for unsupported features. Opt-in lenient compilation can omit extra metadata
+and unsupported optional layer effects and record their locations in
+`FastLottieComposition.warnings`. See the [user guide](user-guide.md#4-handling-unsupported-features).
 
 | Category | Supported Features & Constraints |
 | :--- | :--- |
@@ -51,7 +53,7 @@ Share these rules with motion designers exporting `.json` or `.tgs` files for
 
 ## 3. Diagnosing `UnsupportedLottieException`
 
-`fastlottie` fails fast at compile time rather than silently misrendering. Catch
+Strict compilation reports unsupported features at compile time. Catch
 `UnsupportedLottieException` around loaders (or inspect `error` inside
 `errorBuilder`) to log the exact JSON path and reason:
 

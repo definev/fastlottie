@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:fastlottie/src/platform/isolate_stub.dart';
 import 'package:fastlottie/src/platform/simd_wasm.dart';
+import 'package:fastlottie/src/scene/options.dart';
 import 'package:fastlottie/src/worker/raster_web_protocol.dart';
 import 'package:fastlottie/src/worker/raster_worker.dart';
 import 'package:fastlottie/src/worker/worker_messages.dart';
@@ -96,7 +97,7 @@ void main() {
               opRegisterScene,
               contentKey: final String key,
               bytes: final Uint8List bytes,
-              useSimd: final bool simd,
+              options: final FastLottieOptions options,
             )
             when bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b) {
           try {
@@ -105,7 +106,7 @@ void main() {
               opRegisterScene,
               contentKey: key,
               bytes: gunzipped,
-              useSimd: simd,
+              options: options,
             );
           } catch (error) {
             // Surface decompression failures via normal per-scene isolation.
@@ -113,7 +114,7 @@ void main() {
               opRegisterScene,
               contentKey: key,
               bytes: Uint8List.fromList(utf8.encode('!gzip:$error')),
-              useSimd: simd,
+              options: options,
             );
           }
         }
@@ -130,7 +131,7 @@ void main() {
       final message = WorkerMessage(event.data);
       final isGzipRegister =
           ready &&
-          message.op == opRegisterScene &&
+          message.isSceneRegistration &&
           message.bytes(2).length >= 2 &&
           message.bytes(2)[0] == 0x1f &&
           message.bytes(2)[1] == 0x8b;

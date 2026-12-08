@@ -1,6 +1,6 @@
 part of '../raster/raster_core.dart';
 
-// A diagnostic path only becomes a string when compilation fails.
+// A diagnostic path only becomes a string when reported.
 final class _JsonPath {
   const _JsonPath(this.parent, this.segment);
 
@@ -45,8 +45,19 @@ typedef _TrackDecoder = Float32List Function(
   int width,
 );
 
+enum _LayerEffect { fill, setMatte, control }
+
+_LayerEffect? _layerEffect(Map<String, dynamic> effect) =>
+    switch ((effect['ty'], effect['mn'])) {
+      (21, 'ADBE Fill') => _LayerEffect.fill,
+      (28, 'ADBE Set Matte3') => _LayerEffect.setMatte,
+      (5, 'ADBE Layer Control') => _LayerEffect.control,
+      _ => null,
+    };
+
 class _Compiler {
   _Compiler(this.options);
+  static const _optionalLayerMetadata = {'hix'};
   static const double _maxFrameSpan = 36000;
   static const double _minFrameRate = 1e-3;
   static const double _maxFrameRate = 10000;
@@ -66,6 +77,8 @@ class _Compiler {
   late final bool isStatic = isStaticInRange(start, end);
   late final bool hasNonNormalBlend = layers.any((l) => l.usesNonNormalBlend);
   List<int>? _commandBudget;
+  Map<String, String>? _warnings;
+  bool get _lenient => options.compliance == FastLottieCompliance.lenient;
   int _canonicalSourceCount = -1;
   Uint16List? _canonicalSourceFrames;
   bool get hasCanonicalSourceFrames =>
@@ -180,9 +193,24 @@ class _Compiler {
   int? _asIntOrDefault(dynamic value, int defaultValue) =>
       value == null ? defaultValue : (value is int ? value : null);
 
-  void check(Map<String, dynamic> m, _JsonPath path, Set<String> allowed) {
+  void _warn(_JsonPath path, String message) {
+    _warnings?[path.toString()] = message;
+  }
+
+  void check(
+    Map<String, dynamic> m,
+    _JsonPath path,
+    Set<String> allowed, {
+    Set<String> optionalMetadata = const {},
+  }) {
     for (final k in m.keys) {
-      if (!allowed.contains(k)) fail(path.field(k), 'Unsupported field');
+      if (allowed.contains(k)) continue;
+      if (_lenient &&
+          (identical(path, _JsonPath.root) || optionalMetadata.contains(k))) {
+        _warn(path.field(k), 'Ignored extra metadata');
+      } else {
+        fail(path.field(k), 'Unsupported field');
+      }
     }
   }
 
@@ -203,12 +231,18 @@ class _Compiler {
 
   void compile(
     Map<String, dynamic> json, {
-    Map<String, Map<String, dynamic>>? assetModels,
+    _JsonPath documentPath = _JsonPath.root,
+    Map<String, (Map<String, dynamic>, _JsonPath)>? assetModels,
     Set<String> precompStack = const {},
     Map<(String, double, double, double, double), _Compiler>? precompTemplates,
     List<int>? commandBudget,
     bool? mayHaveExpressions,
+    Map<String, String>? warnings,
   }) {
+    _warnings = warnings;
+    final layersPath = identical(documentPath, _JsonPath.root)
+        ? _JsonPath.layers
+        : documentPath.field('layers');
     final checkExpressions =
         mayHaveExpressions ?? lottieJsonMayHaveExpressions(json) ?? true;
     _commandBudget = commandBudget ?? <int>[1];
@@ -235,6 +269,16 @@ class _Compiler {
     });
     zero(json, 'ddd', _JsonPath.root);
     for (final key in ['fonts', 'chars', 'slots', 'props']) {
+      if (_lenient && key == 'fonts') {
+        final fonts = json[key];
+        if (fonts is Map &&
+            fonts.length == 1 &&
+            fonts['list'] is List &&
+            (fonts['list'] as List).isEmpty) {
+          _warn(_JsonPath.root.field(key), 'Ignored empty font list');
+          continue;
+        }
+      }
       empty(json, key, _JsonPath.root);
     }
     width = number(json['w'], _JsonPath.root.field('w'));
@@ -251,35 +295,36 @@ class _Compiler {
         frameSpan > _maxFrameSpan) {
       fail(_JsonPath.root, 'Invalid bounds/timing');
     }
-    final assets = assetModels ?? <String, Map<String, dynamic>>{};
+    final assets = assetModels ?? <String, (Map<String, dynamic>, _JsonPath)>{};
     if (assetModels == null) {
       for (final field in ['assets', 'comps']) {
         final definitions = json[field] ?? [];
         if (definitions is! List) {
           fail(_JsonPath.root.field(field), 'Expected asset definitions');
         }
-        for (final raw in definitions) {
-          final definition = map(raw, _JsonPath.root.field(field));
+        for (var i = 0; i < definitions.length; i++) {
+          final at = _JsonPath.root.field(field).index(i);
+          final definition = map(definitions[i], at);
           final id = definition['id'];
           if (id is! String) {
             fail(_JsonPath.root.field(field), 'Expected asset id');
           }
-          assets[id] = definition;
+          assets[id] = (definition, at);
         }
       }
     }
     final list = json['layers'];
-    if (list is! List) fail(_JsonPath.layers, 'Expected layers');
+    if (list is! List) fail(layersPath, 'Expected layers');
     final precomps =
         precompTemplates ??
         <(String, double, double, double, double), _Compiler>{};
-    final paths = _ShapePathCompiler(this, list);
+    final paths = _ShapePathCompiler(this, list, layersPath);
     final byId = <int, _Layer>{};
     final parents = <_Layer, int>{};
     final expressions = _ExpressionResolver(this);
     final setMattes = <_Layer, (int, _JsonPath)>{};
     for (var i = 0; i < list.length; i++) {
-      final path = _JsonPath.layers.index(i);
+      final path = layersPath.index(i);
       _chargeCommands(1, path);
       final m = map(list[i], path);
       check(m, path, const {
@@ -314,7 +359,7 @@ class _Compiler {
         'sc',
         'tm',
         'sy',
-      });
+      }, optionalMetadata: _optionalLayerMetadata);
       final bm = _asIntOrDefault(m['bm'], 0);
       if (bm == null || bm < 0 || bm > 16) {
         fail(path.field('bm'), 'Blend mode ${m['bm']}');
@@ -405,10 +450,13 @@ class _Compiler {
       _Compiler? child;
       if (type == 0) {
         final id = m['refId'];
-        final asset = assets[id];
-        if (id is! String || asset == null || asset['layers'] is! List) {
+        final definition = assets[id];
+        if (id is! String ||
+            definition == null ||
+            definition.$1['layers'] is! List) {
           fail(path.field('refId'), 'Missing precomposition');
         }
+        final (asset, assetPath) = definition;
         if (precompStack.contains(id)) {
           fail(path.field('refId'), 'Cyclic precomposition');
         }
@@ -445,11 +493,13 @@ class _Compiler {
                 'fr': fps,
                 'layers': asset['layers'],
               },
+              documentPath: assetPath,
               assetModels: assets,
               precompStack: {...precompStack, id},
               precompTemplates: precomps,
               commandBudget: _commandBudget,
               mayHaveExpressions: checkExpressions,
+              warnings: warnings,
             );
           precomps[precompKey] = template;
           child = template;
@@ -499,9 +549,10 @@ class _Compiler {
       }
     }
     // Link only after all layers exist, so forward references are valid.
-    _linkMattes(list, byId, setMattes);
-    _linkParents(byId, parents);
+    _linkMattes(list, byId, setMattes, layersPath);
+    _linkParents(byId, parents, layersPath);
     _pruneHiddenLayers();
+    _warnings = null;
   }
 
   List<_Mask>? _compileMasks(dynamic raw, _JsonPath path) {
@@ -538,23 +589,24 @@ class _Compiler {
     List rawLayers,
     Map<int, _Layer> byId,
     Map<_Layer, (int, _JsonPath)> setMattes,
+    _JsonPath layersPath,
   ) {
     for (var i = 0; i < layers.length; i++) {
       final layer = layers[i];
       if (layer.matteType != 0 && !layer.usesSetMatte) {
         if (i == 0) {
           fail(
-            _JsonPath.layers.index(i).field('tt'),
+            layersPath.index(i).field('tt'),
             'Missing preceding matte source',
           );
         }
         final source = layers[i - 1];
         if (source.matteType != 0) {
-          fail(_JsonPath.layers.index(i).field('tt'), 'Chained matte');
+          fail(layersPath.index(i).field('tt'), 'Chained matte');
         }
         layer.matte = source;
         source.isMatteSource = true;
-        _chargeCommands(4, _JsonPath.layers.index(i).field('tt'));
+        _chargeCommands(4, layersPath.index(i).field('tt'));
       }
     }
     for (final entry in setMattes.entries) {
@@ -577,17 +629,21 @@ class _Compiler {
     }
     for (var i = 0; i < layers.length; i++) {
       if (rawLayers[i]['td'] == 1 && !layers[i].isMatteSource) {
-        fail(_JsonPath.layers.index(i).field('td'), 'Unpaired matte source');
+        fail(layersPath.index(i).field('td'), 'Unpaired matte source');
       }
     }
   }
 
-  void _linkParents(Map<int, _Layer> byId, Map<_Layer, int> parents) {
+  void _linkParents(
+    Map<int, _Layer> byId,
+    Map<_Layer, int> parents,
+    _JsonPath layersPath,
+  ) {
     final childCounts = Map<_Layer, int>.identity();
     for (final e in parents.entries) {
       final parent = byId[e.value];
       if (parent == null) {
-        fail(_JsonPath.layers, 'Missing parent ${e.value}');
+        fail(layersPath, 'Missing parent ${e.value}');
       }
       e.key.parent = parent;
       parent.hasChildren = true;
@@ -599,7 +655,7 @@ class _Compiler {
       final visited = <_Layer>{};
       for (_Layer? p = layer; p != null; p = p.parent) {
         if (!visited.add(p)) {
-          fail(_JsonPath.layers, 'Cyclic parenting');
+          fail(layersPath, 'Cyclic parenting');
         }
       }
     }
@@ -799,20 +855,21 @@ class _Compiler {
     (int, _JsonPath)? matte;
     for (var i = 0; i < raw.length; i++) {
       final at = path.index(i), effect = map(raw[i], path.index(i));
+      final kind = _layerEffect(effect);
+      if (kind == null && _lenient && effect['ty'] is int) {
+        _warn(at, 'Ignored unsupported visual effect');
+        continue;
+      }
       check(effect, at, const {'ty', 'nm', 'np', 'mn', 'ix', 'en', 'ef'});
-      final isFill = effect['ty'] == 21 && effect['mn'] == 'ADBE Fill';
-      final isSetMatte =
-          effect['ty'] == 28 && effect['mn'] == 'ADBE Set Matte3';
-      final isControl =
-          effect['ty'] == 5 && effect['mn'] == 'ADBE Layer Control';
-      if (!isFill && !isSetMatte && !isControl) {
+      if (kind == null) {
         fail(at, 'Unsupported visual effect');
       }
       if (effect['en'] == 0 || effect['en'] == false) continue;
       if (effect['en'] != null && effect['en'] != 1 && effect['en'] != true) {
         fail(at.field('en'), 'Invalid effect enabled flag');
       }
-      if (isFill || isSetMatte) {
+      if (kind != _LayerEffect.control) {
+        final isFill = kind == _LayerEffect.fill;
         if (fill != null || matte != null) fail(at, 'Multiple visual effects');
         final types = isFill
             ? const [10, 7, 2, 7, 0, 0, 0]

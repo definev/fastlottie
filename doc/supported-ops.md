@@ -1,9 +1,10 @@
 # Supported Operations
 
 FastLottie supports a 2D subset of Lottie animations in JSON and gzip-compressed
-Telegram TGS formats. The compiler validates hidden layers as well. Features
-outside this subset throw `UnsupportedLottieException` with a JSON path; the
-core renderer does not silently fall back to another renderer.
+Telegram TGS formats. The compiler validates hidden layers as well. Strict
+compilation reports unsupported features with an `UnsupportedLottieException`
+and JSON path. Lenient compilation can omit extra metadata and unsupported
+optional layer effects with warnings. See the [user guide](user-guide.md#4-handling-unsupported-features).
 
 | Category | Supported |
 | --- | --- |

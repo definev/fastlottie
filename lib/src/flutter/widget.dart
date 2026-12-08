@@ -13,6 +13,60 @@ import 'player.dart';
 
 part 'source_widget.dart';
 
+/// Chooses a renderer and groups its cache settings for [FastLottie].
+/// {@category Choosing a Mode}
+sealed class FastLottieRenderMode {
+  const FastLottieRenderMode._();
+
+  /// Uses a caller-owned raster cache, or the default shared cache.
+  const factory FastLottieRenderMode.raster({
+    FastLottieRasterCache? rasterCache,
+    double? resolutionScale,
+    double? maximumFrameRate,
+  }) = _RasterRenderMode;
+
+  /// Draws vector frames directly, with optional shared picture caching.
+  const factory FastLottieRenderMode.vector({
+    FastLottieCache cache,
+    FastLottiePictureCache? pictureCache,
+  }) = _VectorRenderMode;
+
+  /// Holds the first source frame, using a caller-owned or default raster cache.
+  const factory FastLottieRenderMode.poster({
+    FastLottieRasterCache? rasterCache,
+    double? resolutionScale,
+  }) = _PosterRenderMode;
+}
+
+final class _RasterRenderMode extends FastLottieRenderMode {
+  const _RasterRenderMode({
+    this.rasterCache,
+    this.resolutionScale,
+    this.maximumFrameRate,
+  }) : super._();
+
+  final FastLottieRasterCache? rasterCache;
+  final double? resolutionScale;
+  final double? maximumFrameRate;
+}
+
+final class _VectorRenderMode extends FastLottieRenderMode {
+  const _VectorRenderMode({
+    this.cache = const FastLottieCache(),
+    this.pictureCache,
+  }) : super._();
+
+  final FastLottieCache cache;
+  final FastLottiePictureCache? pictureCache;
+}
+
+final class _PosterRenderMode extends FastLottieRenderMode {
+  const _PosterRenderMode({this.rasterCache, this.resolutionScale}) : super._();
+
+  final FastLottieRasterCache? rasterCache;
+  final double? resolutionScale;
+}
+
 /// Playback policy supplied by the owning viewport or screen.
 ///
 /// {@category Choosing a Mode}
@@ -108,6 +162,7 @@ abstract class _FastLottieWidget extends StatefulWidget {
     this.repeat = true,
     this.animate = true,
     this.useFrameRate = true,
+    this.mode,
     this.cache = const FastLottieCache(),
     this.pictureCache,
     this.rasterCache,
@@ -143,6 +198,66 @@ abstract class _FastLottieWidget extends StatefulWidget {
 
   /// Whether to sample authored frames; false allows vector subframes.
   final bool useFrameRate;
+
+  /// Explicit renderer configuration, taking precedence over [cache],
+  /// [pictureCache], [rasterCache], [rasterMode], [resolutionScale],
+  /// [maximumFrameRate], and [usePipeline]. Raster and poster sample whole
+  /// frames. Vector mode follows [useFrameRate].
+  final FastLottieRenderMode? mode;
+
+  ({
+    FastLottieCache cache,
+    FastLottiePictureCache? pictureCache,
+    FastLottieRasterCache? rasterCache,
+    FastLottieRasterMode rasterMode,
+    double? resolutionScale,
+    double? maximumFrameRate,
+    bool useDefaultRaster,
+  })
+  get _renderSettings => switch (mode) {
+    _RasterRenderMode(
+      :final rasterCache,
+      :final resolutionScale,
+      :final maximumFrameRate,
+    ) =>
+      (
+        cache: const FastLottieCache(),
+        pictureCache: null,
+        rasterCache: rasterCache,
+        rasterMode: FastLottieRasterMode.animation,
+        resolutionScale: resolutionScale,
+        maximumFrameRate: maximumFrameRate,
+        useDefaultRaster: rasterCache == null,
+      ),
+    _VectorRenderMode(:final cache, :final pictureCache) => (
+      cache: cache,
+      pictureCache: pictureCache,
+      rasterCache: null,
+      rasterMode: FastLottieRasterMode.animation,
+      resolutionScale: null,
+      maximumFrameRate: null,
+      useDefaultRaster: false,
+    ),
+    _PosterRenderMode(:final rasterCache, :final resolutionScale) => (
+      cache: const FastLottieCache(),
+      pictureCache: null,
+      rasterCache: rasterCache,
+      rasterMode: FastLottieRasterMode.poster,
+      resolutionScale: resolutionScale,
+      maximumFrameRate: null,
+      useDefaultRaster: rasterCache == null,
+    ),
+    null => (
+      cache: cache,
+      pictureCache: pictureCache,
+      rasterCache: rasterCache,
+      rasterMode: rasterMode,
+      resolutionScale: resolutionScale,
+      maximumFrameRate: maximumFrameRate,
+      useDefaultRaster:
+          rasterCache == null && usePipeline && cache.maximumFrames > 0,
+    ),
+  };
 
   /// Limits for retained vector pictures.
   final FastLottieCache cache;
@@ -195,6 +310,7 @@ class FastLottie extends _FastLottieWidget {
     super.repeat,
     super.animate,
     super.useFrameRate,
+    super.mode,
     super.cache,
     super.pictureCache,
     super.rasterCache,
@@ -237,6 +353,7 @@ class FastLottie extends _FastLottieWidget {
     bool repeat = true,
     bool animate = true,
     bool useFrameRate = true,
+    FastLottieRenderMode? mode,
     FastLottieCache cache = const FastLottieCache(),
     FastLottiePictureCache? pictureCache,
     FastLottieRasterCache? rasterCache,
@@ -266,6 +383,7 @@ class FastLottie extends _FastLottieWidget {
     repeat: repeat,
     animate: animate,
     useFrameRate: useFrameRate,
+    mode: mode,
     cache: cache,
     pictureCache: pictureCache,
     rasterCache: rasterCache,
@@ -295,14 +413,12 @@ class _FastLottieState extends State<FastLottie>
   bool _reducedMotion = false;
   bool _tickerEnabled = true;
   FastLottiePlayback _playback = FastLottiePlayback.active;
-  FastLottieRasterMode get _rasterMode =>
-      _playback == FastLottiePlayback.prewarm
-      ? FastLottieRasterMode.poster
-      : widget.rasterMode;
+  bool get _isPoster => widget.mode is _PosterRenderMode;
   bool get _useSharedClock =>
       widget.controller == null &&
       widget.repeat &&
       widget.animate &&
+      !_isPoster &&
       !_reducedMotion &&
       !widget.composition.isStatic &&
       _playback == FastLottiePlayback.active &&
@@ -318,7 +434,7 @@ class _FastLottieState extends State<FastLottie>
   }
 
   Animation<double> get _paintAnimation =>
-      _playback == FastLottiePlayback.active
+      _playback == FastLottiePlayback.active && !_isPoster
       ? _activeAnimation
       : const AlwaysStoppedAnimation<double>(0);
   bool _repeating = false;
@@ -330,6 +446,7 @@ class _FastLottieState extends State<FastLottie>
   void _syncClockHandoff() {
     if (widget.controller != null ||
         _playback != FastLottiePlayback.active ||
+        _isPoster ||
         _reducedMotion ||
         widget.composition.isStatic) {
       return;
@@ -355,26 +472,37 @@ class _FastLottieState extends State<FastLottie>
     _activeInternalClock = nextClock;
   }
 
-  FastLottieRasterCache? _resolveRasterCache() {
-    if (widget.rasterCache != null) {
-      if (_usesDefaultPipeline) {
-        _usesDefaultPipeline = false;
-        DefaultRasterCacheScope.release();
-      }
-      return widget.rasterCache;
+  void _updatePlayer() {
+    final settings = widget._renderSettings;
+    final wasUsingDefault = _usesDefaultPipeline;
+    final acquireDefault = settings.useDefaultRaster && !wasUsingDefault;
+    final raster = settings.useDefaultRaster
+        ? acquireDefault
+              ? DefaultRasterCacheScope.acquire()
+              : DefaultRasterCacheScope.current
+        : settings.rasterCache;
+    final previous = _playerInstance;
+    try {
+      _playerInstance = FastLottiePlayer(
+        widget.composition,
+        cache: settings.cache,
+        pictureCache: settings.pictureCache,
+        rasterCache: raster,
+        rasterMode: _playback == FastLottiePlayback.prewarm
+            ? FastLottieRasterMode.poster
+            : settings.rasterMode,
+        resolutionScale: settings.resolutionScale,
+        maximumFrameRate: settings.maximumFrameRate,
+      );
+    } catch (_) {
+      if (acquireDefault) DefaultRasterCacheScope.release();
+      rethrow;
     }
-    if (widget.usePipeline && widget.cache.maximumFrames > 0) {
-      if (!_usesDefaultPipeline) {
-        _usesDefaultPipeline = true;
-        return DefaultRasterCacheScope.acquire();
-      }
-      return DefaultRasterCacheScope.current;
-    }
-    if (_usesDefaultPipeline) {
-      _usesDefaultPipeline = false;
+    _usesDefaultPipeline = settings.useDefaultRaster;
+    previous?.dispose();
+    if (wasUsingDefault && !_usesDefaultPipeline) {
       DefaultRasterCacheScope.release();
     }
-    return null;
   }
 
   @override
@@ -383,43 +511,9 @@ class _FastLottieState extends State<FastLottie>
     _reducedMotion = MediaQuery.disableAnimationsOf(context);
     _tickerEnabled = TickerMode.valuesOf(context).enabled;
     final nextPlayback = FastLottiePlaybackScope.of(context);
-    if (_playerInstance == null) {
+    if (_playerInstance == null || nextPlayback != _playback) {
       _playback = nextPlayback;
-      final effectiveRaster = _resolveRasterCache();
-      try {
-        _playerInstance = FastLottiePlayer(
-          widget.composition,
-          cache: widget.cache,
-          pictureCache: widget.pictureCache,
-          rasterCache: effectiveRaster,
-          rasterMode: _rasterMode,
-          resolutionScale: widget.resolutionScale,
-          maximumFrameRate: widget.maximumFrameRate,
-        );
-      } catch (_) {
-        if (_usesDefaultPipeline) {
-          _usesDefaultPipeline = false;
-          DefaultRasterCacheScope.release();
-        }
-        rethrow;
-      }
-      _syncClockHandoff();
-    } else if (nextPlayback != _playback) {
-      final previous = _playerInstance!;
-      _playback = nextPlayback;
-      _syncClockHandoff();
-      _playerInstance = FastLottiePlayer(
-        widget.composition,
-        cache: widget.cache,
-        pictureCache: widget.pictureCache,
-        rasterCache: previous.rasterCache,
-        rasterMode: _rasterMode,
-        resolutionScale: widget.resolutionScale,
-        maximumFrameRate: widget.maximumFrameRate,
-      );
-      previous.dispose();
-    } else {
-      _syncClockHandoff();
+      _updatePlayer();
     }
     _play();
   }
@@ -445,6 +539,7 @@ class _FastLottieState extends State<FastLottie>
     if (_playback != FastLottiePlayback.active ||
         widget.controller != null ||
         !widget.animate ||
+        _isPoster ||
         _reducedMotion ||
         widget.composition.isStatic) {
       _controllerInstance?.stop();
@@ -475,54 +570,8 @@ class _FastLottieState extends State<FastLottie>
   void didUpdateWidget(FastLottie oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.composition != widget.composition ||
-        oldWidget.cache != widget.cache ||
-        oldWidget.pictureCache != widget.pictureCache ||
-        oldWidget.rasterCache != widget.rasterCache ||
-        oldWidget.rasterMode != widget.rasterMode ||
-        oldWidget.resolutionScale != widget.resolutionScale ||
-        oldWidget.maximumFrameRate != widget.maximumFrameRate ||
-        oldWidget.usePipeline != widget.usePipeline) {
-      final wasUsingDefault = _usesDefaultPipeline;
-      final wantsDefault =
-          widget.rasterCache == null &&
-          widget.usePipeline &&
-          widget.cache.maximumFrames > 0;
-      FastLottieRasterCache? nextRaster;
-      var acquiredDefault = false;
-      if (widget.rasterCache != null) {
-        nextRaster = widget.rasterCache;
-        _usesDefaultPipeline = false;
-      } else if (wantsDefault) {
-        if (wasUsingDefault) {
-          nextRaster = DefaultRasterCacheScope.current;
-        } else {
-          nextRaster = DefaultRasterCacheScope.acquire();
-          acquiredDefault = true;
-        }
-        _usesDefaultPipeline = true;
-      } else {
-        nextRaster = null;
-        _usesDefaultPipeline = false;
-      }
-
-      final previousPlayer = _player;
-      try {
-        _playerInstance = FastLottiePlayer(
-          widget.composition,
-          cache: widget.cache,
-          pictureCache: widget.pictureCache,
-          rasterCache: nextRaster,
-          rasterMode: _rasterMode,
-          resolutionScale: widget.resolutionScale,
-          maximumFrameRate: widget.maximumFrameRate,
-        );
-      } catch (_) {
-        _usesDefaultPipeline = wasUsingDefault;
-        if (acquiredDefault) {
-          DefaultRasterCacheScope.release();
-        }
-        rethrow;
-      }
+        oldWidget._renderSettings != widget._renderSettings) {
+      _updatePlayer();
       if (oldWidget.composition != widget.composition) {
         _sharedAnimation?.reset(widget.composition.duration);
         if (_controllerInstance != null) {
@@ -531,13 +580,6 @@ class _FastLottieState extends State<FastLottie>
           _controllerInstance!.value = 0;
         }
       }
-      _syncClockHandoff();
-      previousPlayer.dispose();
-      if (wasUsingDefault && !_usesDefaultPipeline) {
-        DefaultRasterCacheScope.release();
-      }
-    } else {
-      _syncClockHandoff();
     }
     _play();
   }
@@ -575,7 +617,10 @@ class _FastLottieState extends State<FastLottie>
         animation: _paintAnimation,
         fit: widget.fit,
         alignment: widget.alignment,
-        useFrameRate: widget.useFrameRate,
+        useFrameRate:
+            widget.mode is _RasterRenderMode ||
+            _isPoster ||
+            widget.useFrameRate,
         reducedMotion: widget.controller == null && _reducedMotion,
         devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
         repaintBoundary: widget.repaintBoundary,

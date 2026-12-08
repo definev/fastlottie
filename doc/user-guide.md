@@ -166,7 +166,7 @@ Practical grid patterns:
 
 ## 4. Handling Unsupported Features
 
-FastLottie validates the full composition (including hidden layers) against its
+By default, FastLottie validates the composition (including hidden layers) against its
 supported 2D subset and throws `UnsupportedLottieException` with the exact
 `jsonPath` instead of silently misrendering:
 
@@ -182,6 +182,25 @@ try {
 
 When using `FastLottie.asset`, `FastLottie.bytes`, or `FastLottie.network`,
 handle failures directly via `errorBuilder`.
+
+Use `FastLottieCompliance.lenient` to accept extra document metadata, empty font
+lists, layer `hix` metadata, and layer effects outside the supported set. The
+composition exposes each omission as a read-only warning with its JSON path.
+Unsupported layers and shapes, invalid supported effects, and malformed data
+required for rendering still fail validation.
+
+```dart
+final composition = await FastLottieComposition.loadAsset(
+  'assets/anim.json',
+  options: const FastLottieOptions(compliance: FastLottieCompliance.lenient),
+);
+for (final warning in composition.warnings) {
+  debugPrint(warning.toString());
+}
+```
+
+The same `options` argument works with the loading widgets and with synchronous
+and asynchronous composition loaders.
 
 ---
 
