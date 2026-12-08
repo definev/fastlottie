@@ -94,6 +94,7 @@ class _Transform {
       _isConst2(scale, 100, 100) &&
       _isConst1(rotation, 0) &&
       _isConst1(skew, 0);
+  late final bool isAxisAligned = _isConst1(rotation, 0) && _isConst1(skew, 0);
   late final bool isSpatialIdentity =
       isTranslationOnly &&
       _isConst2(anchor, 0, 0) &&
@@ -473,6 +474,8 @@ class _Layer {
   }();
   late final bool hasStaticSpatialChain =
       transform.isSpatialStatic && (parent?.hasStaticSpatialChain ?? true);
+  late final bool hasAxisAlignedSpatialChain =
+      transform.isAxisAligned && (parent?.hasAxisAlignedSpatialChain ?? true);
 
   late final bool hasAnySpatialTransform =
       !transform.isSpatialIdentity || (parent?.hasAnySpatialTransform ?? false);
