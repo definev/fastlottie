@@ -183,6 +183,62 @@ class RasterWorkspace {
     return true;
   }
 
+  bool _rasterizeSolidTransformed(
+    PolyPath localPath,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    bool evenOdd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    NativePixelBuffer dst,
+    int originX,
+    int originY,
+    int stride,
+    int color,
+  ) {
+    final native = _native;
+    if (native == null || localPath.contourCount == 0 || color == 0) {
+      return false;
+    }
+    final borrowed = fastlottieTelemetryEnabled ? native.borrowedDraws : 0;
+    final n = native.rasterSolidTransformed(
+      localPath.vx,
+      localPath.vy,
+      localPath.contourStart,
+      localPath.contourEnd,
+      localPath.vertexCount,
+      localPath.contourCount,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      evenOdd,
+      x0,
+      y0,
+      x1,
+      y1,
+      dst,
+      originX,
+      originY,
+      stride,
+      color,
+    );
+    if (fastlottieTelemetryEnabled) {
+      borrowedCoverageDraws += native.borrowedDraws - borrowed;
+    }
+    if (n < 0) return false;
+    if (fastlottieTelemetryEnabled) fusedNativeSolidDraws++;
+    return true;
+  }
+
   bool _bezierFillSolid(
     Float32List pts,
     int count,
