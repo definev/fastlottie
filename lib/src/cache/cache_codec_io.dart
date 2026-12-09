@@ -2,6 +2,7 @@ import 'dart:ffi';
 import 'dart:typed_data';
 
 import '../platform/simd_io.dart' show isSimdSupported;
+import 'cache_codec_stub.dart' as dart_codec;
 
 // Use a value outside the CRC31 range so zero still verifies a checksum.
 const _skipCacheCrc = 0x80000000;
@@ -232,61 +233,7 @@ final Int32List _bboxScratch = Int32List(4);
       maxY: _bboxScratch[3],
     );
   }
-  return _findNonZeroBboxU32Dart(pixels, pixelOffset, width, height);
-}
-
-({bool isEmpty, int minX, int minY, int maxX, int maxY})
-_findNonZeroBboxU32Dart(Uint32List pixels, int base, int width, int height) {
-  var minY = 0;
-  while (minY < height) {
-    final rowStart = base + minY * width;
-    final rowEnd = rowStart + width;
-    var found = false;
-    for (var i = rowStart; i < rowEnd; i++) {
-      if (pixels[i] != 0) {
-        found = true;
-        break;
-      }
-    }
-    if (found) break;
-    minY++;
-  }
-  if (minY == height) {
-    return (isEmpty: true, minX: 0, minY: 0, maxX: 0, maxY: 0);
-  }
-  var maxY = height - 1;
-  while (maxY > minY) {
-    final rowStart = base + maxY * width;
-    final rowEnd = rowStart + width;
-    var found = false;
-    for (var i = rowStart; i < rowEnd; i++) {
-      if (pixels[i] != 0) {
-        found = true;
-        break;
-      }
-    }
-    if (found) break;
-    maxY--;
-  }
-  var minX = width - 1;
-  var maxX = 0;
-  for (var y = minY; y <= maxY; y++) {
-    final rowStart = base + y * width;
-    for (var x = 0; x < minX; x++) {
-      if (pixels[rowStart + x] != 0) {
-        minX = x;
-        break;
-      }
-    }
-    for (var x = width - 1; x > maxX; x--) {
-      if (pixels[rowStart + x] != 0) {
-        maxX = x;
-        break;
-      }
-    }
-    if (minX == 0 && maxX == width - 1) break;
-  }
-  return (isEmpty: false, minX: minX, minY: minY, maxX: maxX, maxY: maxY);
+  return dart_codec.findNonZeroBboxU32(pixels, width, height, pixelOffset);
 }
 
 /// Finds inclusive non-zero pixel bounds from a BGRA8888 `Uint8List`.
@@ -304,59 +251,7 @@ _findNonZeroBboxU32Dart(Uint32List pixels, int base, int width, int height) {
     final u32 = bgra.buffer.asUint32List(bgra.offsetInBytes, pxCount);
     return findNonZeroBboxU32(u32, width, height);
   }
-  var minY = 0;
-  final rowBytes = width << 2;
-  while (minY < height) {
-    final start = minY * rowBytes;
-    final end = start + rowBytes;
-    var found = false;
-    for (var i = start; i < end; i++) {
-      if (bgra[i] != 0) {
-        found = true;
-        break;
-      }
-    }
-    if (found) break;
-    minY++;
-  }
-  if (minY == height) {
-    return (isEmpty: true, minX: 0, minY: 0, maxX: 0, maxY: 0);
-  }
-  var maxY = height - 1;
-  while (maxY > minY) {
-    final start = maxY * rowBytes;
-    final end = start + rowBytes;
-    var found = false;
-    for (var i = start; i < end; i++) {
-      if (bgra[i] != 0) {
-        found = true;
-        break;
-      }
-    }
-    if (found) break;
-    maxY--;
-  }
-  var minX = width - 1;
-  var maxX = 0;
-  for (var y = minY; y <= maxY; y++) {
-    final rowStart = y * rowBytes;
-    for (var x = 0; x < minX; x++) {
-      final p = rowStart + (x << 2);
-      if ((bgra[p] | bgra[p + 1] | bgra[p + 2] | bgra[p + 3]) != 0) {
-        minX = x;
-        break;
-      }
-    }
-    for (var x = width - 1; x > maxX; x--) {
-      final p = rowStart + (x << 2);
-      if ((bgra[p] | bgra[p + 1] | bgra[p + 2] | bgra[p + 3]) != 0) {
-        maxX = x;
-        break;
-      }
-    }
-    if (minX == 0 && maxX == width - 1) break;
-  }
-  return (isEmpty: false, minX: minX, minY: minY, maxX: maxX, maxY: maxY);
+  return dart_codec.findNonZeroBboxBgra(bgra, width, height);
 }
 
 void copyCroppedU32(
@@ -428,10 +323,7 @@ bool pixelsEqualU32(
         ) !=
         0;
   }
-  for (var i = 0; i < count; i++) {
-    if (a[aOffset + i] != b[bOffset + i]) return false;
-  }
-  return true;
+  return dart_codec.pixelsEqualU32(a, aOffset, b, bOffset, count);
 }
 
 @Native<
@@ -852,8 +744,5 @@ bool bytesEqualU8(Uint8List a, Uint8List b, int len) {
   if (isSimdSupported && len <= nativeCacheMaxBytes) {
     return _bytesEqualNative(a.address, b.address, len) != 0;
   }
-  for (var i = 0; i < len; i++) {
-    if (a[i] != b[i]) return false;
-  }
-  return true;
+  return dart_codec.bytesEqualU8(a, b, len);
 }

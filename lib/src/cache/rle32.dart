@@ -78,11 +78,12 @@ final class Rle32Codec {
       }
       return;
     }
+    final zero = _zeroWords;
     final end = start + count;
     var off = start;
     while (off < end) {
       final next = off + _zeroChunkWords;
-      dst.setRange(off, next < end ? next : end, _zeroWords);
+      dst.setRange(off, next < end ? next : end, zero);
       off = next;
     }
   }
@@ -97,11 +98,12 @@ final class Rle32Codec {
       }
       return;
     }
+    final zero = _zeroBytes;
     final end = start + count;
     var off = start;
     while (off < end) {
       final next = off + _zeroChunkBytes;
-      dst.setRange(off, next < end ? next : end, _zeroBytes);
+      dst.setRange(off, next < end ? next : end, zero);
       off = next;
     }
   }
@@ -173,6 +175,58 @@ final class Rle32Codec {
     }
   }
 
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static (int, int) _fingerprintRowUnchecked(
+    Uint32List src,
+    int rowStart,
+    int rowEnd,
+    int h1,
+    int h2,
+  ) {
+    for (var i = rowStart; i < rowEnd; i++) {
+      final w = src[i];
+      final t1 = (h1 + w * 0xC2B2AE3D) & 0xFFFFFFFF;
+      h1 = (((t1 << 17) | (t1 >>> 15)) * 0x27D4EB2F) & 0xFFFFFFFF;
+      final t2 = (h2 ^ (w * 0x165667B1)) & 0xFFFFFFFF;
+      h2 = (((t2 << 13) | (t2 >>> 19)) * 0x85EBCA6B) & 0xFFFFFFFF;
+    }
+    return (h1, h2);
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static int _scanZeroRunUnchecked(Uint32List src, int q, int rowEnd) {
+    final end4 = rowEnd - 3;
+    while (q < end4) {
+      if (((src[q] | src[q + 1]) | (src[q + 2] | src[q + 3])) != 0) break;
+      q += 4;
+    }
+    while (q < rowEnd && src[q] == 0) {
+      q++;
+    }
+    return q;
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static int _scanRepeatRunUnchecked(Uint32List src, int q, int rowEnd, int v) {
+    final end4 = rowEnd - 3;
+    while (q < end4) {
+      if (src[q] != v ||
+          src[q + 1] != v ||
+          src[q + 2] != v ||
+          src[q + 3] != v) {
+        break;
+      }
+      q += 4;
+    }
+    while (q < rowEnd && src[q] == v) {
+      q++;
+    }
+    return q;
+  }
+
   /// Canonical 64-bit fingerprint over `(fullW, fullH, cropRect, croppedPixels)`.
   ///
   /// Bit-exact with `fastlottie_fingerprint_cropped_u32` in `fastlottie_cache.c`.
@@ -220,15 +274,31 @@ final class Rle32Codec {
           }
         }
       } else {
-        for (var y = 0; y < cropH; y++) {
-          final rowStart = srcBaseOffset + (cropY + y) * srcStride + cropX;
-          final rowEnd = rowStart + cropW;
-          for (var i = rowStart; i < rowEnd; i++) {
-            final w = src[i];
-            final t1 = (h1 + w * 0xC2B2AE3D) & 0xFFFFFFFF;
-            h1 = (((t1 << 17) | (t1 >>> 15)) * 0x27D4EB2F) & 0xFFFFFFFF;
-            final t2 = (h2 ^ (w * 0x165667B1)) & 0xFFFFFFFF;
-            h2 = (((t2 << 13) | (t2 >>> 19)) * 0x85EBCA6B) & 0xFFFFFFFF;
+        final firstRow = srcBaseOffset + cropY * srcStride + cropX;
+        final lastEnd =
+            srcBaseOffset + (cropY + cropH - 1) * srcStride + cropX + cropW;
+        if (firstRow >= 0 && lastEnd <= src.length) {
+          for (var y = 0; y < cropH; y++) {
+            final rowStart = srcBaseOffset + (cropY + y) * srcStride + cropX;
+            (h1, h2) = _fingerprintRowUnchecked(
+              src,
+              rowStart,
+              rowStart + cropW,
+              h1,
+              h2,
+            );
+          }
+        } else {
+          for (var y = 0; y < cropH; y++) {
+            final rowStart = srcBaseOffset + (cropY + y) * srcStride + cropX;
+            final rowEnd = rowStart + cropW;
+            for (var i = rowStart; i < rowEnd; i++) {
+              final w = src[i];
+              final t1 = (h1 + w * 0xC2B2AE3D) & 0xFFFFFFFF;
+              h1 = (((t1 << 17) | (t1 >>> 15)) * 0x27D4EB2F) & 0xFFFFFFFF;
+              final t2 = (h2 ^ (w * 0x165667B1)) & 0xFFFFFFFF;
+              h2 = (((t2 << 13) | (t2 >>> 19)) * 0x85EBCA6B) & 0xFFFFFFFF;
+            }
           }
         }
       }
@@ -318,6 +388,8 @@ final class Rle32Codec {
               0x85EBCA6B,
             );
           }
+        } else if (rowStart >= 0 && rowEnd <= src.length) {
+          (h1, h2) = _fingerprintRowUnchecked(src, rowStart, rowEnd, h1, h2);
         } else {
           for (var i = rowStart; i < rowEnd; i++) {
             final w = src[i];
@@ -329,14 +401,20 @@ final class Rle32Codec {
         }
       }
       if (!aborted) {
+        final rowSafe = rowStart >= 0 && rowEnd <= src.length;
         var p = rowStart;
         while (p < rowEnd) {
           final v = src[p];
           if (v == 0) {
-            var q = p + 1;
-            while (q < rowEnd && src[q] == 0) {
-              q++;
-            }
+            final q = rowSafe
+                ? _scanZeroRunUnchecked(src, p + 1, rowEnd)
+                : () {
+                    var idx = p + 1;
+                    while (idx < rowEnd && src[idx] == 0) {
+                      idx++;
+                    }
+                    return idx;
+                  }();
             final run = q - p;
             if (run >= 2 || (lastOp != 2 && run >= 1)) {
               if (lastOp == 0) {
@@ -354,10 +432,15 @@ final class Rle32Codec {
               continue;
             }
           } else if (p + 2 < rowEnd && src[p + 1] == v && src[p + 2] == v) {
-            var q = p + 3;
-            while (q < rowEnd && src[q] == v) {
-              q++;
-            }
+            final q = rowSafe
+                ? _scanRepeatRunUnchecked(src, p + 3, rowEnd, v)
+                : () {
+                    var idx = p + 3;
+                    while (idx < rowEnd && src[idx] == v) {
+                      idx++;
+                    }
+                    return idx;
+                  }();
             final run = q - p;
             if (lastOp == 1 && lastRepPixel == v) {
               dst[lastTagPos] = dst[lastTagPos] + run;

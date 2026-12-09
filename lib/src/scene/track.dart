@@ -8,7 +8,42 @@ const _isWeb = bool.fromEnvironment('dart.library.js_interop');
 /// flags/ease counts, resolved end offsets, and easing offsets.
 /// Values stay component-interleaved because consumers use the whole vector.
 class Keyframes {
-  Keyframes(
+  factory Keyframes(
+    Float64List times,
+    int width,
+    int stride,
+    Int32List metadata,
+    Float32List values,
+    Float64List easing,
+    Float32List? tangents,
+    bool simd,
+  ) {
+    final finiteSafe = _computeFiniteSafe(values, easing);
+    final simdVals =
+        simd &&
+            !_isWeb &&
+            width >= 32 &&
+            finiteSafe &&
+            (values.offsetInBytes & 15) == 0
+        ? values.buffer.asFloat32x4List(
+            values.offsetInBytes,
+            values.length ~/ 4,
+          )
+        : null;
+    return Keyframes._(
+      times,
+      width,
+      stride,
+      metadata,
+      values,
+      easing,
+      tangents,
+      finiteSafe,
+      simdVals,
+    );
+  }
+
+  Keyframes._(
     this.times,
     this.width,
     this.stride,
@@ -16,29 +51,47 @@ class Keyframes {
     this.values,
     this.easing,
     this.tangents,
-    bool simd,
-  ) : isFiniteSafe = _computeFiniteSafe(values, easing),
-      simdValues =
-          simd && !_isWeb && width >= 32 && _computeFiniteSafe(values, easing)
-          ? values.buffer.asFloat32x4List(
-              values.offsetInBytes,
-              values.length ~/ 4,
-            )
-          : null,
-      _spatial = tangents == null || width < 2
+    this.isFiniteSafe,
+    this.simdValues,
+  ) : _spatial = tangents == null || width < 2
           ? null
           : List<_SpatialCurve?>.filled(times.length, null);
 
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
   static bool _valuesSimdSafe(Float32List values) {
-    for (var i = 0; i < values.length; i++) {
-      final v = values[i];
+    final n = values.length;
+    var i = 0;
+    final n4 = n - 3;
+    while (i < n4) {
+      final v0 = values[i];
+      final v1 = values[i + 1];
+      final v2 = values[i + 2];
+      final v3 = values[i + 3];
+      if (!v0.isFinite ||
+          v0.abs() > 1e18 ||
+          !v1.isFinite ||
+          v1.abs() > 1e18 ||
+          !v2.isFinite ||
+          v2.abs() > 1e18 ||
+          !v3.isFinite ||
+          v3.abs() > 1e18) {
+        return false;
+      }
+      i += 4;
+    }
+    while (i < n) {
+      final v = values[i++];
       if (!v.isFinite || v.abs() > 1e18) return false;
     }
     return true;
   }
 
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
   static bool _easingSafe(Float64List easing) {
-    for (var i = 1; i < easing.length; i += 2) {
+    final n = easing.length;
+    for (var i = 1; i < n; i += 2) {
       final y = easing[i];
       if (!y.isFinite || y.abs() > 1e15) return false;
     }
@@ -307,10 +360,28 @@ class Track {
       spatial.sample(t.isNaN ? 0.0 : t.clamp(0.0, 1.0), output);
     } else if (gamma) {
       final clampedP = t.isNaN ? 0.0 : t.clamp(0.0, 1.0);
+      final s2l = _srgbToLinear;
+      final l2s = _linearToSrgb;
       for (var i = 0; i < len; i++) {
-        final aLin = srgbToLinear(values[a + i]);
-        final bLin = srgbToLinear(values[b + i]);
-        output[i] = linearToSrgb(aLin + (bLin - aLin) * clampedP);
+        final aLin = s2l[(values[a + i] * 255).round().clamp(0, 255)];
+        final bLin = s2l[(values[b + i] * 255).round().clamp(0, 255)];
+        final lin = aLin + (bLin - aLin) * clampedP;
+        if (lin <= 0) {
+          output[i] = 0.0;
+        } else if (lin >= 1) {
+          output[i] = 1.0;
+        } else if (lin <= .0031308) {
+          output[i] = lin * 12.92;
+        } else {
+          final scaled = lin * _lutSize;
+          final idx = scaled.floor();
+          if (idx >= _lutSize) {
+            output[i] = 1.0;
+          } else {
+            final base = l2s[idx];
+            output[i] = base + (l2s[idx + 1] - base) * (scaled - idx);
+          }
+        }
       }
     } else if (data.isFiniteSafe) {
       if (easeCount <= 1 || linear) {
@@ -329,33 +400,46 @@ class Track {
           final vectors = data.simdValues!;
           final av = a ~/ 4, bv = b ~/ 4;
           final ov = _outputSimd ??= output.buffer.asFloat32x4List(0, len ~/ 4);
-          for (var i = 0; i < ov.length; i++) {
-            ov[i] = vectors[av + i] + (vectors[bv + i] - vectors[av + i]) * tv;
+          final ovLen = ov.length;
+          if (av >= 0 &&
+              bv >= 0 &&
+              av + ovLen <= vectors.length &&
+              bv + ovLen <= vectors.length &&
+              a + len <= values.length &&
+              b + len <= values.length) {
+            _lerpSimdUnchecked(
+              vectors,
+              ov,
+              av,
+              bv,
+              ovLen,
+              tv,
+              values,
+              output,
+              a,
+              b,
+              len,
+            );
+          } else {
+            for (var i = 0; i < ovLen; i++) {
+              ov[i] =
+                  vectors[av + i] + (vectors[bv + i] - vectors[av + i]) * tv;
+            }
+            final t32 = tv.x;
+            for (var i = ovLen * 4; i < len; i++) {
+              final start = values[a + i];
+              output[i] = start + (values[b + i] - start) * t32;
+            }
           }
-          final t32 = tv.x;
-          for (var i = ov.length * 4; i < len; i++) {
-            final start = values[a + i];
-            output[i] = start + (values[b + i] - start) * t32;
-          }
+        } else if (a >= 0 &&
+            b >= 0 &&
+            a + len <= values.length &&
+            b + len <= values.length) {
+          _lerpScalarUnchecked(values, output, a, b, len, t);
         } else {
-          var i = 0, ai = a, bi = b;
-          final len4 = len - 3;
-          while (i < len4) {
-            final s0 = values[ai];
-            final s1 = values[ai + 1];
-            final s2 = values[ai + 2];
-            final s3 = values[ai + 3];
-            output[i] = s0 + (values[bi] - s0) * t;
-            output[i + 1] = s1 + (values[bi + 1] - s1) * t;
-            output[i + 2] = s2 + (values[bi + 2] - s2) * t;
-            output[i + 3] = s3 + (values[bi + 3] - s3) * t;
-            i += 4;
-            ai += 4;
-            bi += 4;
-          }
-          for (; i < len; i++, ai++, bi++) {
-            final start = values[ai];
-            output[i] = start + (values[bi] - start) * t;
+          for (var i = 0; i < len; i++) {
+            final start = values[a + i];
+            output[i] = start + (values[b + i] - start) * t;
           }
         }
       } else {
@@ -366,19 +450,15 @@ class Track {
         }
       }
     } else if (easeCount <= 1 || linear) {
-      var i = 0, ai = a, bi = b;
-      final len4 = len - 3;
-      while (i < len4) {
-        output[i] = _lerpFloat32(values[ai], values[bi], t);
-        output[i + 1] = _lerpFloat32(values[ai + 1], values[bi + 1], t);
-        output[i + 2] = _lerpFloat32(values[ai + 2], values[bi + 2], t);
-        output[i + 3] = _lerpFloat32(values[ai + 3], values[bi + 3], t);
-        i += 4;
-        ai += 4;
-        bi += 4;
-      }
-      for (; i < len; i++, ai++, bi++) {
-        output[i] = _lerpFloat32(values[ai], values[bi], t);
+      if (a >= 0 &&
+          b >= 0 &&
+          a + len <= values.length &&
+          b + len <= values.length) {
+        _lerpScalarClampUnchecked(values, output, a, b, len, t);
+      } else {
+        for (var i = 0; i < len; i++) {
+          output[i] = _lerpFloat32(values[a + i], values[b + i], t);
+        }
       }
     } else {
       for (var i = 0; i < len; i++) {
@@ -387,6 +467,103 @@ class Track {
       }
     }
     return output;
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _lerpSimdUnchecked(
+    Float32x4List vectors,
+    Float32x4List ov,
+    int av,
+    int bv,
+    int ovLen,
+    Float32x4 tv,
+    Float32List values,
+    Float32List output,
+    int a,
+    int b,
+    int len,
+  ) {
+    var i = 0;
+    final ovLen4 = ovLen - 3;
+    while (i < ovLen4) {
+      final a0 = vectors[av + i];
+      final a1 = vectors[av + i + 1];
+      final a2 = vectors[av + i + 2];
+      final a3 = vectors[av + i + 3];
+      ov[i] = a0 + (vectors[bv + i] - a0) * tv;
+      ov[i + 1] = a1 + (vectors[bv + i + 1] - a1) * tv;
+      ov[i + 2] = a2 + (vectors[bv + i + 2] - a2) * tv;
+      ov[i + 3] = a3 + (vectors[bv + i + 3] - a3) * tv;
+      i += 4;
+    }
+    while (i < ovLen) {
+      final a0 = vectors[av + i];
+      ov[i] = a0 + (vectors[bv + i] - a0) * tv;
+      i++;
+    }
+    final t32 = tv.x;
+    for (var j = ovLen << 2; j < len; j++) {
+      final start = values[a + j];
+      output[j] = start + (values[b + j] - start) * t32;
+    }
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _lerpScalarUnchecked(
+    Float32List values,
+    Float32List output,
+    int a,
+    int b,
+    int len,
+    double t,
+  ) {
+    var i = 0, ai = a, bi = b;
+    final len4 = len - 3;
+    while (i < len4) {
+      final s0 = values[ai];
+      final s1 = values[ai + 1];
+      final s2 = values[ai + 2];
+      final s3 = values[ai + 3];
+      output[i] = s0 + (values[bi] - s0) * t;
+      output[i + 1] = s1 + (values[bi + 1] - s1) * t;
+      output[i + 2] = s2 + (values[bi + 2] - s2) * t;
+      output[i + 3] = s3 + (values[bi + 3] - s3) * t;
+      i += 4;
+      ai += 4;
+      bi += 4;
+    }
+    for (; i < len; i++, ai++, bi++) {
+      final start = values[ai];
+      output[i] = start + (values[bi] - start) * t;
+    }
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _lerpScalarClampUnchecked(
+    Float32List values,
+    Float32List output,
+    int a,
+    int b,
+    int len,
+    double t,
+  ) {
+    var i = 0, ai = a, bi = b;
+    final len4 = len - 3;
+    while (i < len4) {
+      output[i] = _lerpFloat32(values[ai], values[bi], t);
+      output[i + 1] = _lerpFloat32(values[ai + 1], values[bi + 1], t);
+      output[i + 2] = _lerpFloat32(values[ai + 2], values[bi + 2], t);
+      output[i + 3] = _lerpFloat32(values[ai + 3], values[bi + 3], t);
+      i += 4;
+      ai += 4;
+      bi += 4;
+    }
+    for (; i < len; i++, ai++, bi++) {
+      output[i] = _lerpFloat32(values[ai], values[bi], t);
+    }
   }
 
   double scalar(double frame) => at(frame)[0];

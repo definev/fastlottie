@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+const _isWeb = bool.fromEnvironment('dart.library.js_interop');
+
 /// Compact unboxed storage for Lottie Bezier vertex/tangent arrays (`[[x,y], ...]`).
 /// Replaces `N + 1` boxed `List`s and `2N` boxed `double`s with a single `Float32List`.
 final class PackedPointList {
@@ -23,30 +25,127 @@ final Expando<bool> _lottieExprHint = Expando<bool>('lottieExprHint');
 bool? lottieJsonMayHaveExpressions(Map<String, dynamic> root) =>
     _lottieExprHint[root];
 
-bool _scanBytesForStringExpression(Uint8List b) {
-  final n = b.length;
-  for (var i = 0; i + 4 < n; i++) {
-    if (b[i] != 0x22) continue; // '"'
-    var j = i + 1;
-    // Conservatively bail out on unicode escapes (\u0078 etc.) inside keys.
-    if (j + 1 < n && b[j] == 0x5C) return true;
-    if (b[j] == 0x78 && j + 1 < n && b[j + 1] == 0x22) {
-      j += 2;
+@pragma('vm:prefer-inline')
+bool _checkQuoteExprAt(Uint8List b, int i, int n) {
+  var j = i + 1;
+  // Conservatively bail out on unicode escapes (\u0078 etc.) inside keys.
+  if (j + 1 < n && b[j] == 0x5C) return true;
+  if (b[j] == 0x78 && j + 1 < n && b[j + 1] == 0x22) {
+    j += 2;
+    while (j < n &&
+        (b[j] == 0x20 || b[j] == 0x09 || b[j] == 0x0A || b[j] == 0x0D)) {
+      j++;
+    }
+    if (j < n && b[j] == 0x3A) {
+      j++;
       while (j < n &&
           (b[j] == 0x20 || b[j] == 0x09 || b[j] == 0x0A || b[j] == 0x0D)) {
         j++;
       }
-      if (j < n && b[j] == 0x3A) {
-        j++;
-        while (j < n &&
-            (b[j] == 0x20 || b[j] == 0x09 || b[j] == 0x0A || b[j] == 0x0D)) {
-          j++;
-        }
-        if (j < n && b[j] == 0x22) return true;
-      }
+      if (j < n && b[j] == 0x22) return true;
     }
   }
   return false;
+}
+
+@pragma('vm:unsafe:no-bounds-checks')
+@pragma('vm:unsafe:no-interrupts')
+bool _scanQuotesRangeUnchecked(Uint8List b, int start, int limit, int n) {
+  for (var i = start; i < limit; i++) {
+    if (b[i] == 0x22 && _checkQuoteExprAt(b, i, n)) return true;
+  }
+  return false;
+}
+
+@pragma('vm:unsafe:no-bounds-checks')
+@pragma('vm:unsafe:no-interrupts')
+bool _scanQuotesSwarUnchecked(
+  Uint8List b,
+  Uint64List words,
+  int wordCount,
+  int head,
+  int limit,
+  int n,
+) {
+  // Every string expression ("x": "..." or "\u...") contains 'x' (0x78) or
+  // '\' (0x5C), which are ~10x rarer in Lottie JSON than '"' (0x22).
+  const xMask = 0x7878787878787878;
+  const sMask = 0x5C5C5C5C5C5C5C5C;
+  const lo = 0x0101010101010101;
+  const hi = 0x8080808080808080;
+  var wi = 0;
+  final end4 = wordCount - 3;
+  while (wi < end4) {
+    final v0 = words[wi];
+    final v1 = words[wi + 1];
+    final v2 = words[wi + 2];
+    final v3 = words[wi + 3];
+    final a0 = v0 ^ xMask;
+    final a1 = v1 ^ xMask;
+    final a2 = v2 ^ xMask;
+    final a3 = v3 ^ xMask;
+    final b0 = v0 ^ sMask;
+    final b1 = v1 ^ sMask;
+    final b2 = v2 ^ sMask;
+    final b3 = v3 ^ sMask;
+    final hx =
+        (((a0 - lo) & ~a0) | ((a1 - lo) & ~a1)) |
+        (((a2 - lo) & ~a2) | ((a3 - lo) & ~a3));
+    final hs =
+        (((b0 - lo) & ~b0) | ((b1 - lo) & ~b1)) |
+        (((b2 - lo) & ~b2) | ((b3 - lo) & ~b3));
+    if (((hx | hs) & hi) != 0) {
+      final base = head + (wi << 3);
+      final s = base > 0 ? base - 1 : 0;
+      final chunkEnd = base + 32 < limit ? base + 32 : limit;
+      if (_scanQuotesRangeUnchecked(b, s, chunkEnd, n)) return true;
+    }
+    wi += 4;
+  }
+  while (wi < wordCount) {
+    final v = words[wi];
+    final a = v ^ xMask;
+    final s0 = v ^ sMask;
+    if ((((a - lo) & ~a) | ((s0 - lo) & ~s0)) & hi != 0) {
+      final base = head + (wi << 3);
+      final s = base > 0 ? base - 1 : 0;
+      final chunkEnd = base + 8 < limit ? base + 8 : limit;
+      if (_scanQuotesRangeUnchecked(b, s, chunkEnd, n)) return true;
+    }
+    wi++;
+  }
+  return false;
+}
+
+bool _scanBytesForStringExpression(Uint8List b) {
+  final n = b.length;
+  final limit = n - 4;
+  if (limit <= 0) return false;
+  if (!_isWeb && limit >= 32) {
+    final head = (-b.offsetInBytes) & 7;
+    final safeHead = head < limit ? head : limit;
+    if (safeHead > 0 && _scanQuotesRangeUnchecked(b, 0, safeHead, n)) {
+      return true;
+    }
+    final wordCount = (n - safeHead) >>> 3;
+    if (wordCount > 0) {
+      final words = b.buffer.asUint64List(
+        b.offsetInBytes + safeHead,
+        wordCount,
+      );
+      if (_scanQuotesSwarUnchecked(b, words, wordCount, safeHead, limit, n)) {
+        return true;
+      }
+    }
+    final tailStart = safeHead + (wordCount << 3);
+    final safeTailStart = tailStart > 0 ? tailStart - 1 : 0;
+    if (safeTailStart < limit &&
+        _scanQuotesRangeUnchecked(b, safeTailStart, limit, n)) {
+      return true;
+    }
+    return false;
+  }
+  return _scanQuotesRangeUnchecked(b, 0, limit, n);
 }
 
 Map<String, dynamic> parseLottieJsonBytes(
@@ -115,6 +214,9 @@ final class _LottieUtf8JsonParser {
     return value;
   }
 
+  @pragma('vm:prefer-inline')
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
   void _skipWs() {
     final b = _b;
     final len = _len;
@@ -362,6 +464,8 @@ final class _LottieUtf8JsonParser {
 
   /// Fast unboxed double parser for numeric array fast paths.
   /// Returns null (without throwing) if the token is not a valid JSON number.
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
   double? _tryParseDoubleFast() {
     final b = _b;
     final len = _len;
@@ -529,6 +633,8 @@ final class _LottieUtf8JsonParser {
     return neg ? -value : value;
   }
 
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
   void _skipStringValue() {
     final b = _b;
     final len = _len;
@@ -553,19 +659,22 @@ final class _LottieUtf8JsonParser {
     throw FormatException('Unterminated string at $start');
   }
 
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
   String _parseString({required bool intern, bool internValues = false}) {
     final b = _b;
     final len = _len;
     _pos++; // '"'
     final start = _pos;
     var p = start;
-    var ascii = true;
+    var highBits = 0;
     while (p < len) {
       final c = b[p];
       if (c == 0x22) {
         _pos = p + 1;
         final strLen = p - start;
         if (strLen == 0) return '';
+        final ascii = (highBits & 0x80) == 0;
         if (intern && ascii) {
           final hit = internValues
               ? _internValue(b, start, strLen)
@@ -585,7 +694,7 @@ final class _LottieUtf8JsonParser {
       if (c < 0x20) {
         throw FormatException('Unescaped control character in string at $p');
       }
-      if (c >= 0x80) ascii = false;
+      highBits |= c;
       p++;
     }
     throw FormatException('Unterminated string at $start');

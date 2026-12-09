@@ -265,6 +265,34 @@ abstract final class FlqCodec {
       return false;
     }
 
+    return _decodeStridedUnchecked(
+      src,
+      srcLen,
+      dst,
+      dstBaseOffset,
+      dstStride,
+      dstX,
+      dstY,
+      cropW,
+      cropH,
+      skipZeroRuns,
+    );
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static bool _decodeStridedUnchecked(
+    Uint8List src,
+    int srcLen,
+    Uint32List dst,
+    int dstBaseOffset,
+    int dstStride,
+    int dstX,
+    int dstY,
+    int cropW,
+    int cropH,
+    bool skipZeroRuns,
+  ) {
     final total = cropW * cropH;
     final index = Uint32List(64);
     var prev = 0;
@@ -349,8 +377,18 @@ abstract final class FlqCodec {
             if (prev == 0) {
               Rle32Codec.zeroFillU32(dst, dp, n);
             } else {
-              for (var k = 0; k < n; k++) {
+              var k = 0;
+              final n4 = n - 3;
+              while (k < n4) {
                 dst[dp + k] = prev;
+                dst[dp + k + 1] = prev;
+                dst[dp + k + 2] = prev;
+                dst[dp + k + 3] = prev;
+                k += 4;
+              }
+              while (k < n) {
+                dst[dp + k] = prev;
+                k++;
               }
             }
             dp += n;
