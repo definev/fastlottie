@@ -190,6 +190,9 @@ class _ShapePathCompiler {
   final _resolving = Set<Map<String, dynamic>>.identity();
 
   _BezierGeometry geometry(dynamic raw, _JsonPath path) {
+    if (raw is PackedProp) {
+      return compiler._parseBezierTrack(raw, path);
+    }
     final property = compiler.map(raw, path);
     final cached = _geometry[property];
     if (cached != null) return cached;

@@ -12,6 +12,57 @@ final class PackedPointList {
   final int length;
 }
 
+/// Compact zero-Map representation for Lottie property objects `{a, k, x}`.
+final class PackedProp {
+  PackedProp(this.a, this.k, this.x);
+
+  final Object? a;
+  final Object? k;
+  final Object? x;
+}
+
+/// Compact zero-Map representation for Lottie easing handle objects `{x, y}`.
+final class PackedEase {
+  PackedEase(this.x, this.y);
+
+  final Object? x;
+  final Object? y;
+}
+
+/// Compact zero-Map representation for Lottie Bezier shape objects `{c, v, i, o}`.
+final class PackedBezier {
+  PackedBezier(this.c, this.v, this.i, this.o);
+
+  final Object? c;
+  final Object? v;
+  final Object? i;
+  final Object? o;
+}
+
+/// Compact zero-Map representation for Lottie keyframe objects
+/// `{t, s, e, h, i: {x, y}, o: {x, y}, ti, to}`.
+final class PackedKeyframe {
+  PackedKeyframe({
+    this.t,
+    this.s,
+    this.e,
+    this.h,
+    this.i,
+    this.o,
+    this.ti,
+    this.to,
+  });
+
+  final Object? t;
+  final Object? s;
+  final Object? e;
+  final Object? h;
+  final Object? i;
+  final Object? o;
+  final Object? ti;
+  final Object? to;
+}
+
 /// Lottie-specialized UTF-8 JSON parser.
 ///
 /// Decodes UTF-8 JSON bytes directly without allocating an intermediate UTF-16
@@ -234,7 +285,7 @@ final class _LottieUtf8JsonParser {
       throw FormatException('Unexpected end of JSON at $_pos');
     }
     final c = _b[_pos];
-    if (c == 0x7B) return _parseObject(); // '{'
+    if (c == 0x7B) return _parseObject(parentKey); // '{'
     if (c == 0x5B) return _parseArray(parentKey); // '['
     if (c == 0x22) {
       if (skipNames && parentKey == 'nm') {
@@ -253,18 +304,141 @@ final class _LottieUtf8JsonParser {
     throw FormatException('Unexpected byte $c at $_pos');
   }
 
-  Map<String, dynamic> _parseObject() {
-    if (++_depth > _maxDepth) {
-      throw FormatException('JSON nesting depth exceeds $_maxDepth at $_pos');
+  void _skipValue() {
+    if (_pos >= _len) {
+      throw FormatException('Unexpected end of JSON at $_pos');
     }
-    _pos++; // '{'
-    _skipWs();
-    final map = <String, dynamic>{};
-    if (_pos < _len && _b[_pos] == 0x7D) {
+    final c = _b[_pos];
+    if (c == 0x22) {
+      _skipStringValue();
+      return;
+    }
+    if ((c >= 0x30 && c <= 0x39) || c == 0x2D) {
+      _parseNumber();
+      return;
+    }
+    if (c == 0x74) {
+      _parseTrue();
+      return;
+    }
+    if (c == 0x66) {
+      _parseFalse();
+      return;
+    }
+    if (c == 0x6E) {
+      _parseNull();
+      return;
+    }
+    if (c == 0x5B) {
+      if (++_depth > _maxDepth) {
+        throw FormatException('JSON nesting depth exceeds $_maxDepth at $_pos');
+      }
       _pos++;
-      _depth--;
-      return map;
+      _skipWs();
+      if (_pos < _len && _b[_pos] == 0x5D) {
+        _pos++;
+        _depth--;
+        return;
+      }
+      while (true) {
+        _skipValue();
+        _skipWs();
+        if (_pos >= _len) throw FormatException('Unterminated array at $_pos');
+        final sep = _b[_pos];
+        if (sep == 0x2C) {
+          _pos++;
+          _skipWs();
+          continue;
+        }
+        if (sep == 0x5D) {
+          _pos++;
+          _depth--;
+          return;
+        }
+        throw FormatException('Expected "," or "]" at $_pos');
+      }
     }
+    if (c == 0x7B) {
+      if (++_depth > _maxDepth) {
+        throw FormatException('JSON nesting depth exceeds $_maxDepth at $_pos');
+      }
+      _pos++;
+      _skipWs();
+      if (_pos < _len && _b[_pos] == 0x7D) {
+        _pos++;
+        _depth--;
+        return;
+      }
+      while (true) {
+        if (_pos >= _len || _b[_pos] != 0x22) {
+          throw FormatException('Expected object key at $_pos');
+        }
+        _skipStringValue();
+        _skipWs();
+        if (_pos >= _len || _b[_pos] != 0x3A) {
+          throw FormatException('Expected ":" at $_pos');
+        }
+        _pos++;
+        _skipWs();
+        _skipValue();
+        _skipWs();
+        if (_pos >= _len) throw FormatException('Unterminated object at $_pos');
+        final sep = _b[_pos];
+        if (sep == 0x2C) {
+          _pos++;
+          _skipWs();
+          continue;
+        }
+        if (sep == 0x7D) {
+          _pos++;
+          _depth--;
+          return;
+        }
+        throw FormatException('Expected "," or "}" at $_pos');
+      }
+    }
+    throw FormatException('Unexpected byte $c at $_pos');
+  }
+
+  Map<String, dynamic> _finishMap(Map<String, dynamic> map) {
+    while (true) {
+      if (_pos >= _len) {
+        throw FormatException('Unterminated object at $_pos');
+      }
+      final sep = _b[_pos];
+      if (sep == 0x7D) {
+        _pos++;
+        _depth--;
+        return map;
+      }
+      if (sep != 0x2C) {
+        throw FormatException('Expected "," or "}" at $_pos');
+      }
+      _pos++;
+      _skipWs();
+      if (_pos >= _len || _b[_pos] != 0x22) {
+        throw FormatException('Expected object key at $_pos');
+      }
+      final key = _parseString(intern: true);
+      _skipWs();
+      if (_pos >= _len || _b[_pos] != 0x3A) {
+        throw FormatException('Expected ":" at $_pos');
+      }
+      _pos++;
+      _skipWs();
+      if (skipNames &&
+          (key == 'nm' || key == 'ix' || key == 'np' || key == 'cix')) {
+        _skipValue();
+      } else {
+        map[key] = _parseValue(key);
+      }
+      _skipWs();
+    }
+  }
+
+  Object _parseEaseOrMap() {
+    Object? x, y;
+    var hasX = false, hasY = false;
     while (true) {
       if (_pos >= _len || _b[_pos] != 0x22) {
         throw FormatException('Expected object key at $_pos');
@@ -276,7 +450,308 @@ final class _LottieUtf8JsonParser {
       }
       _pos++;
       _skipWs();
-      map[key] = _parseValue(key);
+      final val = _parseValue(key);
+      _skipWs();
+      if (key == 'x') {
+        x = val;
+        hasX = true;
+      } else if (key == 'y') {
+        y = val;
+        hasY = true;
+      } else {
+        final map = <String, dynamic>{};
+        if (hasX) map['x'] = x;
+        if (hasY) map['y'] = y;
+        map[key] = val;
+        return _finishMap(map);
+      }
+      if (_pos >= _len) throw FormatException('Unterminated object at $_pos');
+      final sep = _b[_pos];
+      if (sep == 0x2C) {
+        _pos++;
+        _skipWs();
+        continue;
+      }
+      if (sep == 0x7D) {
+        _pos++;
+        _depth--;
+        return PackedEase(x, y);
+      }
+      throw FormatException('Expected "," or "}" at $_pos');
+    }
+  }
+
+  Object _parseBezierOrMap() {
+    Object? c, v, i, o;
+    var hasC = false, hasV = false, hasI = false, hasO = false;
+    while (true) {
+      if (_pos >= _len || _b[_pos] != 0x22) {
+        throw FormatException('Expected object key at $_pos');
+      }
+      final key = _parseString(intern: true);
+      _skipWs();
+      if (_pos >= _len || _b[_pos] != 0x3A) {
+        throw FormatException('Expected ":" at $_pos');
+      }
+      _pos++;
+      _skipWs();
+      final val = _parseValue(key);
+      _skipWs();
+      if (key == 'c') {
+        c = val;
+        hasC = true;
+      } else if (key == 'v') {
+        v = val;
+        hasV = true;
+      } else if (key == 'i') {
+        i = val;
+        hasI = true;
+      } else if (key == 'o') {
+        o = val;
+        hasO = true;
+      } else {
+        final map = <String, dynamic>{};
+        if (hasC) map['c'] = c;
+        if (hasV) map['v'] = v;
+        if (hasI) map['i'] = i;
+        if (hasO) map['o'] = o;
+        map[key] = val;
+        return _finishMap(map);
+      }
+      if (_pos >= _len) throw FormatException('Unterminated object at $_pos');
+      final sep = _b[_pos];
+      if (sep == 0x2C) {
+        _pos++;
+        _skipWs();
+        continue;
+      }
+      if (sep == 0x7D) {
+        _pos++;
+        _depth--;
+        return PackedBezier(c, v, i, o);
+      }
+      throw FormatException('Expected "," or "}" at $_pos');
+    }
+  }
+
+  Object _parseKeyframeOrMap() {
+    Object? t, s, e, h, iv, ov, ti, to;
+    var hasT = false,
+        hasS = false,
+        hasE = false,
+        hasH = false,
+        hasI = false,
+        hasO = false,
+        hasTi = false,
+        hasTo = false;
+    while (true) {
+      if (_pos >= _len || _b[_pos] != 0x22) {
+        throw FormatException('Expected object key at $_pos');
+      }
+      final key = _parseString(intern: true);
+      _skipWs();
+      if (_pos >= _len || _b[_pos] != 0x3A) {
+        throw FormatException('Expected ":" at $_pos');
+      }
+      _pos++;
+      _skipWs();
+      if (key == 'n') {
+        _skipValue();
+      } else {
+        final val = _parseValue(key);
+        if (key == 't') {
+          t = val;
+          hasT = true;
+        } else if (key == 's') {
+          s = val;
+          hasS = true;
+        } else if (key == 'e') {
+          e = val;
+          hasE = true;
+        } else if (key == 'h') {
+          h = val;
+          hasH = true;
+        } else if (key == 'i') {
+          iv = val;
+          hasI = true;
+        } else if (key == 'o') {
+          ov = val;
+          hasO = true;
+        } else if (key == 'ti') {
+          ti = val;
+          hasTi = true;
+        } else if (key == 'to') {
+          to = val;
+          hasTo = true;
+        } else {
+          final map = <String, dynamic>{};
+          if (hasT) map['t'] = t;
+          if (hasS) map['s'] = s;
+          if (hasE) map['e'] = e;
+          if (hasH) map['h'] = h;
+          if (hasI) map['i'] = iv;
+          if (hasO) map['o'] = ov;
+          if (hasTi) map['ti'] = ti;
+          if (hasTo) map['to'] = to;
+          map[key] = val;
+          _skipWs();
+          return _finishMap(map);
+        }
+      }
+      _skipWs();
+      if (_pos >= _len) throw FormatException('Unterminated object at $_pos');
+      final sep = _b[_pos];
+      if (sep == 0x2C) {
+        _pos++;
+        _skipWs();
+        continue;
+      }
+      if (sep == 0x7D) {
+        _pos++;
+        _depth--;
+        return PackedKeyframe(
+          t: t,
+          s: s,
+          e: e,
+          h: h,
+          i: iv,
+          o: ov,
+          ti: ti,
+          to: to,
+        );
+      }
+      throw FormatException('Expected "," or "}" at $_pos');
+    }
+  }
+
+  Object _parsePropOrMap(String firstKey) {
+    Object? a, k, x, lVal;
+    var hasA = false, hasK = false, hasX = false, hasL = false;
+    var key = firstKey;
+    while (true) {
+      _skipWs();
+      if (_pos >= _len || _b[_pos] != 0x3A) {
+        throw FormatException('Expected ":" at $_pos');
+      }
+      _pos++;
+      _skipWs();
+      if (key == 'ix') {
+        _skipValue();
+      } else {
+        final val = _parseValue(key);
+        if (key == 'a') {
+          a = val;
+          hasA = true;
+        } else if (key == 'k') {
+          k = val;
+          hasK = true;
+        } else if (key == 'x') {
+          x = val;
+          hasX = true;
+        } else if (key == 'l') {
+          lVal = val;
+          hasL = true;
+        } else {
+          final map = <String, dynamic>{};
+          if (hasA) map['a'] = a;
+          if (hasK) map['k'] = k;
+          if (hasX) map['x'] = x;
+          if (hasL) map['l'] = lVal;
+          if (!(skipNames && (key == 'nm' || key == 'np' || key == 'cix'))) {
+            map[key] = val;
+          }
+          _skipWs();
+          return _finishMap(map);
+        }
+      }
+      _skipWs();
+      if (_pos >= _len) throw FormatException('Unterminated object at $_pos');
+      final sep = _b[_pos];
+      if (sep == 0x2C) {
+        _pos++;
+        _skipWs();
+        if (_pos >= _len || _b[_pos] != 0x22) {
+          throw FormatException('Expected object key at $_pos');
+        }
+        key = _parseString(intern: true);
+        continue;
+      }
+      if (sep == 0x7D) {
+        _pos++;
+        _depth--;
+        if (hasK) return PackedProp(a, k, x);
+        final map = <String, dynamic>{};
+        if (hasA) map['a'] = a;
+        if (hasX) map['x'] = x;
+        if (hasL) map['l'] = lVal;
+        return map;
+      }
+      throw FormatException('Expected "," or "}" at $_pos');
+    }
+  }
+
+  Object _parseObject(String? parentKey) {
+    if (++_depth > _maxDepth) {
+      throw FormatException('JSON nesting depth exceeds $_maxDepth at $_pos');
+    }
+    _pos++; // '{'
+    _skipWs();
+    if (_pos < _len && _b[_pos] == 0x7D) {
+      _pos++;
+      _depth--;
+      return <String, dynamic>{};
+    }
+
+    if (skipNames) {
+      if (parentKey == '_kf') return _parseKeyframeOrMap();
+      if (parentKey == '_bez' || parentKey == 'k') return _parseBezierOrMap();
+      if (parentKey == 'i' || parentKey == 'o') return _parseEaseOrMap();
+      if (parentKey != null) {
+        if (_pos >= _len || _b[_pos] != 0x22) {
+          throw FormatException('Expected object key at $_pos');
+        }
+        final firstKey = _parseString(intern: true);
+        if (firstKey == 'a' ||
+            firstKey == 'k' ||
+            firstKey == 'ix' ||
+            firstKey == 'l') {
+          return _parsePropOrMap(firstKey);
+        }
+        _skipWs();
+        if (_pos >= _len || _b[_pos] != 0x3A) {
+          throw FormatException('Expected ":" at $_pos');
+        }
+        _pos++;
+        _skipWs();
+        final map = <String, dynamic>{};
+        if (firstKey == 'nm' || firstKey == 'np' || firstKey == 'cix') {
+          _skipValue();
+        } else {
+          map[firstKey] = _parseValue(firstKey);
+        }
+        _skipWs();
+        return _finishMap(map);
+      }
+    }
+
+    final map = <String, dynamic>{};
+    while (true) {
+      if (_pos >= _len || _b[_pos] != 0x22) {
+        throw FormatException('Expected object key at $_pos');
+      }
+      final key = _parseString(intern: true);
+      _skipWs();
+      if (_pos >= _len || _b[_pos] != 0x3A) {
+        throw FormatException('Expected ":" at $_pos');
+      }
+      _pos++;
+      _skipWs();
+      if (skipNames &&
+          (key == 'nm' || key == 'ix' || key == 'np' || key == 'cix')) {
+        _skipValue();
+      } else {
+        map[key] = _parseValue(key);
+      }
       _skipWs();
       if (_pos >= _len) {
         throw FormatException('Unterminated object at $_pos');
@@ -343,9 +818,12 @@ final class _LottieUtf8JsonParser {
       _skipWs();
     }
 
+    final elemKey = parentKey == 'k'
+        ? '_kf'
+        : (parentKey == 's' || parentKey == 'e' ? '_bez' : null);
     final list = <dynamic>[];
     while (true) {
-      list.add(_parseValue(null));
+      list.add(_parseValue(elemKey));
       _skipWs();
       if (_pos >= _len) {
         throw FormatException('Unterminated array at $_pos');
