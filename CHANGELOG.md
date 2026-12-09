@@ -1,3 +1,50 @@
+## 2.0.0
+
+### Breaking Changes
+- **Unified `FastLottieRenderMode` across widgets and `FastLottiePlayer`:**
+  - Removed the 8 legacy per-parameter render options (`usePipeline`, `rasterCache`, `rasterMode`, `pictureCache`, `cache`, `resolutionScale`, `maximumFrameRate`, `useFrameRate`) from `FastLottie`, `FastLottieAsset`, `FastLottieBytes`, `FastLottieNetwork`, and `FastLottie.network`, replacing them with a single `mode` parameter (default: `const FastLottieRenderMode.raster()`).
+  - Updated `FastLottiePlayer` to accept `FastLottiePlayer(composition, {FastLottieRenderMode mode = const FastLottieRenderMode.vector()})` instead of individual cache/mode parameters. Passing `FastLottieRenderMode.raster()` or `FastLottieRenderMode.poster()` without an explicit `cache` acquires the default shared raster cache and releases it on `player.dispose()`.
+  - Renamed the cache parameter on `FastLottieRenderMode.raster(cache: ...)` and `FastLottieRenderMode.poster(cache: ...)` from `rasterCache` to `cache`, moved `useFrameRate` into `FastLottieRenderMode.vector(cache: ..., pictureCache: ..., useFrameRate: true)`, and added value equality (`==` / `hashCode`) to all render modes.
+  - Removed the `FastLottieRasterMode` enum (replaced by `FastLottieRenderMode.poster(...)` and `player.isPoster`). `FastLottieView` and `FastLottiePlayer.draw` retain their `useFrameRate` parameter.
+- **Minimum SDK bump (`#35`):** Raised Dart SDK constraint from `^3.13.0` to `^3.14.0` and Flutter constraint from `>=3.47.1` to `>=3.50.0` to support Dart 3.14 SIMD/SWAR hot-loop vectorization and unsafe bounds-check/interrupt elision pragmas.
+- **Internal hook helper relocated (`#25`):** Moved `hook/c_library.dart` to `lib/src/platform/c_library.dart` to conform to Dart Native Assets pub packaging rules.
+
+#### Migration Guide (1.x → 2.0.0)
+
+1. Upgrade your toolchain to **Dart `^3.14.0`** / **Flutter `>=3.50.0`**.
+2. Replace removed per-parameter render options with `mode: FastLottieRenderMode.*`:
+
+| 1.x | 2.0.0 |
+| :--- | :--- |
+| `FastLottie(..., rasterCache: c, resolutionScale: 0.5, maximumFrameRate: 30)` | `FastLottie(..., mode: FastLottieRenderMode.raster(cache: c, resolutionScale: 0.5, maximumFrameRate: 30))` |
+| `FastLottie(..., rasterCache: c, rasterMode: FastLottieRasterMode.poster)` | `FastLottie(..., mode: FastLottieRenderMode.poster(cache: c))` |
+| `FastLottie(..., usePipeline: false, pictureCache: p, cache: lim, useFrameRate: false)` | `FastLottie(..., mode: FastLottieRenderMode.vector(pictureCache: p, cache: lim, useFrameRate: false))` |
+| `FastLottie(..., usePipeline: false, cache: FastLottieCache.none)` | `FastLottie(..., mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none))` |
+| `FastLottiePlayer(comp, rasterCache: c, rasterMode: FastLottieRasterMode.poster)` | `FastLottiePlayer(comp, mode: FastLottieRenderMode.poster(cache: c))` |
+| `FastLottiePlayer(comp, cache: FastLottieCache.none)` | `FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none))` |
+| `player.rasterMode == FastLottieRasterMode.poster` | `player.isPoster` |
+
+*(Passing `FastLottieRenderMode.raster()` or `FastLottieRenderMode.poster()` without `cache` to `FastLottiePlayer` automatically acquires the default shared raster cache and releases it when `player.dispose()` is called.)*
+
+### Features & API
+- **Lenient Lottie compilation (`#27`):** Added `FastLottieCompliance` (`strict` default, `lenient` opt-in) on `FastLottieOptions`, `FastLottieWarning`, and `FastLottieComposition.warnings` so callers can accept extra document metadata, empty font lists, layer `hix` metadata, and unsupported optional layer effects while inspecting omitted JSON paths. Extended the Web Worker wire protocol with a dedicated lenient registration opcode (`_registerLenientScene`) for safe fallback on older worker bundles.
+- **Opt-in multi-frame loop coverage cache (`#36`):** Added `retainLoopCoverage` (default `false`) and `loopCoverageByteBudget` parameters to `FastLottieSoftwareSession` (`package:fastlottie/testing.dart`) and `RasterWorkspace` to opt into multi-frame loop coverage caching (2–4 MiB default budget) without regressing baseline memory usage.
+
+### Performance & Engine
+- **Flat scene graph & precomp inlining (`#29`, `#30`):** Added `_FlatScene` compiled flat draw stream with topologically sorted transform table (`parentIdx < i`), static group folding (`97.6%` of groups folded, `-75.5%` Tier C `canvas.save()` calls), non-drawable layer skipping, axis-aligned precomp inlining, and an `O(1)`-cursor timeline visibility interval index for staggered scenes (`>= 24` top-level blocks). Verified 100% bit-exact across 4,740 frames / 1,185 corpus files without changing `contentKey`.
+- **Zero-copy transformed native solid fill kernel (`#31`):** Added `fl_dense_raster_solid_xform_borrowed` in `native/fastlottie_coverage.c` (with FFI/stub/Wasm bindings) to transform cached static leaf polylines directly into 24.8 fixed-point edges and NEON/SSE2 solid span fills in a single leaf FFI call, eliminating Dart-side `PolyPath.appendTransformed()` copies.
+- **Dart 3.14 SIMD, SWAR & pragma vectorization (`#35`):** Vectorized hot loops across `lottie_json_reader.dart` (SWAR `Uint64List` expression scanning), `track.dart`, `scanline_rasterizer.dart`, `software_scene.dart`, `swar_blender.dart`, `raster_geometry.dart`, and cache codecs (`flq.dart`, `lz4.dart`, `rle32.dart`, `cache_codec_stub.dart`, `cache_codec_io.dart`, plus fast `bytesEqualU8` byte comparison in `FastLottie.bytes`) using Dart 3.14 SIMD/SWAR and `@pragma('vm:unsafe:no-bounds-checks')` / `@pragma('vm:unsafe:no-interrupts')`. Improves Pure Dart 1T software rendering by up to `1.17×` (`456.4 µs` → `390.2 µs` at `512×512`) and FFI 1T uncached by up to `1.06×`.
+- **Dynamic gradient LUT cache & native scanline hot-loop opts (`b3aeb1d`):** Added per-scene dynamic gradient LUT caching and optimized native scanline edge stepping (`fl_mark_row`, exact quotient/remainder `FLStep`).
+
+### Bug Fixes & Platform Hygiene
+- **Flutter Web stable compatibility (`#23`):** Switched isolate conditional imports in `composition.dart`, `raster_browser_stub.dart`, `raster_worker.dart`, and `worker_pool.dart` from `dart.library.isolate` to `dart.library.io`.
+- **Pub packaging & Web cache guard (`#25`, `#27`):** Added local `.fvm`/`.vscode` ignores to `.pubignore` and guarded `FLQ` RAM codec paths on Web.
+- **Memory regression fix (`#36`):** Reverted multi-frame loop coverage caching to opt-in (`retainLoopCoverage: false` by default) and fixed per-entry byte accounting in `RasterWorkspace`.
+
+### Benchmarks & Documentation
+- **Standardized 4-way software renderer benchmark suite (`4e1d0e8`):** Added `benchmark/` harnesses comparing `fastlottie` (FFI 1T uncached, opt-in retained coverage, Pure Dart 1T, and `medz/dartc`) against `ThorVG 1.2`, `Telegram rlottie`, and `tlottie (Rust)` across 16 fixtures (6 core JSON + 10 Telegram TGS) at `128×128`, `256×256`, and `512×512` with verified 4-way visual parity (`benchmark/results/report.md`).
+- **Expanded Dartdoc topics & repository guides (`#24`, `#28`, `#33`):** Added `dartdoc_options.yaml` and topic guides (`doc/user-guide.md`, `doc/choosing-a-mode.md`, `doc/supported-features.md`, `doc/migrating-from-lottie.md`), updated `doc/architecture.md` and `doc/data-layout.md`, and documented Web asset regeneration policy in `AGENTS.md`.
+
 ## 1.1.0
 
 ### Rendering & Widgets

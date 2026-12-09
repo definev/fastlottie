@@ -56,7 +56,7 @@ Future<List<String>> _compareAgainstLottie(
   String? fileName,
 }) async {
   final c = FastLottieComposition.fromBytes(raw);
-  final p = FastLottiePlayer(c, cache: FastLottieCache.none);
+  final p = FastLottiePlayer(c, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
   final reference = LottieDrawable(
     LottieComposition.parseJsonBytes(raw),
     frameRate: FrameRate.max,

@@ -86,7 +86,7 @@ void main() {
         pixelWidth: _size,
         pixelHeight: _size,
       );
-      final player = FastLottiePlayer(referenced, cache: FastLottieCache.none);
+      final player = FastLottiePlayer(referenced, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
       addTearDown(software.dispose);
       addTearDown(expected.dispose);
       addTearDown(player.dispose);

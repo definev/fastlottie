@@ -74,7 +74,7 @@ void main() {
           deduplicateImageUploads: deduplicate,
           workerCount: 1,
         );
-        final player = FastLottiePlayer(composition, rasterCache: cache);
+        final player = FastLottiePlayer(composition, mode: FastLottieRenderMode.raster(cache: cache));
         try {
           for (final frame in [0, 20, 40]) {
             _record(player, frame / 60);
@@ -98,7 +98,7 @@ void main() {
         maximumInFlight: 1,
       );
       final composition = FastLottieComposition.fromJson(fixture('icon'));
-      final player = FastLottiePlayer(composition, rasterCache: cache);
+      final player = FastLottiePlayer(composition, mode: FastLottieRenderMode.raster(cache: cache));
       addTearDown(() {
         player.dispose();
         cache.dispose();
@@ -145,10 +145,7 @@ void main() {
         deduplicateImageUploads: false,
         workerCount: 1,
       );
-      final disabledPlayer = FastLottiePlayer(
-        composition,
-        rasterCache: disabledCache,
-      );
+      final disabledPlayer = FastLottiePlayer(composition, mode: FastLottieRenderMode.raster(cache: disabledCache));
       try {
         _record(disabledPlayer, 0);
         await _drain(tester, disabledCache);
@@ -163,7 +160,7 @@ void main() {
       }
 
       final cache = FastLottieRasterCache(framesPerStrip: 4, workerCount: 1);
-      final player = FastLottiePlayer(composition, rasterCache: cache);
+      final player = FastLottiePlayer(composition, mode: FastLottieRenderMode.raster(cache: cache));
       addTearDown(() {
         player.dispose();
         cache.dispose();
@@ -216,7 +213,7 @@ void main() {
     (tester) async {
       final comp = FastLottieComposition.fromJson(fixture('icon')..['op'] = 10);
       final cache = FastLottieRasterCache(framesPerStrip: 4, workerCount: 1);
-      final player = FastLottiePlayer(comp, rasterCache: cache);
+      final player = FastLottiePlayer(comp, mode: FastLottieRenderMode.raster(cache: cache));
       addTearDown(() {
         player.dispose();
         cache.dispose();
@@ -270,10 +267,9 @@ void main() {
       expect(cache.framesPerStrip, 4);
       final player = FastLottiePlayer(
         comp,
-        rasterCache: cache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: cache),
       );
-      final vector = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final vector = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
       addTearDown(() {
         player.dispose();
         vector.dispose();
@@ -389,10 +385,9 @@ void main() {
       );
       final player = FastLottiePlayer(
         comp,
-        rasterCache: cache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: cache),
       );
-      final vector = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final vector = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
       addTearDown(() {
         player.dispose();
         vector.dispose();
@@ -446,7 +441,7 @@ void main() {
       final json = fixture('icon')..['op'] = 4; // 4 frames <= framesPerStrip 4
       final comp = FastLottieComposition.fromJson(json);
       final cache = FastLottieRasterCache(framesPerStrip: 4, workerCount: 1);
-      final player = FastLottiePlayer(comp, rasterCache: cache);
+      final player = FastLottiePlayer(comp, mode: FastLottieRenderMode.raster(cache: cache));
       addTearDown(() {
         player.dispose();
         cache.dispose();
@@ -481,7 +476,7 @@ void main() {
 
       // Generous budget at 64x64 -> picks adaptive K = 4.
       final generous = FastLottieRasterCache(workerCount: 1);
-      final p1 = FastLottiePlayer(comp, rasterCache: generous);
+      final p1 = FastLottiePlayer(comp, mode: FastLottieRenderMode.raster(cache: generous));
       _record(p1, 0, size: 64);
       expect(generous.debugEntryFramesPerStrip(p1), 4);
       await _drain(tester, generous);
@@ -495,7 +490,7 @@ void main() {
         maximumBytes: twoStrip2Bytes + single64,
         workerCount: 1,
       );
-      final p2 = FastLottiePlayer(comp, rasterCache: tight);
+      final p2 = FastLottiePlayer(comp, mode: FastLottieRenderMode.raster(cache: tight));
       _record(p2, 0, size: 64);
       expect(tight.debugEntryFramesPerStrip(p2), 2);
       await _drain(tester, tight);
@@ -523,7 +518,7 @@ void main() {
         diskCacheDirectory: tempDir.path,
         workerCount: 1,
       );
-      final p1 = FastLottiePlayer(comp1, rasterCache: cache1);
+      final p1 = FastLottiePlayer(comp1, mode: FastLottieRenderMode.raster(cache: cache1));
       for (var f = 0; f < comp1.frameCount; f++) {
         _record(p1, f / comp1.frameCount, size: 48);
         await _drain(tester, cache1);
@@ -540,7 +535,7 @@ void main() {
         diskCacheDirectory: tempDir.path,
         workerCount: 1,
       );
-      final p2 = FastLottiePlayer(comp2, rasterCache: cache2);
+      final p2 = FastLottiePlayer(comp2, mode: FastLottieRenderMode.raster(cache: cache2));
       addTearDown(() {
         p2.dispose();
         cache2.dispose();
@@ -579,8 +574,7 @@ void main() {
                   'k': [(i % 5) / 5.0, i / 12.0, 0.85, 1.0],
                 },
             ),
-            rasterCache: c,
-            cache: FastLottieCache.none,
+            mode: FastLottieRenderMode.raster(cache: c),
           ),
       ];
 
@@ -624,10 +618,7 @@ void main() {
         final frame = 1 / p.composition.frameCount;
         _record(p, frame, size: 32);
         await _drain(tester, warmCache);
-        final vector = FastLottiePlayer(
-          p.composition,
-          cache: FastLottieCache.none,
-        );
+        final vector = FastLottiePlayer(p.composition, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
         final actual = await tester.runAsync(
           () => render(
             (c) => p.draw(c, const ui.Rect.fromLTWH(0, 0, 32, 32), frame),
@@ -684,7 +675,7 @@ void main() {
       for (final frames in [11, 12, 13])
         FastLottiePlayer(
           FastLottieComposition.fromJson(fixture('icon')..['op'] = frames),
-          rasterCache: cache,
+          mode: FastLottieRenderMode.raster(cache: cache),
         ),
     ];
     addTearDown(() {
@@ -758,8 +749,7 @@ void main() {
       );
       final largePlayer = FastLottiePlayer(
         features,
-        rasterCache: cache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: cache),
       );
       _record(largePlayer, 0.25, size: 512);
       await _drain(tester, cache);
@@ -775,8 +765,7 @@ void main() {
           };
         final p = FastLottiePlayer(
           FastLottieComposition.fromJson(json),
-          rasterCache: cache,
-          cache: FastLottieCache.none,
+          mode: FastLottieRenderMode.raster(cache: cache),
         );
         smallPlayers.add(p);
         _record(p, 0.0, size: 48);
@@ -799,10 +788,9 @@ void main() {
       // Verify features accuracy matches vector after scratch shrinking & gradient reuse.
       final featuresCheck = FastLottiePlayer(
         features,
-        rasterCache: cache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: cache),
       );
-      final vector = FastLottiePlayer(features, cache: FastLottieCache.none);
+      final vector = FastLottiePlayer(features, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
       addTearDown(() {
         featuresCheck.dispose();
         vector.dispose();
@@ -849,18 +837,15 @@ void main() {
       )..debugFailContentKey = corrupt.contentKey;
       final failed = FastLottiePlayer(
         corrupt,
-        rasterCache: cache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: cache),
       );
       final sharedFailed = FastLottiePlayer(
         corrupt,
-        rasterCache: cache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: cache),
       );
       final healthy = FastLottiePlayer(
         FastLottieComposition.fromJson(fixture('morph')),
-        rasterCache: cache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: cache),
       );
       addTearDown(() {
         failed.dispose();
@@ -910,9 +895,7 @@ void main() {
       // Its entry should also be removed, even if it was already in the LRU.
       final lateFailure = FastLottiePlayer(
         corrupt,
-        rasterCache: cache,
-        cache: FastLottieCache.none,
-        rasterMode: FastLottieRasterMode.poster,
+        mode: FastLottieRenderMode.poster(cache: cache),
       );
       addTearDown(lateFailure.dispose);
       _record(lateFailure, 0, size: 16);
@@ -1176,10 +1159,9 @@ void main() {
       );
       final player = FastLottiePlayer(
         comp,
-        rasterCache: cache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: cache),
       );
-      final vector = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final vector = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
       addTearDown(() {
         player.dispose();
         vector.dispose();
@@ -1250,13 +1232,9 @@ void main() {
       );
       final coverPlayer = FastLottiePlayer(
         coverComp,
-        rasterCache: coverCache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: coverCache),
       );
-      final coverVector = FastLottiePlayer(
-        coverComp,
-        cache: FastLottieCache.none,
-      );
+      final coverVector = FastLottiePlayer(coverComp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
       addTearDown(() {
         coverPlayer.dispose();
         coverVector.dispose();
@@ -1331,8 +1309,7 @@ void main() {
       );
       final holdPlayer = FastLottiePlayer(
         holdComp,
-        rasterCache: holdCache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: holdCache),
       );
       addTearDown(() {
         holdPlayer.dispose();
@@ -1370,13 +1347,9 @@ void main() {
       );
       final movePlayer = FastLottiePlayer(
         moveComp,
-        rasterCache: moveCache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: moveCache),
       );
-      final moveVector = FastLottiePlayer(
-        moveComp,
-        cache: FastLottieCache.none,
-      );
+      final moveVector = FastLottiePlayer(moveComp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
       addTearDown(() {
         movePlayer.dispose();
         moveVector.dispose();

@@ -384,7 +384,7 @@ def format_report(data: dict) -> str:
         fl_ret = runs["fastlottie_ffi_retained"]["fixtures"]
         tvg_4t = runs["thorvg_4t_smart"]["fixtures"]
         if rltg and tl:
-            lines.append("| Kích thước | `FL Default` (µs) | `FL Uncached` (µs) | `tlottie (Rust)` (µs) | `ThorVG 1T` (µs) | `rlottie (TG)` (µs) | `FL` vs `tlottie` | `FL` vs `ThorVG` | `FL` vs `rlottie` |")
+            lines.append("| Kích thước | `FL Retained` *(opt-in)* (µs) | `FL Uncached` (µs) | `tlottie (Rust)` (µs) | `ThorVG 1T` (µs) | `rlottie (TG)` (µs) | `FL` vs `tlottie` | `FL` vs `ThorVG` | `FL` vs `rlottie` |")
             lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
             for sz in SIZES:
                 k = f"{sz}x{sz}"
@@ -640,7 +640,9 @@ def main():
 
     fl_dump = DUMPS_DIR / "fastlottie"
     tvg_dump = DUMPS_DIR / "thorvg"
-    for d in (fl_dump, tvg_dump):
+    rltg_dump = DUMPS_DIR / "rlottie_tg"
+    tl_dump = DUMPS_DIR / "tlottie"
+    for d in (fl_dump, tvg_dump, rltg_dump, tl_dump):
         d.mkdir(parents=True, exist_ok=True)
 
     runs = {}
@@ -652,6 +654,26 @@ def main():
         "ThorVG (1T Uncached, EngineOption::None)",
         [tvg_bin, *common_args, "--threads=0", "--smart-render=0", f"--dump-dir={tvg_dump}"],
     )
+    rltg_bin = BUILD_DIR / "bench_rlottie_telegram"
+    if rltg_bin.exists():
+        builds["rlottie_telegram"] = {
+            "binary_bytes": rltg_bin.stat().st_size,
+            "git": git_info(SRC_DIR / "rlottie_telegram"),
+        }
+        runs["rlottie_telegram_1t"] = run_harness(
+            "rlottie (Telegram desktop-app/rlottie 1T)",
+            [rltg_bin, *common_args, f"--dump-dir={rltg_dump}"],
+        )
+    tl_bin = BUILD_DIR / "bench_tlottie"
+    if tl_bin.exists():
+        builds["tlottie"] = {
+            "binary_bytes": tl_bin.stat().st_size,
+            "git": git_info(SRC_DIR / "tlottie"),
+        }
+        runs["tlottie_1t"] = run_harness(
+            "tlottie (dkaraush/tlottie Rust 1T)",
+            [tl_bin, *common_args, f"--dump-dir={tl_dump}"],
+        )
     runs["fastlottie_ffi_retained"] = run_harness(
         "fastlottie (FFI 1T Retained Coverage)",
         [fl_bin, *common_args, "--mode=ffi", "--retain-coverage=1"],
@@ -710,6 +732,10 @@ def main():
     visual_parity = {
         "fastlottie_vs_thorvg": compute_visual_parity(fl_dump, tvg_dump),
     }
+    if rltg_bin.exists():
+        visual_parity["fastlottie_vs_rlottie_telegram"] = compute_visual_parity(fl_dump, rltg_dump)
+    if tl_bin.exists():
+        visual_parity["fastlottie_vs_tlottie"] = compute_visual_parity(fl_dump, tl_dump)
     if (DUMPS_DIR / "dartc_ffi").exists():
         visual_parity["dartc_ffi_vs_fastlottie"] = compute_visual_parity(DUMPS_DIR / "dartc_ffi", fl_dump)
 

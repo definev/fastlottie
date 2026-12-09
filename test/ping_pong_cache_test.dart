@@ -60,10 +60,9 @@ void main() {
       final cache = FastLottieRasterCache(framesPerStrip: 1, workerCount: 2);
       final player = FastLottiePlayer(
         comp,
-        rasterCache: cache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: cache),
       );
-      final vector = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final vector = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
       addTearDown(() {
         player.dispose();
         vector.dispose();
@@ -126,8 +125,8 @@ void main() {
       expect(compA.contentKey, compB.contentKey);
 
       final cache = FastLottieRasterCache(framesPerStrip: 1, workerCount: 2);
-      final pa = FastLottiePlayer(compA, rasterCache: cache);
-      final pb = FastLottiePlayer(compB, rasterCache: cache);
+      final pa = FastLottiePlayer(compA, mode: FastLottieRenderMode.raster(cache: cache));
+      final pb = FastLottiePlayer(compB, mode: FastLottieRenderMode.raster(cache: cache));
       addTearDown(() {
         pa.dispose();
         pb.dispose();
@@ -178,7 +177,7 @@ void main() {
         diskCacheDirectory: tempDir.path,
         workerCount: 2,
       );
-      final p1 = FastLottiePlayer(comp1, rasterCache: cache1);
+      final p1 = FastLottiePlayer(comp1, mode: FastLottieRenderMode.raster(cache: cache1));
       for (var i = 0; i < total; i++) {
         _record(p1, i / total, size: 48);
         await _drainPingPong(tester, cache1);
@@ -212,7 +211,7 @@ void main() {
         diskCacheDirectory: tempDir.path,
         workerCount: 2,
       );
-      final p2 = FastLottiePlayer(comp2, rasterCache: cache2);
+      final p2 = FastLottiePlayer(comp2, mode: FastLottieRenderMode.raster(cache: cache2));
       addTearDown(() {
         p2.dispose();
         cache2.dispose();
@@ -243,7 +242,7 @@ void main() {
       diskCacheDirectory: tempDir.path,
       workerCount: 1,
     );
-    final p1 = FastLottiePlayer(comp1, rasterCache: cache1);
+    final p1 = FastLottiePlayer(comp1, mode: FastLottieRenderMode.raster(cache: cache1));
     _record(p1, 0, size: 40);
     await _drainPingPong(tester, cache1);
     expect(cache1.diskBytes, greaterThan(0));
@@ -266,8 +265,8 @@ void main() {
       diskCacheDirectory: tempDir.path,
       workerCount: 1,
     );
-    final p2 = FastLottiePlayer(comp2, rasterCache: cache2);
-    final vector = FastLottiePlayer(comp2, cache: FastLottieCache.none);
+    final p2 = FastLottiePlayer(comp2, mode: FastLottieRenderMode.raster(cache: cache2));
+    final vector = FastLottiePlayer(comp2, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
     addTearDown(() {
       p2.dispose();
       vector.dispose();
@@ -317,7 +316,7 @@ void main() {
         maximumCompressedMemoryBytes: 64 * 1024,
         workerCount: 1,
       );
-      final pProbe = FastLottiePlayer(compA, rasterCache: probeCache);
+      final pProbe = FastLottiePlayer(compA, mode: FastLottieRenderMode.raster(cache: probeCache));
       for (var i = 0; i < compA.frameCount; i++) {
         _record(pProbe, i / compA.frameCount, size: 48);
         await _drainPingPong(tester, probeCache);
@@ -336,9 +335,9 @@ void main() {
         maximumCompressedMemoryBytes: 4 * 1024,
         workerCount: 2,
       );
-      final pa = FastLottiePlayer(compA, rasterCache: tightCache);
-      final pb = FastLottiePlayer(compB, rasterCache: tightCache);
-      final pc = FastLottiePlayer(compC, rasterCache: tightCache);
+      final pa = FastLottiePlayer(compA, mode: FastLottieRenderMode.raster(cache: tightCache));
+      final pb = FastLottiePlayer(compB, mode: FastLottieRenderMode.raster(cache: tightCache));
+      final pc = FastLottiePlayer(compC, mode: FastLottieRenderMode.raster(cache: tightCache));
       addTearDown(() {
         pa.dispose();
         pb.dispose();
@@ -413,15 +412,13 @@ void main() {
       );
       final posterPlayer = FastLottiePlayer(
         comp,
-        rasterCache: cache,
-        rasterMode: FastLottieRasterMode.poster,
+        mode: FastLottieRenderMode.poster(cache: cache),
       );
       final halfRatePlayer = FastLottiePlayer(
         comp,
-        rasterCache: cache,
-        maximumFrameRate: 30,
+        mode: FastLottieRenderMode.raster(cache: cache, maximumFrameRate: 30),
       );
-      final fullRatePlayer = FastLottiePlayer(comp, rasterCache: cache);
+      final fullRatePlayer = FastLottiePlayer(comp, mode: FastLottieRenderMode.raster(cache: cache));
       addTearDown(() {
         posterPlayer.dispose();
         halfRatePlayer.dispose();
@@ -466,7 +463,7 @@ void main() {
       for (final name in ['icon', 'features', 'many_shapes'])
         FastLottiePlayer(
           FastLottieComposition.fromJson(fixture(name)..['op'] = 12),
-          rasterCache: cache,
+          mode: FastLottieRenderMode.raster(cache: cache),
         ),
     ];
     addTearDown(() {
@@ -504,9 +501,9 @@ void main() {
         maximumPendingFrames: 1,
         workerCount: 1,
       );
-      final pa = FastLottiePlayer(compA, rasterCache: cache);
-      final pb = FastLottiePlayer(compB, rasterCache: cache);
-      final pc = FastLottiePlayer(compC, rasterCache: cache);
+      final pa = FastLottiePlayer(compA, mode: FastLottieRenderMode.raster(cache: cache));
+      final pb = FastLottiePlayer(compB, mode: FastLottieRenderMode.raster(cache: cache));
+      final pc = FastLottiePlayer(compC, mode: FastLottieRenderMode.raster(cache: cache));
       addTearDown(() {
         pa.dispose();
         pb.dispose();
@@ -668,7 +665,7 @@ void main() {
         workerCount: 1,
         allowUiVectorFallback: false,
       );
-      final player = FastLottiePlayer(comp, rasterCache: cache);
+      final player = FastLottiePlayer(comp, mode: FastLottieRenderMode.raster(cache: cache));
       addTearDown(() {
         player.dispose();
         cache.dispose();

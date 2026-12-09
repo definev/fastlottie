@@ -34,7 +34,7 @@ void main() {
       const rect = Rect.fromLTWH(0, 0, size * 1.0, size * 1.0);
       final duration = comp.endFrame - comp.startFrame;
 
-      final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
       final session = FastLottieSoftwareSession(
         comp,
         pixelWidth: size,

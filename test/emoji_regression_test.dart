@@ -16,7 +16,7 @@ void main() {
   test('anxious face keeps its eyes, eyebrows and mouth', () async {
     final file = File('$tgsCorpusPath/NotoEmoji/emoji_u1f630.tgs');
     final comp = FastLottieComposition.fromBytes(file.readAsBytesSync());
-    final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+    final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
     final software = FastLottieSoftwareSession(
       comp,
       pixelWidth: size,
@@ -59,7 +59,7 @@ void main() {
       () async {
         final file = File('$tgsCorpusPath/NotoEmoji/emoji_u$code.tgs');
         final comp = FastLottieComposition.fromBytes(file.readAsBytesSync());
-        final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+        final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
         addTearDown(player.dispose);
         final session = FastLottieSoftwareSession(
           comp,

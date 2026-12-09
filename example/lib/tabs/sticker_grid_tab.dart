@@ -32,7 +32,7 @@ class _StickerGridTabState extends State<StickerGridTab> {
   bool _dedupPackMode = false;
   double _resolutionScale = 1.0;
   double? _maxFrameRate;
-  FastLottieRasterMode _rasterMode = FastLottieRasterMode.animation;
+  bool _posterMode = false;
 
   @override
   void dispose() {
@@ -133,21 +133,15 @@ class _StickerGridTabState extends State<StickerGridTab> {
                       setState(() => _maxFrameRate = value);
                     },
                   ),
-                  _LabeledSegmentedControl<FastLottieRasterMode>(
+                  _LabeledSegmentedControl<bool>(
                     label: 'Mode',
-                    selected: _rasterMode,
+                    selected: _posterMode,
                     segments: const [
-                      ButtonSegment(
-                        value: FastLottieRasterMode.animation,
-                        label: Text('Animate'),
-                      ),
-                      ButtonSegment(
-                        value: FastLottieRasterMode.poster,
-                        label: Text('Poster'),
-                      ),
+                      ButtonSegment(value: false, label: Text('Animate')),
+                      ButtonSegment(value: true, label: Text('Poster')),
                     ],
                     onSelected: (value) {
-                      setState(() => _rasterMode = value);
+                      setState(() => _posterMode = value);
                     },
                   ),
                   TextButton.icon(
@@ -198,10 +192,16 @@ class _StickerGridTabState extends State<StickerGridTab> {
               return _GridTileCard(
                 key: ValueKey('${sample.id}_$index'),
                 sample: sample,
-                rasterCache: _rasterCache,
-                resolutionScale: _resolutionScale,
-                maximumFrameRate: _maxFrameRate,
-                rasterMode: _rasterMode,
+                mode: _posterMode
+                    ? FastLottieRenderMode.poster(
+                        cache: _rasterCache,
+                        resolutionScale: _resolutionScale,
+                      )
+                    : FastLottieRenderMode.raster(
+                        cache: _rasterCache,
+                        resolutionScale: _resolutionScale,
+                        maximumFrameRate: _maxFrameRate,
+                      ),
               );
             },
           ),
@@ -250,17 +250,11 @@ class _GridTileCard extends StatelessWidget {
   const _GridTileCard({
     super.key,
     required this.sample,
-    required this.rasterCache,
-    required this.resolutionScale,
-    required this.maximumFrameRate,
-    required this.rasterMode,
+    required this.mode,
   });
 
   final SampleAnimation sample;
-  final FastLottieRasterCache rasterCache;
-  final double resolutionScale;
-  final double? maximumFrameRate;
-  final FastLottieRasterMode rasterMode;
+  final FastLottieRenderMode mode;
 
   @override
   Widget build(BuildContext context) {
@@ -285,10 +279,7 @@ class _GridTileCard extends StatelessWidget {
                   sample.assetPath,
                   width: 84,
                   height: 84,
-                  rasterCache: rasterCache,
-                  resolutionScale: resolutionScale,
-                  maximumFrameRate: maximumFrameRate,
-                  rasterMode: rasterMode,
+                  mode: mode,
                   semanticLabel: sample.title,
                 ),
               ),

@@ -28,13 +28,11 @@ void main() {
     addTearDown(pictures.dispose);
     addTearDown(progress.dispose);
 
-    Widget view(FastLottieRenderMode mode, {bool frameRate = true}) => _host(
+    Widget view(FastLottieRenderMode mode) => _host(
       FastLottie(
         composition: composition,
         controller: progress,
         mode: mode,
-        rasterCache: raster,
-        useFrameRate: frameRate,
         width: 64,
       ),
     );
@@ -46,17 +44,12 @@ void main() {
     expect(pictures.cachedFrames, greaterThan(0));
 
     await tester.pumpWidget(
-      view(
-        FastLottieRenderMode.raster(rasterCache: raster, maximumFrameRate: 15),
-        frameRate: false,
-      ),
+      view(FastLottieRenderMode.raster(cache: raster, maximumFrameRate: 15)),
     );
     expect(raster.workerDispatches, 1);
     await drain(tester, raster);
 
-    await tester.pumpWidget(
-      view(FastLottieRenderMode.poster(rasterCache: raster)),
-    );
+    await tester.pumpWidget(view(FastLottieRenderMode.poster(cache: raster)));
     await drain(tester, raster);
     final jobs = raster.workerDispatches;
     final hits = raster.hits;
@@ -68,6 +61,191 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  test('FastLottieRenderMode equality and hashCode', () {
+    final rasterA = FastLottieRasterCache(workerCount: 1);
+    final rasterB = FastLottieRasterCache(workerCount: 1);
+    final picturesA = FastLottiePictureCache();
+    final picturesB = FastLottiePictureCache();
+    addTearDown(() {
+      rasterA.dispose();
+      rasterB.dispose();
+      picturesA.dispose();
+      picturesB.dispose();
+    });
+
+    expect(
+      const FastLottieRenderMode.raster(),
+      const FastLottieRenderMode.raster(),
+    );
+    expect(
+      const FastLottieRenderMode.raster().hashCode,
+      const FastLottieRenderMode.raster().hashCode,
+    );
+    expect(
+      FastLottieRenderMode.raster(
+        cache: rasterA,
+        resolutionScale: 0.5,
+        maximumFrameRate: 30,
+      ),
+      FastLottieRenderMode.raster(
+        cache: rasterA,
+        resolutionScale: 0.5,
+        maximumFrameRate: 30,
+      ),
+    );
+    expect(
+      FastLottieRenderMode.raster(
+        cache: rasterA,
+        resolutionScale: 0.5,
+        maximumFrameRate: 30,
+      ).hashCode,
+      FastLottieRenderMode.raster(
+        cache: rasterA,
+        resolutionScale: 0.5,
+        maximumFrameRate: 30,
+      ).hashCode,
+    );
+    expect(
+      FastLottieRenderMode.raster(cache: rasterA),
+      isNot(FastLottieRenderMode.raster(cache: rasterB)),
+    );
+    expect(
+      const FastLottieRenderMode.raster(resolutionScale: 0.5),
+      isNot(const FastLottieRenderMode.raster(resolutionScale: 1.0)),
+    );
+    expect(
+      const FastLottieRenderMode.raster(maximumFrameRate: 30),
+      isNot(const FastLottieRenderMode.raster(maximumFrameRate: 60)),
+    );
+
+    expect(
+      const FastLottieRenderMode.poster(),
+      const FastLottieRenderMode.poster(),
+    );
+    expect(
+      const FastLottieRenderMode.poster().hashCode,
+      const FastLottieRenderMode.poster().hashCode,
+    );
+    expect(
+      FastLottieRenderMode.poster(cache: rasterA, resolutionScale: 0.5),
+      FastLottieRenderMode.poster(cache: rasterA, resolutionScale: 0.5),
+    );
+    expect(
+      FastLottieRenderMode.poster(cache: rasterA, resolutionScale: 0.5).hashCode,
+      FastLottieRenderMode.poster(cache: rasterA, resolutionScale: 0.5).hashCode,
+    );
+    expect(
+      FastLottieRenderMode.poster(cache: rasterA),
+      isNot(FastLottieRenderMode.poster(cache: rasterB)),
+    );
+    expect(
+      const FastLottieRenderMode.poster(),
+      isNot(const FastLottieRenderMode.raster()),
+    );
+
+    expect(
+      const FastLottieRenderMode.vector(),
+      const FastLottieRenderMode.vector(),
+    );
+    expect(
+      const FastLottieRenderMode.vector().hashCode,
+      const FastLottieRenderMode.vector().hashCode,
+    );
+    expect(
+      FastLottieRenderMode.vector(
+        cache: FastLottieCache.none,
+        pictureCache: picturesA,
+        useFrameRate: false,
+      ),
+      FastLottieRenderMode.vector(
+        cache: FastLottieCache.none,
+        pictureCache: picturesA,
+        useFrameRate: false,
+      ),
+    );
+    expect(
+      FastLottieRenderMode.vector(
+        cache: FastLottieCache.none,
+        pictureCache: picturesA,
+        useFrameRate: false,
+      ).hashCode,
+      FastLottieRenderMode.vector(
+        cache: FastLottieCache.none,
+        pictureCache: picturesA,
+        useFrameRate: false,
+      ).hashCode,
+    );
+    expect(
+      FastLottieRenderMode.vector(pictureCache: picturesA),
+      isNot(FastLottieRenderMode.vector(pictureCache: picturesB)),
+    );
+    expect(
+      const FastLottieRenderMode.vector(useFrameRate: false),
+      isNot(const FastLottieRenderMode.vector(useFrameRate: true)),
+    );
+    expect(
+      const FastLottieRenderMode.vector(),
+      isNot(const FastLottieRenderMode.raster()),
+    );
+  });
+
+  testWidgets(
+    'FastLottieRenderMode.vector(useFrameRate: false) disables frame-rate snapping',
+    (tester) async {
+      final composition = FastLottieComposition.fromJson(fixture('icon'));
+      final pictures = FastLottiePictureCache();
+      addTearDown(pictures.dispose);
+
+      await tester.pumpWidget(
+        _host(
+          FastLottie(
+            composition: composition,
+            controller: const AlwaysStoppedAnimation<double>(0.25),
+            mode: FastLottieRenderMode.vector(
+              pictureCache: pictures,
+              useFrameRate: false,
+            ),
+            width: 64,
+          ),
+        ),
+      );
+      // Continuous progress (useFrameRate: false) bypasses discrete picture caching.
+      expect(pictures.cachedFrames, 0);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'FastLottiePlayer acquires and releases DefaultRasterCacheScope for raster() and poster() without cache',
+    (tester) async {
+      final composition = FastLottieComposition.fromJson(fixture('icon'));
+      expect(FastLottieRasterCache.debugSharedDefaultCache, isNull);
+
+      final rasterPlayer = FastLottiePlayer(
+        composition,
+        mode: const FastLottieRenderMode.raster(),
+      );
+      final shared = FastLottieRasterCache.debugSharedDefaultCache;
+      expect(shared, isNotNull);
+      expect(rasterPlayer.rasterCache, same(shared));
+      expect(rasterPlayer.isPoster, isFalse);
+
+      final posterPlayer = FastLottiePlayer(
+        composition,
+        mode: const FastLottieRenderMode.poster(),
+      );
+      expect(posterPlayer.rasterCache, same(shared));
+      expect(posterPlayer.isPoster, isTrue);
+
+      rasterPlayer.dispose();
+      expect(FastLottieRasterCache.debugSharedDefaultCache, same(shared));
+
+      posterPlayer.dispose();
+      expect(FastLottieRasterCache.debugSharedDefaultCache, isNull);
+    },
+  );
+
   testWidgets(
     'offscreen FastLottie and FastLottieView do not implicitly prewarm workers or allocate textures',
     (tester) async {
@@ -77,7 +255,7 @@ void main() {
         maximumDiskBytes: 0,
         framesPerStrip: 2,
       );
-      final viewPlayer = FastLottiePlayer(comp, rasterCache: cache);
+      final viewPlayer = FastLottiePlayer(comp, mode: FastLottieRenderMode.raster(cache: cache));
       addTearDown(() {
         viewPlayer.dispose();
         cache.dispose();
@@ -101,7 +279,7 @@ void main() {
                         Expanded(
                           child: FastLottie(
                             composition: comp,
-                            rasterCache: cache,
+                            mode: FastLottieRenderMode.raster(cache: cache),
                             animate: false,
                           ),
                         ),
@@ -115,7 +293,7 @@ void main() {
                       composition: comp,
                       width: double.infinity,
                       height: double.infinity,
-                      rasterCache: cache,
+                      mode: FastLottieRenderMode.raster(cache: cache),
                       animate: false,
                     ),
                   ),
@@ -165,7 +343,7 @@ void main() {
                   child: FastLottie(
                     composition: comp,
                     controller: const AlwaysStoppedAnimation<double>(0.6),
-                    rasterCache: cache,
+                    mode: FastLottieRenderMode.raster(cache: cache),
                   ),
                 ),
               ],
@@ -197,7 +375,7 @@ void main() {
               composition: comp,
               width: double.infinity,
               height: double.infinity,
-              rasterCache: cache2,
+              mode: FastLottieRenderMode.raster(cache: cache2),
               animate: false,
             ),
           ),
@@ -225,7 +403,7 @@ void main() {
                 FastLottie(
                   composition: comp,
                   controller: const AlwaysStoppedAnimation<double>(0.4),
-                  rasterCache: cache3,
+                  mode: FastLottieRenderMode.raster(cache: cache3),
                 ),
               ],
             ),
@@ -248,7 +426,7 @@ void main() {
       maximumDiskBytes: 0,
       framesPerStrip: 2,
     );
-    final player = FastLottiePlayer(comp, rasterCache: cache);
+    final player = FastLottiePlayer(comp, mode: FastLottieRenderMode.raster(cache: cache));
     addTearDown(() {
       player.dispose();
       cache.dispose();
@@ -287,7 +465,7 @@ void main() {
             composition: comp,
             width: 48,
             height: 48,
-            usePipeline: false,
+            mode: const FastLottieRenderMode.vector(),
             repaintBoundary: boundary,
           ),
         ),
@@ -355,7 +533,7 @@ void main() {
       }
 
       // 1. Vector path with BoxFit.cover at two different offsets.
-      final vecPlayer = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final vecPlayer = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
       addTearDown(vecPlayer.dispose);
       final vec1 = await tester.runAsync(
         () => snapshot(
@@ -402,7 +580,7 @@ void main() {
                     width: 64,
                     height: 48,
                     fit: BoxFit.cover,
-                    rasterCache: cache,
+                    mode: FastLottieRenderMode.raster(cache: cache),
                   ),
                 ),
               ),

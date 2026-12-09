@@ -40,7 +40,10 @@ FastLottiePlaybackScope(
       : nearViewport
           ? FastLottiePlayback.prewarm
           : FastLottiePlayback.hidden,
-  child: FastLottie(composition: composition, rasterCache: cache),
+  child: FastLottie(
+    composition: composition,
+    mode: FastLottieRenderMode.raster(cache: cache),
+  ),
 );
 ```
 

@@ -18,11 +18,11 @@ changing your animation assets.
 
 ## Mode Details & Trade-offs
 
-Pass `mode` to `FastLottie`, `FastLottie.asset`, `FastLottie.bytes`, or
-`FastLottie.network`. An explicit mode supplies the renderer and its cache
-settings. Widgets that omit `mode` continue to use the existing individual
-options. Raster and poster sample authored frames, and vector mode follows
-`useFrameRate`.
+Pass `mode` to `FastLottie`, `FastLottie.asset`, `FastLottie.bytes`,
+`FastLottie.network`, or `FastLottiePlayer`. Widgets default to
+`FastLottieRenderMode.raster()`, while `FastLottiePlayer` defaults to
+`FastLottieRenderMode.vector()`. Raster and poster modes sample authored frames;
+vector mode accepts `useFrameRate: false` for arbitrary subframe interpolation.
 
 ### 1. Shared Raster Pipeline (`FastLottieRenderMode.raster`)
 
@@ -34,7 +34,7 @@ chat reactions, and scrolling lists.
 - **Tuning knobs:**
   - `resolutionScale` (`<= 1.0`): Lower to `0.5`–`0.75` on small thumbnails to cut pixel budget quadratically (`0.5` scale = `0.25×` pixels).
   - `maximumFrameRate`: Cap sampling rate (e.g. `24` or `30`) for dense grids without slowing playback speed.
-  - `rasterCache`: Supply a dedicated `FastLottieRasterCache` to isolate a dense picker's `maximumBytes` budget or attach a `diskCacheDirectory`.
+  - `cache`: Supply a dedicated `FastLottieRasterCache` to isolate a dense picker's `maximumBytes` budget or attach a `diskCacheDirectory`.
 - **When to switch away:** When the widget resizes continuously (e.g. interactive pinch-to-zoom) or renders at very large screen sizes where pixel upload cost exceeds vector drawing cost.
 
 ---
@@ -50,8 +50,8 @@ FastLottie(
   width: 64,
   height: 64,
   mode: isSelected
-      ? FastLottieRenderMode.raster(rasterCache: pickerCache)
-      : FastLottieRenderMode.poster(rasterCache: pickerCache),
+      ? FastLottieRenderMode.raster(cache: pickerCache)
+      : FastLottieRenderMode.poster(cache: pickerCache),
 );
 ```
 
@@ -91,10 +91,7 @@ Sub-options inside Vector Playback:
 | :--- | :--- | :--- |
 | **Per-player vector cache** *(default)* | `FastLottieRenderMode.vector()` | Caches recorded `ui.Picture` objects locally (up to `maximumFrames: 120`, `maximumCommands: 100000`). Discards on dispose. |
 | **Shared `FastLottiePictureCache`** | `FastLottieRenderMode.vector(pictureCache: sharedPictures)` | Shares recorded `ui.Picture` frames across identical compositions and keeps them warm (LRU) across widget mount/unmount cycles. Owner must call `sharedPictures.dispose()`. |
-| **Direct uncached vector** | `FastLottieRenderMode.vector(cache: FastLottieCache.none)` or `useFrameRate: false` with vector mode | Draws directly on each frame. Use `useFrameRate: false` with an `AnimationController` for subframe scrubbing. |
-
-With the individual widget options, `cache: FastLottieCache.none` disables the
-default raster pipeline when `rasterCache` is omitted.
+| **Direct uncached vector** | `FastLottieRenderMode.vector(cache: FastLottieCache.none)` or `FastLottieRenderMode.vector(useFrameRate: false)` | Draws directly on each frame. Use `useFrameRate: false` with an `AnimationController` for subframe scrubbing. |
 
 ---
 
@@ -159,21 +156,16 @@ player.draw(
 );
 ```
 
-- Attach `rasterCache` to `FastLottiePlayer(...)` if you want off-UI rasterization behind your custom canvas draw calls; omit `rasterCache` for direct vector/picture drawing.
+- Construct `FastLottiePlayer(composition, mode: FastLottieRenderMode.raster(cache: myCache))` if you want off-UI rasterization behind your custom canvas draw calls; omit `mode` (defaults to `FastLottieRenderMode.vector()`) for direct vector/picture drawing. Passing `FastLottieRenderMode.raster()` without `cache` acquires the default shared raster cache and releases it on `player.dispose()`.
 - If using direct vector mode from a preloaded `FastLottieComposition`, pass `prepareForVector: true` when calling `loadAsset` / `fromBytesAsync`.
 - `FastLottiePlayer` is stateful—never share one `FastLottiePlayer` instance across multiple simultaneous animations at different sizes or states, and always call `player.dispose()` when done.
 
 ---
 
-## Parameter Reference Summary
+## `FastLottieRenderMode` Reference Summary
 
-| Parameter | Default | Role |
+| Variant | Parameters | Role |
 | :--- | :--- | :--- |
-| `usePipeline` | `true` | Enables the default shared off-UI raster pipeline when `rasterCache` is omitted. |
-| `rasterCache` | `null` | Supplies a custom `FastLottieRasterCache` (overrides default shared pipeline). |
-| `rasterMode` | `animation` | Chooses full animation vs frame-0 `poster` in shared raster caches. |
-| `resolutionScale` | `null` (`1.0`) | Scales raster pixel resolution relative to `logicalSize × devicePixelRatio`. |
-| `maximumFrameRate` | `null` (source FPS) | Caps raster timeline sampling frequency without changing playback duration. |
-| `pictureCache` | `null` | Shares vector `ui.Picture` frames across `usePipeline: false` players. |
-| `cache` | `FastLottieCache()` | Sets per-player vector picture limits (`none` disables caching). |
-| `useFrameRate` | `true` | Quantizes to authored FPS when `true`; enables subframe vector evaluation when `false`. |
+| `FastLottieRenderMode.raster(...)` *(widget default)* | `cache`, `resolutionScale`, `maximumFrameRate` | Shared off-UI raster pipeline (`cache: null` uses the default shared cache). |
+| `FastLottieRenderMode.poster(...)` | `cache`, `resolutionScale` | Holds frame 0 in a shared raster cache (`cache: null` uses the default shared cache). |
+| `FastLottieRenderMode.vector(...)` *(player default)* | `cache`, `pictureCache`, `useFrameRate` | Direct Canvas vector rendering with optional local/shared `ui.Picture` cache and subframe support (`useFrameRate: false`). |

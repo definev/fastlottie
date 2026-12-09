@@ -19,8 +19,7 @@ void main() {
     );
     final player = FastLottiePlayer(
       comp,
-      rasterCache: cache,
-      cache: FastLottieCache.none,
+      mode: FastLottieRenderMode.raster(cache: cache),
     );
     final controller = AnimationController(
       vsync: tester,
@@ -77,7 +76,7 @@ void main() {
     tester,
   ) async {
     final comp = FastLottieComposition.fromJson(fixture('icon'));
-    final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+    final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
     final controller = AnimationController(
       vsync: tester,
       duration: comp.duration,
@@ -173,8 +172,7 @@ void main() {
     final cache = FastLottieRasterCache(framesPerStrip: 1, workerCount: 2);
     final first = FastLottiePlayer(
       c!,
-      rasterCache: cache,
-      cache: FastLottieCache.none,
+      mode: FastLottieRenderMode.raster(cache: cache),
     );
     record(first, .2);
     expect(first.debugHasScene, isTrue);
@@ -182,8 +180,7 @@ void main() {
     first.dispose();
     final next = FastLottiePlayer(
       c,
-      rasterCache: cache,
-      cache: FastLottieCache.none,
+      mode: FastLottieRenderMode.raster(cache: cache),
     );
     final hitsBefore = cache.hits;
     record(next, .2);
@@ -203,8 +200,7 @@ void main() {
       final cache = FastLottieRasterCache(workerCount: 2);
       final player = FastLottiePlayer(
         c!,
-        rasterCache: cache,
-        cache: FastLottieCache.none,
+        mode: FastLottieRenderMode.raster(cache: cache),
       );
       addTearDown(() {
         player.dispose();

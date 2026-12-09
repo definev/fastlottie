@@ -79,7 +79,7 @@ void main() {
             width: width,
             height: 30,
             animate: false,
-            usePipeline: false,
+            mode: const FastLottieRenderMode.vector(),
             placeholderBuilder: _placeholder,
           ),
         ),
@@ -125,7 +125,7 @@ void main() {
               'sticker.tgs',
               bundle: override,
               animate: false,
-              usePipeline: false,
+              mode: const FastLottieRenderMode.vector(),
               placeholderBuilder: _placeholder,
               errorBuilder: (context, error, reload) {
                 retry = reload;
@@ -165,7 +165,7 @@ void main() {
         source,
         width: width,
         animate: false,
-        usePipeline: false,
+        mode: const FastLottieRenderMode.vector(),
         placeholderBuilder: _placeholder,
         errorBuilder: (context, error, retry) => const SizedBox(key: _failed),
       ),

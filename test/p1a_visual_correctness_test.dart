@@ -203,7 +203,7 @@ _renderAllBackends(
     pixelHeight: size,
     preferNative: false,
   );
-  final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+  final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
   try {
     final nativePx = Uint32List.fromList(native.renderFrame(frame));
     final dartPx = Uint32List.fromList(dart.renderFrame(frame));
