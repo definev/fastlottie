@@ -589,6 +589,63 @@ class RasterWorkspace {
     }
   }
 
+  bool _tilePushGradient(
+    PolyPath path,
+    bool evenOdd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    NativePixelBuffer lut,
+    bool lutIsStatic,
+    int opacity,
+    bool radial,
+    double ia,
+    double ib,
+    double ic,
+    double id,
+    double itx,
+    double ity,
+    double sx,
+    double sy,
+    double ex,
+    double ey,
+  ) {
+    final tile = _tileEngine;
+    if (tile == null || opacity <= 0) return false;
+    if (path.vertexCount > 4096 || path.contourCount > 256) {
+      _usedLargeNativeGeometry = true;
+    }
+    final res = tile.pushGradient(
+      path.vx,
+      path.vy,
+      path.contourStart,
+      path.contourEnd,
+      path.vertexCount,
+      path.contourCount,
+      x0,
+      y0,
+      x1,
+      y1,
+      evenOdd,
+      lut,
+      lutIsStatic,
+      opacity,
+      radial,
+      ia,
+      ib,
+      ic,
+      id,
+      itx,
+      ity,
+      sx,
+      sy,
+      ex,
+      ey,
+    );
+    return res >= 0;
+  }
+
   void _rasterize(
     PolyPath path,
     bool evenOdd,
@@ -1387,11 +1444,16 @@ class RasterWorkspace {
     _staticTrimMetrics.removeWhere(
       (_, entry) => identical(entry.scene, compiler),
     );
+    var removedStaticLut = false;
     _staticGradientLuts.removeWhere((_, entry) {
       if (!identical(entry.scene, compiler)) return false;
+      removedStaticLut = true;
       entry.value.dispose();
       return true;
     });
+    if (removedStaticLut) {
+      _invalidateTileTemporal();
+    }
     _dynamicGradientLuts.removeWhere((_, bucket) {
       for (var i = bucket.length - 1; i >= 0; i--) {
         if (identical(bucket[i].scene, compiler)) {
@@ -1469,6 +1531,7 @@ class RasterWorkspace {
     if (native != null && (aggressive || native.hasOversizedScratch)) {
       native.trimIfOversized();
     }
+    _tileEngine?.trimIfOversized(aggressive: aggressive);
     if (aggressive) {
       _scratchGradientLut?.dispose();
       _scratchGradientLut = null;

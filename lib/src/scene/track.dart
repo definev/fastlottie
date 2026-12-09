@@ -3,9 +3,20 @@ import 'dart:typed_data';
 
 const _isWeb = bool.fromEnvironment('dart.library.js_interop');
 
+/// Shared per-scene easing control table (`[x1, y1, x2, y2, ...]`).
+/// Deduplicates identical cubic-bezier easing curves across all tracks in a
+/// compiled scene while preserving exact Float64 precision.
+final class EasingTable {
+  EasingTable(this.data);
+  static final EasingTable empty = EasingTable(Float64List(0));
+  Float64List data;
+}
+
 /// Shared compiled keyframes. Search touches only [times]; interpolation reads
-/// one contiguous vector pair. Metadata is stored in three Int32 columns:
-/// flags/ease counts, resolved end offsets, and easing offsets.
+/// one contiguous vector pair. Metadata is stored either in compact 1-Int32
+/// format (`(easeIdx << 8) | (easeCount << 4) | flags`) when there are no
+/// explicit end overrides, or in 3 Int32 columns (`flags`, `endOffset`,
+/// `easeOffset`).
 /// Values stay component-interleaved because consumers use the whole vector.
 class Keyframes {
   factory Keyframes(
@@ -14,11 +25,15 @@ class Keyframes {
     int stride,
     Int32List metadata,
     Float32List values,
-    Float64List easing,
+    EasingTable easingTable,
     Float32List? tangents,
-    bool simd,
-  ) {
-    final finiteSafe = _computeFiniteSafe(values, easing);
+    bool simd, {
+    bool compactMeta = false,
+    bool? easingSafe,
+  }) {
+    final finiteSafe =
+        _valuesSimdSafe(values) &&
+        (easingSafe ?? _easingSafe(easingTable.data));
     final simdVals =
         simd &&
             !_isWeb &&
@@ -36,10 +51,11 @@ class Keyframes {
       stride,
       metadata,
       values,
-      easing,
+      easingTable,
       tangents,
       finiteSafe,
       simdVals,
+      compactMeta,
     );
   }
 
@@ -49,10 +65,11 @@ class Keyframes {
     this.stride,
     this.metadata,
     this.values,
-    this.easing,
+    this._easingTable,
     this.tangents,
     this.isFiniteSafe,
     this.simdValues,
+    this._compactMeta,
   ) : _spatial = tangents == null || width < 2
           ? null
           : List<_SpatialCurve?>.filled(times.length, null);
@@ -98,9 +115,6 @@ class Keyframes {
     return true;
   }
 
-  static bool _computeFiniteSafe(Float32List values, Float64List easing) =>
-      _valuesSimdSafe(values) && _easingSafe(easing);
-
   static final _SpatialCurve _noSpatial = _SpatialCurve._none();
 
   _SpatialCurve? _spatialAt(int key) {
@@ -130,23 +144,40 @@ class Keyframes {
   final int width, stride;
   final Int32List metadata;
   final Float32List values;
-  final Float64List easing;
+  final EasingTable _easingTable;
+  Float64List get easing => _easingTable.data;
   final Float32List? tangents;
   final List<_SpatialCurve?>? _spatial;
   final bool isFiniteSafe;
   final Float32x4List? simdValues;
+  final bool _compactMeta;
   int get count => times.length;
+  @pragma('vm:prefer-inline')
   bool isHold(int key) => metadata[key] & holdFlag != 0;
+  @pragma('vm:prefer-inline')
   bool hasEnd(int key) => metadata[key] & endFlag != 0;
+  @pragma('vm:prefer-inline')
   bool hasTangents(int key) => metadata[key] & tangentFlag != 0;
-  int endOffset(int key) => metadata[count + key];
-  int easeOffset(int key) => metadata[2 * count + key];
-  int easeCount(int key) => metadata[key] >> 4;
+  @pragma('vm:prefer-inline')
+  int endOffset(int key) {
+    if (_compactMeta) {
+      final next = key + 1;
+      return (next < count ? next : count - 1) * stride;
+    }
+    return metadata[count + key];
+  }
+
+  @pragma('vm:prefer-inline')
+  int easeOffset(int key) =>
+      _compactMeta ? ((metadata[key] >>> 8) << 2) : metadata[2 * count + key];
+  @pragma('vm:prefer-inline')
+  int easeCount(int key) =>
+      _compactMeta ? ((metadata[key] >> 4) & 0xF) : (metadata[key] >> 4);
 
   double ease(int index, double x) {
     if (x <= 0.0) return 0.0;
     if (x >= 1.0) return 1.0;
-    final controls = easing;
+    final controls = _easingTable.data;
     final x1 = controls[index], y1 = controls[index + 1];
     final x2 = controls[index + 2], y2 = controls[index + 3];
     if (x1 == y1 && x2 == y2) return x;
@@ -198,7 +229,6 @@ class Track {
     return value.isNaN ? start : value;
   }
 
-  static final Float32List _emptyOutput = Float32List(0);
   static final Track zero = Track.constantValues(Float32List.fromList([0.0]));
   static final Track one = Track.constantValues(Float32List.fromList([1.0]));
   static final Track hundred = Track.constantValues(
@@ -231,20 +261,18 @@ class Track {
     : constant = source.constant,
       keyframes = source.keyframes,
       simd = source.simd,
-      output = source.output.isEmpty
-          ? _emptyOutput
-          : Float32List(source.output.length),
+      _output = null,
       gamma = source.gamma;
-  Track.constant(List<double> value)
-    : this.constantValues(Float32List.fromList(value));
-  Track.constantValues(this.constant)
+  Track.constant(List<double> value, {bool gamma = false})
+    : this.constantValues(Float32List.fromList(value), gamma: gamma);
+  Track.constantValues(this.constant, {this.gamma = false})
     : keyframes = null,
       simd = false,
-      output = _emptyOutput;
-  Track.animated(Keyframes data, this.simd)
+      _output = null;
+  Track.animated(Keyframes data, this.simd, {this.gamma = false})
     : constant = null,
       keyframes = data,
-      output = Float32List(data.width);
+      _output = null;
 
   static final Float32List _srgbToLinear = _buildSrgbToLinear();
   static const int _lutSize = 4096;
@@ -287,11 +315,11 @@ class Track {
 
   final Float32List? constant;
   final Keyframes? keyframes;
-  int get valueCount => constant?.length ?? output.length;
+  int get valueCount => constant?.length ?? keyframes!.width;
   final bool simd;
-  final Float32List output;
+  Float32List? _output;
   Float32x4List? _outputSimd;
-  bool gamma = false;
+  bool gamma;
   var _cursor = 0;
   double _last = double.nan;
   bool get isStatic => constant != null;
@@ -301,13 +329,14 @@ class Track {
 
   Float32List at(double frame) {
     if (constant != null) return constant!;
-    if (frame == _last) return output;
+    if (frame == _last) return _output!;
     _last = frame;
     final data = keyframes!;
     final times = data.times;
     final values = data.values;
     final stride = data.stride;
-    final len = output.length;
+    final len = data.width;
+    final output = _output ??= Float32List(len);
     if (frame < times.first) {
       output.setRange(0, len, values);
       return output;
@@ -351,7 +380,7 @@ class Track {
       return output;
     }
     final easeOffset = data.easeOffset(key);
-    final easeCount = flags >> 4;
+    final easeCount = data.easeCount(key);
     final linear = flags & Keyframes.linearFlag != 0;
     final spatial = data._spatialAt(key);
     final t = (linear || (spatial == null && easeCount > 1))

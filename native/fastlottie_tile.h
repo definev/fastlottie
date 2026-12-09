@@ -29,8 +29,20 @@ enum {
   FL_CMD_POLY_XFORM = 0,
   FL_CMD_POLY = 1,
   FL_CMD_BEZIER = 2,
-  FL_CMD_STROKE = 3
+  FL_CMD_STROKE = 3,
+  FL_CMD_GRADIENT = 4
 };
+
+typedef struct {
+  double ia, ib, ic, id, itx, ity;
+  double sx, sy, ex, ey;
+  const uint32_t *borrowed_lut;
+  uint32_t lut_idx;
+  uint32_t opacity;
+  uint8_t radial;
+  uint8_t lut_opaque;
+  uint8_t _pad[6];
+} FLGradPayload;
 
 typedef struct {
   uint64_t h0;
@@ -94,6 +106,21 @@ typedef struct {
   int32_t *stroke_out_s;
   int32_t *stroke_out_e;
   int32_t stroke_out_ccap;
+
+  // Persistent static LUT metadata cache (cleared on invalidate_temporal / aggressive trim).
+  // Pointers borrow Dart's _staticGradientLuts NativePixelBuffers, which flush & invalidate
+  // this cache before any disposal or eviction.
+  const uint32_t *static_lut_ptrs[64];
+  uint64_t static_lut_h0[64];
+  uint64_t static_lut_h1[64];
+  uint8_t static_lut_opaque[64];
+  uint32_t static_lut_count;
+
+  // Per-frame dynamic (copied) 1024-entry gradient LUT pool & reusable span scratch.
+  uint32_t *grad_luts;       // grad_lut_cap * 1024 uint32_t
+  uint32_t grad_lut_count, grad_lut_cap;
+  int32_t *grad_spans;       // grad_span_cap * 2 int32_t
+  int32_t grad_span_cap;
 
   int64_t *prof;
 } FLTileEngine;

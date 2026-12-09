@@ -55,6 +55,18 @@ extern int32_t fl_dense_exec_bezier(
     int32_t stride, const uint64_t *dirty_bits, int32_t dirty_words,
     int64_t *out_edge_ns, int64_t *out_sweep_ns, int do_time);
 
+extern int32_t fl_dense_exec_poly_gradient(
+    void *dense_state, const float *x, const float *y,
+    const int32_t *start, const int32_t *end, int32_t contours,
+    int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t odd,
+    const uint32_t *lut, uint32_t opacity, int32_t radial, int32_t lut_opaque,
+    double ia, double ib, double ic, double id, double itx, double ity,
+    double sx, double sy, double ex, double ey,
+    uint32_t *dst, int32_t dst_len, int32_t origin_x, int32_t origin_y,
+    int32_t stride, const uint64_t *dirty_bits, int32_t dirty_words,
+    int32_t **span_buf_io, int32_t *span_cap_io,
+    int64_t *out_edge_ns, int64_t *out_sweep_ns, int do_time);
+
 extern int64_t fl_expand_stroke(
     const float *sx, const float *sy, int32_t vertices, const int32_t *starts,
     const int32_t *ends, const uint8_t *closed, int32_t contours, double hw,
@@ -189,7 +201,72 @@ FL_EXPORT void fl_tile_free(void *state) {
   free(e->stroke_out_y);
   free(e->stroke_out_s);
   free(e->stroke_out_e);
+  free(e->grad_luts);
+  free(e->grad_spans);
   free(e);
+}
+
+FL_EXPORT void fl_tile_trim(void *state, int32_t max_pixels, int32_t aggressive) {
+  FLTileEngine *e = state;
+  if (!e) return;
+  if (aggressive || e->prev_fb_cap > max_pixels) {
+    free(e->prev_fb);
+    e->prev_fb = NULL;
+    e->prev_fb_cap = 0;
+    e->prev_valid = 0;
+  }
+  if (aggressive || e->arena_cap > (size_t)(256 * 1024)) {
+    free(e->arena);
+    e->arena = NULL;
+    e->arena_cap = 0;
+    e->arena_used = 0;
+  }
+  if (aggressive || e->cmd_cap > 512) {
+    free(e->cmds);
+    free(e->cur_sigs);
+    free(e->prev_sigs);
+    e->cmds = NULL;
+    e->cur_sigs = NULL;
+    e->prev_sigs = NULL;
+    e->cmd_count = 0;
+    e->cmd_cap = 0;
+    e->cur_sig_cap = 0;
+    e->prev_sig_count = 0;
+    e->prev_sig_cap = 0;
+    e->prev_valid = 0;
+  }
+  if (aggressive) {
+    free(e->dirty_bits);
+    e->dirty_bits = NULL;
+    e->bits_cap = 0;
+    free(e->stroke_scratch);
+    free(e->stroke_out_x);
+    free(e->stroke_out_y);
+    free(e->stroke_out_s);
+    free(e->stroke_out_e);
+    e->stroke_scratch = NULL;
+    e->stroke_scratch_cap = 0;
+    e->stroke_out_x = NULL;
+    e->stroke_out_y = NULL;
+    e->stroke_out_vcap = 0;
+    e->stroke_out_s = NULL;
+    e->stroke_out_e = NULL;
+    e->stroke_out_ccap = 0;
+  }
+  if (aggressive) {
+    e->static_lut_count = 0;
+  }
+  if (aggressive || e->grad_lut_cap > 16) {
+    free(e->grad_luts);
+    e->grad_luts = NULL;
+    e->grad_lut_count = 0;
+    e->grad_lut_cap = 0;
+  }
+  if (aggressive || e->grad_span_cap > 4096) {
+    free(e->grad_spans);
+    e->grad_spans = NULL;
+    e->grad_span_cap = 0;
+  }
 }
 
 FL_EXPORT void fl_tile_set_profile(void *state, int64_t *counters) {
@@ -199,7 +276,10 @@ FL_EXPORT void fl_tile_set_profile(void *state, int64_t *counters) {
 
 FL_EXPORT void fl_tile_invalidate_temporal(void *state) {
   FLTileEngine *e = state;
-  if (e) e->prev_valid = 0;
+  if (e) {
+    e->prev_valid = 0;
+    e->static_lut_count = 0;
+  }
 }
 
 static inline int fl_tile_ensure_cmds(FLTileEngine *e, uint32_t extra) {
@@ -316,6 +396,7 @@ FL_EXPORT int32_t fl_tile_begin_frame(
   e->cmd_count = 0;
   e->frame_dirty_mid = 0;
   e->arena_used = 0;
+  e->grad_lut_count = 0;
   return 1;
 }
 
@@ -629,6 +710,158 @@ FL_EXPORT int32_t fl_tile_push_stroke(
     fl_h128_dbl(&h, miter);
     fl_h128_dbl(&h, flatness);
     fl_h128_bytes(&h, dst_p, total_bytes);
+    e->cur_sigs[idx] = (FLCmdSig){h.h0, h.h1, x0, y0, x1, y1};
+  }
+
+  if (do_time) e->prof[FL_TPROF_EDGE_NS] += (fl_tile_now_ns() - t0);
+  return 0;
+}
+
+static inline void fl_tile_hash_and_check_lut(
+    const uint32_t *lut, uint64_t *out_h0, uint64_t *out_h1, uint8_t *out_opaque) {
+  FLHash128 lh = fl_h128_init(UINT64_C(0x475241444C555431));
+  fl_h128_bytes(&lh, lut, 1024 * sizeof(uint32_t));
+  uint32_t acc = 0xFF000000u;
+  for (int i = 0; i < 1024; ++i) acc &= lut[i];
+  *out_h0 = lh.h0;
+  *out_h1 = lh.h1;
+  *out_opaque = (acc >= 0xFF000000u) ? 1 : 0;
+}
+
+static int fl_tile_intern_lut(FLTileEngine *e, const uint32_t *lut,
+                              int32_t lut_is_static,
+                              const uint32_t **out_borrowed, uint32_t *out_idx,
+                              uint64_t *out_h0, uint64_t *out_h1,
+                              uint8_t *out_opaque) {
+  if (lut_is_static) {
+    const uint32_t n = e->static_lut_count;
+    for (uint32_t i = 0; i < n; ++i) {
+      if (e->static_lut_ptrs[i] == lut) {
+        *out_borrowed = lut;
+        *out_idx = 0;
+        *out_h0 = e->static_lut_h0[i];
+        *out_h1 = e->static_lut_h1[i];
+        *out_opaque = e->static_lut_opaque[i];
+        return 1;
+      }
+    }
+    fl_tile_hash_and_check_lut(lut, out_h0, out_h1, out_opaque);
+    if (n < 64) {
+      e->static_lut_ptrs[n] = lut;
+      e->static_lut_h0[n] = *out_h0;
+      e->static_lut_h1[n] = *out_h1;
+      e->static_lut_opaque[n] = *out_opaque;
+      e->static_lut_count = n + 1;
+    }
+    *out_borrowed = lut;
+    *out_idx = 0;
+    return 1;
+  }
+  if (e->grad_lut_count >= e->grad_lut_cap) {
+    uint32_t next = e->grad_lut_cap ? e->grad_lut_cap * 2 : 8;
+    uint32_t *nl = (uint32_t *)realloc(e->grad_luts, (size_t)next * 1024 * sizeof(uint32_t));
+    if (!nl) return 0;
+    e->grad_luts = nl;
+    e->grad_lut_cap = next;
+  }
+  const uint32_t idx = e->grad_lut_count++;
+  uint32_t *dst_lut = e->grad_luts + (size_t)idx * 1024;
+  memcpy(dst_lut, lut, 1024 * sizeof(uint32_t));
+  fl_tile_hash_and_check_lut(dst_lut, out_h0, out_h1, out_opaque);
+  *out_borrowed = NULL;
+  *out_idx = idx;
+  return 1;
+}
+
+FL_EXPORT int32_t fl_tile_push_gradient(
+    void *tile_state,
+    const float *x, const float *y,
+    const int32_t *start, const int32_t *end, int32_t vertices, int32_t contours,
+    int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t odd,
+    const uint32_t *lut, int32_t lut_is_static, uint32_t opacity, int32_t radial,
+    double ia, double ib, double ic, double id, double itx, double ity,
+    double sx, double sy, double ex, double ey) {
+  FLTileEngine *e = tile_state;
+  if (!e || !x || !y || !start || !end || !lut ||
+      vertices < 2 || contours < 1 || opacity > 255 ||
+      !fl_tile_isfinite(ia) || !fl_tile_isfinite(ib) || !fl_tile_isfinite(ic) ||
+      !fl_tile_isfinite(id) || !fl_tile_isfinite(itx) || !fl_tile_isfinite(ity) ||
+      !fl_tile_isfinite(sx) || !fl_tile_isfinite(sy) ||
+      !fl_tile_isfinite(ex) || !fl_tile_isfinite(ey)) {
+    return -2;
+  }
+  if (opacity == 0 || !fl_clip_bbox(e, &x0, &y0, &x1, &y1)) return 0;
+
+  const int do_time = FL_TILE_UNLIKELY(e->prof != NULL) && (e->prof[FL_TPROF_FLAGS] & 1);
+  const int64_t t0 = do_time ? fl_tile_now_ns() : 0;
+
+  const int do_hash = e->temporal_mode && !e->frame_dirty_mid;
+  if (!fl_tile_ensure_cmds(e, 1)) return -2;
+  if (do_hash && !fl_tile_ensure_sigs(e, 1)) return -2;
+
+  const uint32_t *borrowed_lut = NULL;
+  uint32_t lut_idx = 0;
+  uint64_t lut_h0 = 0, lut_h1 = 0;
+  uint8_t lut_opaque = 0;
+  if (!fl_tile_intern_lut(e, lut, lut_is_static, &borrowed_lut, &lut_idx,
+                          &lut_h0, &lut_h1, &lut_opaque)) {
+    return -2;
+  }
+
+  const size_t gp_bytes = sizeof(FLGradPayload);
+  const size_t vf_bytes = (size_t)vertices * sizeof(float);
+  const size_t ci_bytes = (size_t)contours * sizeof(int32_t);
+  const size_t poly_bytes = vf_bytes * 2 + ci_bytes * 2;
+  const uint32_t off = fl_tile_arena_alloc(e, gp_bytes + poly_bytes);
+  if (off == UINT32_MAX) return -2;
+
+  FLGradPayload gp = {
+      ia, ib, ic, id, itx, ity,
+      sx, sy, ex, ey,
+      borrowed_lut, lut_idx, opacity, radial ? 1 : 0, lut_opaque, {0},
+  };
+  uint8_t *dst_p = e->arena + off;
+  memcpy(dst_p, &gp, gp_bytes);
+  uint8_t *poly_p = dst_p + gp_bytes;
+  memcpy(poly_p, x, vf_bytes);
+  memcpy(poly_p + vf_bytes, y, vf_bytes);
+  memcpy(poly_p + vf_bytes * 2, start, ci_bytes);
+  memcpy(poly_p + vf_bytes * 2 + ci_bytes, end, ci_bytes);
+
+  const uint32_t idx = e->cmd_count++;
+  FLStreamCmd *c = e->cmds + idx;
+  c->kind = FL_CMD_GRADIENT;
+  c->odd = (uint8_t)(odd != 0);
+  c->closing = 0;
+  c->cap_join = 0;
+  c->color = opacity;
+  c->x0 = x0;
+  c->y0 = y0;
+  c->x1 = x1;
+  c->y1 = y1;
+  c->vertices = vertices;
+  c->contours = contours;
+  c->data_off = off;
+
+  if (do_hash) {
+    FLHash128 h = fl_h128_init(((uint64_t)opacity << 32) | ((uint64_t)(radial != 0) << 16) |
+                               ((uint64_t)c->odd << 8) | FL_CMD_GRADIENT);
+    fl_h128_u64(&h, ((uint64_t)(uint32_t)x0 << 32) | (uint32_t)y0);
+    fl_h128_u64(&h, ((uint64_t)(uint32_t)x1 << 32) | (uint32_t)y1);
+    fl_h128_u64(&h, ((uint64_t)(uint32_t)vertices << 32) | (uint32_t)contours);
+    fl_h128_u64(&h, lut_h0);
+    fl_h128_u64(&h, lut_h1);
+    fl_h128_dbl(&h, ia);
+    fl_h128_dbl(&h, ib);
+    fl_h128_dbl(&h, ic);
+    fl_h128_dbl(&h, id);
+    fl_h128_dbl(&h, itx);
+    fl_h128_dbl(&h, ity);
+    fl_h128_dbl(&h, sx);
+    fl_h128_dbl(&h, sy);
+    fl_h128_dbl(&h, ex);
+    fl_h128_dbl(&h, ey);
+    fl_h128_bytes(&h, poly_p, poly_bytes);
     e->cur_sigs[idx] = (FLCmdSig){h.h0, h.h1, x0, y0, x1, y1};
   }
 
@@ -957,6 +1190,27 @@ static inline void fl_exec_cmd(
         ax0, ay0, ax1, ay1, 0, c->color,
         dst, dst_len, origin_x, origin_y, stride, dirty_bits, dirty_words,
         edge_ns, sweep_ns, do_time);
+  } else if (c->kind == FL_CMD_GRADIENT) {
+    FLGradPayload gp;
+    memcpy(&gp, base, sizeof(FLGradPayload));
+    const uint8_t *poly_p = base + sizeof(FLGradPayload);
+    const size_t vf = (size_t)c->vertices * sizeof(float);
+    const size_t ci = (size_t)c->contours * sizeof(int32_t);
+    const float *x = (const float *)poly_p;
+    const float *y = (const float *)(poly_p + vf);
+    const int32_t *s = (const int32_t *)(poly_p + vf * 2);
+    const int32_t *en = (const int32_t *)(poly_p + vf * 2 + ci);
+    const uint32_t *lut =
+        gp.borrowed_lut ? gp.borrowed_lut : (e->grad_luts + (size_t)gp.lut_idx * 1024);
+    fl_dense_exec_poly_gradient(
+        dense_state, x, y, s, en, c->contours,
+        ax0, ay0, ax1, ay1, c->odd,
+        lut, gp.opacity, gp.radial, gp.lut_opaque,
+        gp.ia, gp.ib, gp.ic, gp.id, gp.itx, gp.ity,
+        gp.sx, gp.sy, gp.ex, gp.ey,
+        dst, dst_len, origin_x, origin_y, stride, dirty_bits, dirty_words,
+        &e->grad_spans, &e->grad_span_cap,
+        edge_ns, sweep_ns, do_time);
   }
 }
 
@@ -1088,11 +1342,21 @@ FL_EXPORT void fl_tile_flush(
         }
         if (st == 2) {
           // Every 8x8 tile in tightened bbox is dirty -> pure unmasked direct sweep!
-          fl_exec_cmd(dense_state, e, c, ax0, ay0, ax1, ay1,
+          const int32_t ex0 = (c->kind == FL_CMD_GRADIENT) ? c->x0 : ax0;
+          const int32_t ex1 = (c->kind == FL_CMD_GRADIENT) ? c->x1 : ax1;
+          fl_exec_cmd(dense_state, e, c, ex0, ay0, ex1, ay1,
                       dst, dst_len, origin_x, origin_y, stride,
-                      NULL, 0, &edge_ns, &sweep_ns, do_time);
+                      (c->kind == FL_CMD_GRADIENT && (ex0 != ax0 || ex1 != ax1))
+                          ? e->dirty_bits
+                          : NULL,
+                      (c->kind == FL_CMD_GRADIENT && (ex0 != ax0 || ex1 != ax1))
+                          ? rw
+                          : 0,
+                      &edge_ns, &sweep_ns, do_time);
         } else {
-          fl_exec_cmd(dense_state, e, c, ax0, ay0, ax1, ay1,
+          const int32_t ex0 = (c->kind == FL_CMD_GRADIENT) ? c->x0 : ax0;
+          const int32_t ex1 = (c->kind == FL_CMD_GRADIENT) ? c->x1 : ax1;
+          fl_exec_cmd(dense_state, e, c, ex0, ay0, ex1, ay1,
                       dst, dst_len, origin_x, origin_y, stride,
                       e->dirty_bits, rw, &edge_ns, &sweep_ns, do_time);
         }
@@ -1149,6 +1413,7 @@ FL_EXPORT void fl_tile_flush(
     e->cmd_count = 0;
     e->frame_dirty_mid = 1;
     e->arena_used = 0;
+    e->grad_lut_count = 0;
   }
 
   if (do_time) {

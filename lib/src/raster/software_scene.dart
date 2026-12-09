@@ -2926,18 +2926,24 @@ void _renderStyleInto(
   }
   final canFuseSolid =
       clipMask == null && style.gradient == null && blendMode == 0;
+  final canTileGradient =
+      clipMask == null &&
+      style.gradient != null &&
+      !style.gradient!.hasFocalPoint &&
+      blendMode == 0 &&
+      isNativeGradientSupported;
   final tileEligible =
       ws._tileActive &&
-      canFuseSolid &&
+      (canFuseSolid || canTileGradient) &&
       useNative &&
       !ws.retainLoopCoverage &&
       identical(dst, ws._tileDst) &&
       dstOriginX == 0 &&
       dstOriginY == 0 &&
-      clipX0 == 0 &&
-      clipY0 == 0 &&
-      clipX1 == ws._tileW &&
-      clipY1 == ws._tileH;
+      clipX0 >= 0 &&
+      clipY0 >= 0 &&
+      clipX1 <= ws._tileW &&
+      clipY1 <= ws._tileH;
   final retainStyle =
       ws.retainCoverage &&
       !tileEligible &&
@@ -3506,6 +3512,93 @@ void _renderStyleInto(
       }
       final x0 = ws._clipX0, y0 = ws._clipY0, x1 = ws._clipX1, y1 = ws._clipY1;
       final useEvenOdd = !style.stroke && style.evenOdd;
+      if (canTileGradient && useTile) {
+        final grad = style.gradient!;
+        final det = ma * md - mb * mc;
+        if (det.abs() <= 1e-12) return;
+        final invDet = 1.0 / det;
+        final ia = md * invDet;
+        final ib = -mb * invDet;
+        final ic = -mc * invDet;
+        final id = ma * invDet;
+        final itx = (mc * mty - md * mtx) * invDet;
+        final ity = (mb * mtx - ma * mty) * invDet;
+        final tLut0 =
+            fastlottieProfileEnabled && prof != null && prof.measureTiming
+            ? prof.nowTicks()
+            : 0;
+        final lut = _evalGradientLut(grad, frame, ws);
+        if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+          prof.gradLutTicks += prof.nowTicks() - tLut0;
+        }
+        final s = grad.start.at(frame);
+        final e = grad.end.at(frame);
+        final tGradTile0 =
+            fastlottieProfileEnabled && prof != null && prof.measureTiming
+            ? prof.nowTicks()
+            : 0;
+        final okGrad = ws._tilePushGradient(
+          ws._workPolyB,
+          useEvenOdd,
+          x0,
+          y0,
+          x1,
+          y1,
+          lut,
+          grad.stops.isStatic,
+          a,
+          grad.radial,
+          ia,
+          ib,
+          ic,
+          id,
+          itx,
+          ity,
+          s[0],
+          s[1],
+          e[0],
+          e[1],
+        );
+        if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+          prof.ffiSolidTicks += prof.nowTicks() - tGradTile0;
+        }
+        if (okGrad) {
+          if (fastlottieProfileEnabled && prof != null) {
+            if (prof.analyzeStructure) {
+              if (grad.radial) {
+                prof.pathGradRadial++;
+              } else {
+                prof.pathGradLinear++;
+              }
+            }
+            prof._recordStyleDrawn(
+              style,
+              frame,
+              a,
+              ma,
+              mb,
+              mc,
+              md,
+              mtx,
+              mty,
+              dst,
+              dstOriginX,
+              dstOriginY,
+              dstStride,
+              x0,
+              y0,
+              x1,
+              y1,
+              isOpaqueSolid: false,
+              solidColor: 0,
+              blendMode: 0,
+              hasClipMask: false,
+            );
+          }
+          return;
+        }
+        ws._flushTilesMidFrame();
+      }
       if (canFuseSolid && useNative) {
         final color = _stylePremul(style, frame, a);
         final tSolidFfi0 =
@@ -4419,6 +4512,8 @@ NativePixelBuffer _evalGradientLut(
     final cached = ws._staticGradientLuts[grad];
     if (cached != null) return cached.value;
     if (ws._staticGradientLuts.length >= RasterWorkspace.maxStaticLuts) {
+      if (ws._tileActive) ws._flushTilesMidFrame();
+      ws._invalidateTileTemporal();
       final oldest = ws._staticGradientLuts.keys.first;
       ws._staticGradientLuts.remove(oldest)!.value.dispose();
     }

@@ -1,5 +1,6 @@
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_MSC_VER)
@@ -1362,27 +1363,81 @@ static inline int fl_lut_is_opaque(const uint32_t* lut) {
 #endif
 }
 
-static void gradient_linear_src_over(
+static inline int fl_simd_bit_test64(const uint64_t* row, int32_t tx) {
+    return (int)((row[tx >> 6] >> (tx & 63)) & 1u);
+}
+
+static inline void fl_simd_copy_dirty_span(
+    uint32_t* dst_row, const uint32_t* tmp,
+    int32_t sp_x, int32_t sp_y, int32_t sp_len,
+    const uint64_t* dirty_bits, int32_t dirty_words
+) {
+    const uint64_t* act_row = dirty_bits + (size_t)(sp_y >> 3) * dirty_words;
+    const int32_t sp_x1 = sp_x + sp_len;
+    int32_t t = sp_x >> 3;
+    const int32_t t1 = (sp_x1 - 1) >> 3;
+    while (t <= t1) {
+        if (!fl_simd_bit_test64(act_row, t)) { t++; continue; }
+        int32_t te = t + 1;
+        while (te <= t1 && fl_simd_bit_test64(act_row, te)) te++;
+        const int32_t px0 = (t << 3) > sp_x ? (t << 3) : sp_x;
+        const int32_t px1 = (te << 3) < sp_x1 ? (te << 3) : sp_x1;
+        if (px0 < px1) {
+            memcpy(dst_row + (px0 - sp_x), tmp + (px0 - sp_x),
+                   (size_t)(px1 - px0) * sizeof(uint32_t));
+        }
+        t = te;
+    }
+}
+
+static FL_ALWAYS_INLINE void gradient_linear_src_over_impl(
     uint32_t* dst, int32_t dst_len, int32_t ox, int32_t oy, int32_t stride,
     const int32_t* spans, int32_t count, const uint32_t* lut,
     uint32_t opacity,
     double ia, double ib, double ic, double id, double itx, double ity,
-    double sx, double sy, double ex, double ey
+    double sx, double sy, double ex, double ey,
+    int masked, int32_t opaque_hint,
+    const uint64_t* dirty_bits, int32_t dirty_words
 ) {
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
+    uint32_t tmp_stack[4096];
     const double gx = ex - sx, gy = ey - sy;
     const double len_sq = gx * gx + gy * gy;
     if (!(len_sq > 1e-12)) {
         const uint32_t c = (opacity == 255) ? lut[0] : scale_premul_255(lut[0], opacity);
-        fastlottie_fill_solid_spans_v2(dst, dst_len, ox, oy, stride, spans, count, c);
+        if (!masked) {
+            fastlottie_fill_solid_spans_v2(dst, dst_len, ox, oy, stride, spans, count, c);
+            return;
+        }
+        for (int i = 0; i < count * 2; i += 2) {
+            const uint32_t xy = (uint32_t)spans[i], run = (uint32_t)spans[i + 1];
+            const int x = xy & 65535, y = xy >> 16;
+            const int len = run >> 8;
+            const uint32_t cov = (run & 255) + 1;
+            const int64_t row_off = (int64_t)(y - oy) * stride + x - ox;
+            if (len <= 0 || row_off < 0 || row_off + len > dst_len) continue;
+            uint32_t* dst_row = dst + row_off;
+            uint32_t* heap_tmp = NULL;
+            uint32_t* row = tmp_stack;
+            if (len > 4096) {
+                heap_tmp = (uint32_t*)malloc((size_t)len * sizeof(uint32_t));
+                if (!heap_tmp) continue;
+                row = heap_tmp;
+            }
+            const uint32_t eff = (cov == 256) ? c : scale_premul(c, cov);
+            if ((eff >> 24) < 255) memcpy(row, dst_row, (size_t)len * sizeof(uint32_t));
+            gradient_fill_solid_run(row, len, eff);
+            fl_simd_copy_dirty_span(dst_row, row, x, y, len, dirty_bits, dirty_words);
+            if (heap_tmp) free(heap_tmp);
+        }
         return;
     }
     const double inv_len_sq = 1.0 / len_sq;
     const double dtx = (ia * gx + ib * gy) * inv_len_sq;
     const int full_opacity = (opacity == 255);
-    const int opaque_lut = full_opacity && fl_lut_is_opaque(lut);
+    const int opaque_lut = full_opacity && (opaque_hint >= 0 ? opaque_hint : fl_lut_is_opaque(lut));
     const uint32_t c_lo_base = full_opacity ? lut[0] : scale_premul_255(lut[0], opacity);
     const uint32_t c_hi_base = full_opacity ? lut[1023] : scale_premul_255(lut[1023], opacity);
 
@@ -1393,7 +1448,21 @@ static void gradient_linear_src_over(
         const uint32_t cov = (run & 255) + 1;
         const int64_t row_off = (int64_t)(y - oy) * stride + x - ox;
         if (len <= 0 || row_off < 0 || row_off + len > dst_len) continue;
-        uint32_t* row = dst + row_off;
+        uint32_t* dst_row = dst + row_off;
+        uint32_t* row = dst_row;
+        uint32_t* heap_tmp = NULL;
+        if (masked) {
+            if (len <= 4096) {
+                row = tmp_stack;
+            } else {
+                heap_tmp = (uint32_t*)malloc((size_t)len * sizeof(uint32_t));
+                if (!heap_tmp) continue;
+                row = heap_tmp;
+            }
+            if (!(opaque_lut && cov == 256)) {
+                memcpy(row, dst_row, (size_t)len * sizeof(uint32_t));
+            }
+        }
         const double px = x + 0.5, py = y + 0.5;
         const double lx = ia * px + ic * py + itx;
         const double ly = ib * px + id * py + ity;
@@ -1405,170 +1474,185 @@ static void gradient_linear_src_over(
             if (!full_opacity) eff = scale_premul_255(eff, opacity);
             if (cov != 256) eff = scale_premul(eff, cov);
             gradient_fill_solid_run(row, len, eff);
-            continue;
-        }
-        // Entire span stays clamped at an endpoint: fill as a solid run.
-        if (t <= 0.0 && dtx < 0.0) {
+        } else if (t <= 0.0 && dtx < 0.0) {
+            // Entire span stays clamped at an endpoint: fill as a solid run.
             const uint32_t eff = (cov == 256) ? c_lo_base : scale_premul(c_lo_base, cov);
             gradient_fill_solid_run(row, len, eff);
-            continue;
-        }
-        if (t >= 1.0 && dtx > 0.0) {
+        } else if (t >= 1.0 && dtx > 0.0) {
             const uint32_t eff = (cov == 256) ? c_hi_base : scale_premul(c_hi_base, cov);
             gradient_fill_solid_run(row, len, eff);
-            continue;
-        }
-
-        int j = 0;
-        if (opaque_lut && cov == 256) {
-#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-            const float64x2_t v1023 = vdupq_n_f64(1023.0);
-            const float64x2_t vhalf = vdupq_n_f64(0.5);
-#endif
-            for (; j <= len - 4; j += 4) {
-                const double t0 = t;
-                const double t1 = t0 + dtx;
-                const double t2 = t1 + dtx;
-                const double t3 = t2 + dtx;
-                t = t3 + dtx;
-                if (t0 > 0.0 && t0 < 1.0 && t3 > 0.0 && t3 < 1.0) {
-#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-                    const float64x2_t vt01 = {t0, t1};
-                    const float64x2_t vt23 = {t2, t3};
-                    const int64x2_t vi01 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt01, v1023), vhalf));
-                    const int64x2_t vi23 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt23, v1023), vhalf));
-                    row[j + 0] = lut[(int)vgetq_lane_s64(vi01, 0)];
-                    row[j + 1] = lut[(int)vgetq_lane_s64(vi01, 1)];
-                    row[j + 2] = lut[(int)vgetq_lane_s64(vi23, 0)];
-                    row[j + 3] = lut[(int)vgetq_lane_s64(vi23, 1)];
-#else
-                    row[j + 0] = lut[(int)(t0 * 1023.0 + 0.5)];
-                    row[j + 1] = lut[(int)(t1 * 1023.0 + 0.5)];
-                    row[j + 2] = lut[(int)(t2 * 1023.0 + 0.5)];
-                    row[j + 3] = lut[(int)(t3 * 1023.0 + 0.5)];
-#endif
-                } else {
-                    row[j + 0] = lut[gradient_index(t0)];
-                    row[j + 1] = lut[gradient_index(t1)];
-                    row[j + 2] = lut[gradient_index(t2)];
-                    row[j + 3] = lut[gradient_index(t3)];
-                }
-            }
-            for (; j < len; ++j) {
-                row[j] = lut[gradient_index(t)];
-                t += dtx;
-            }
-        } else if (full_opacity && cov == 256) {
-#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-            const float64x2_t v1023 = vdupq_n_f64(1023.0);
-            const float64x2_t vhalf = vdupq_n_f64(0.5);
-#endif
-            for (; j <= len - 4; j += 4) {
-                const double t0 = t;
-                const double t1 = t0 + dtx;
-                const double t2 = t1 + dtx;
-                const double t3 = t2 + dtx;
-                t = t3 + dtx;
-                int i0, i1, i2, i3;
-                if (t0 > 0.0 && t0 < 1.0 && t3 > 0.0 && t3 < 1.0) {
-#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
-                    const float64x2_t vt01 = {t0, t1};
-                    const float64x2_t vt23 = {t2, t3};
-                    const int64x2_t vi01 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt01, v1023), vhalf));
-                    const int64x2_t vi23 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt23, v1023), vhalf));
-                    i0 = (int)vgetq_lane_s64(vi01, 0);
-                    i1 = (int)vgetq_lane_s64(vi01, 1);
-                    i2 = (int)vgetq_lane_s64(vi23, 0);
-                    i3 = (int)vgetq_lane_s64(vi23, 1);
-#else
-                    i0 = (int)(t0 * 1023.0 + 0.5);
-                    i1 = (int)(t1 * 1023.0 + 0.5);
-                    i2 = (int)(t2 * 1023.0 + 0.5);
-                    i3 = (int)(t3 * 1023.0 + 0.5);
-#endif
-                } else {
-                    i0 = gradient_index(t0);
-                    i1 = gradient_index(t1);
-                    i2 = gradient_index(t2);
-                    i3 = gradient_index(t3);
-                }
-                gradient_store4_src_over_unscaled(
-                    row + j, lut[i0], lut[i1], lut[i2], lut[i3]
-                );
-            }
-            for (; j < len; ++j) {
-                store_src_over(row + j, lut[gradient_index(t)]);
-                t += dtx;
-            }
-        } else if (full_opacity) {
-            for (; j <= len - 4; j += 4) {
-                const double t0 = t;
-                const double t1 = t0 + dtx;
-                const double t2 = t1 + dtx;
-                const double t3 = t2 + dtx;
-                t = t3 + dtx;
-                gradient_store4_src_over_scaled(
-                    row + j,
-                    lut[gradient_index(t0)], lut[gradient_index(t1)],
-                    lut[gradient_index(t2)], lut[gradient_index(t3)],
-                    255, cov, 0, 1
-                );
-            }
-            for (; j < len; ++j) {
-                store_src_over(row + j, scale_premul(lut[gradient_index(t)], cov));
-                t += dtx;
-            }
-        } else if (cov == 256) {
-            for (; j <= len - 4; j += 4) {
-                const double t0 = t;
-                const double t1 = t0 + dtx;
-                const double t2 = t1 + dtx;
-                const double t3 = t2 + dtx;
-                t = t3 + dtx;
-                gradient_store4_src_over_scaled(
-                    row + j,
-                    lut[gradient_index(t0)], lut[gradient_index(t1)],
-                    lut[gradient_index(t2)], lut[gradient_index(t3)],
-                    opacity, 256, 1, 0
-                );
-            }
-            for (; j < len; ++j) {
-                store_src_over(row + j, scale_premul_255(lut[gradient_index(t)], opacity));
-                t += dtx;
-            }
         } else {
-            for (; j <= len - 4; j += 4) {
-                const double t0 = t;
-                const double t1 = t0 + dtx;
-                const double t2 = t1 + dtx;
-                const double t3 = t2 + dtx;
-                t = t3 + dtx;
-                gradient_store4_src_over_scaled(
-                    row + j,
-                    lut[gradient_index(t0)], lut[gradient_index(t1)],
-                    lut[gradient_index(t2)], lut[gradient_index(t3)],
-                    opacity, cov, 1, 1
-                );
+            int j = 0;
+            if (opaque_lut && cov == 256) {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+                const float64x2_t v1023 = vdupq_n_f64(1023.0);
+                const float64x2_t vhalf = vdupq_n_f64(0.5);
+#endif
+                for (; j <= len - 4; j += 4) {
+                    const double t0 = t;
+                    const double t1 = t0 + dtx;
+                    const double t2 = t1 + dtx;
+                    const double t3 = t2 + dtx;
+                    t = t3 + dtx;
+                    if (t0 > 0.0 && t0 < 1.0 && t3 > 0.0 && t3 < 1.0) {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+                        const float64x2_t vt01 = {t0, t1};
+                        const float64x2_t vt23 = {t2, t3};
+                        const int64x2_t vi01 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt01, v1023), vhalf));
+                        const int64x2_t vi23 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt23, v1023), vhalf));
+                        row[j + 0] = lut[(int)vgetq_lane_s64(vi01, 0)];
+                        row[j + 1] = lut[(int)vgetq_lane_s64(vi01, 1)];
+                        row[j + 2] = lut[(int)vgetq_lane_s64(vi23, 0)];
+                        row[j + 3] = lut[(int)vgetq_lane_s64(vi23, 1)];
+#else
+                        row[j + 0] = lut[(int)(t0 * 1023.0 + 0.5)];
+                        row[j + 1] = lut[(int)(t1 * 1023.0 + 0.5)];
+                        row[j + 2] = lut[(int)(t2 * 1023.0 + 0.5)];
+                        row[j + 3] = lut[(int)(t3 * 1023.0 + 0.5)];
+#endif
+                    } else {
+                        row[j + 0] = lut[gradient_index(t0)];
+                        row[j + 1] = lut[gradient_index(t1)];
+                        row[j + 2] = lut[gradient_index(t2)];
+                        row[j + 3] = lut[gradient_index(t3)];
+                    }
+                }
+                for (; j < len; ++j) {
+                    row[j] = lut[gradient_index(t)];
+                    t += dtx;
+                }
+            } else if (full_opacity && cov == 256) {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+                const float64x2_t v1023 = vdupq_n_f64(1023.0);
+                const float64x2_t vhalf = vdupq_n_f64(0.5);
+#endif
+                for (; j <= len - 4; j += 4) {
+                    const double t0 = t;
+                    const double t1 = t0 + dtx;
+                    const double t2 = t1 + dtx;
+                    const double t3 = t2 + dtx;
+                    t = t3 + dtx;
+                    int i0, i1, i2, i3;
+                    if (t0 > 0.0 && t0 < 1.0 && t3 > 0.0 && t3 < 1.0) {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+                        const float64x2_t vt01 = {t0, t1};
+                        const float64x2_t vt23 = {t2, t3};
+                        const int64x2_t vi01 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt01, v1023), vhalf));
+                        const int64x2_t vi23 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt23, v1023), vhalf));
+                        i0 = (int)vgetq_lane_s64(vi01, 0);
+                        i1 = (int)vgetq_lane_s64(vi01, 1);
+                        i2 = (int)vgetq_lane_s64(vi23, 0);
+                        i3 = (int)vgetq_lane_s64(vi23, 1);
+#else
+                        i0 = (int)(t0 * 1023.0 + 0.5);
+                        i1 = (int)(t1 * 1023.0 + 0.5);
+                        i2 = (int)(t2 * 1023.0 + 0.5);
+                        i3 = (int)(t3 * 1023.0 + 0.5);
+#endif
+                    } else {
+                        i0 = gradient_index(t0);
+                        i1 = gradient_index(t1);
+                        i2 = gradient_index(t2);
+                        i3 = gradient_index(t3);
+                    }
+                    gradient_store4_src_over_unscaled(
+                        row + j, lut[i0], lut[i1], lut[i2], lut[i3]
+                    );
+                }
+                for (; j < len; ++j) {
+                    store_src_over(row + j, lut[gradient_index(t)]);
+                    t += dtx;
+                }
+            } else if (full_opacity) {
+                for (; j <= len - 4; j += 4) {
+                    const double t0 = t;
+                    const double t1 = t0 + dtx;
+                    const double t2 = t1 + dtx;
+                    const double t3 = t2 + dtx;
+                    t = t3 + dtx;
+                    gradient_store4_src_over_scaled(
+                        row + j,
+                        lut[gradient_index(t0)], lut[gradient_index(t1)],
+                        lut[gradient_index(t2)], lut[gradient_index(t3)],
+                        255, cov, 0, 1
+                    );
+                }
+                for (; j < len; ++j) {
+                    store_src_over(row + j, scale_premul(lut[gradient_index(t)], cov));
+                    t += dtx;
+                }
+            } else if (cov == 256) {
+                for (; j <= len - 4; j += 4) {
+                    const double t0 = t;
+                    const double t1 = t0 + dtx;
+                    const double t2 = t1 + dtx;
+                    const double t3 = t2 + dtx;
+                    t = t3 + dtx;
+                    gradient_store4_src_over_scaled(
+                        row + j,
+                        lut[gradient_index(t0)], lut[gradient_index(t1)],
+                        lut[gradient_index(t2)], lut[gradient_index(t3)],
+                        opacity, 256, 1, 0
+                    );
+                }
+                for (; j < len; ++j) {
+                    store_src_over(row + j, scale_premul_255(lut[gradient_index(t)], opacity));
+                    t += dtx;
+                }
+            } else {
+                for (; j <= len - 4; j += 4) {
+                    const double t0 = t;
+                    const double t1 = t0 + dtx;
+                    const double t2 = t1 + dtx;
+                    const double t3 = t2 + dtx;
+                    t = t3 + dtx;
+                    gradient_store4_src_over_scaled(
+                        row + j,
+                        lut[gradient_index(t0)], lut[gradient_index(t1)],
+                        lut[gradient_index(t2)], lut[gradient_index(t3)],
+                        opacity, cov, 1, 1
+                    );
+                }
+                for (; j < len; ++j) {
+                    uint32_t c = scale_premul_255(lut[gradient_index(t)], opacity);
+                    store_src_over(row + j, scale_premul(c, cov));
+                    t += dtx;
+                }
             }
-            for (; j < len; ++j) {
-                uint32_t c = scale_premul_255(lut[gradient_index(t)], opacity);
-                store_src_over(row + j, scale_premul(c, cov));
-                t += dtx;
-            }
+        }
+        if (masked) {
+            fl_simd_copy_dirty_span(dst_row, row, x, y, len, dirty_bits, dirty_words);
+            if (heap_tmp) free(heap_tmp);
         }
     }
 }
 
-static void gradient_radial_src_over(
+static void gradient_linear_src_over(
     uint32_t* dst, int32_t dst_len, int32_t ox, int32_t oy, int32_t stride,
     const int32_t* spans, int32_t count, const uint32_t* lut,
     uint32_t opacity,
     double ia, double ib, double ic, double id, double itx, double ity,
     double sx, double sy, double ex, double ey
 ) {
+    gradient_linear_src_over_impl(
+        dst, dst_len, ox, oy, stride, spans, count, lut, opacity,
+        ia, ib, ic, id, itx, ity, sx, sy, ex, ey, 0, -1, NULL, 0
+    );
+}
+
+static FL_ALWAYS_INLINE void gradient_radial_src_over_impl(
+    uint32_t* dst, int32_t dst_len, int32_t ox, int32_t oy, int32_t stride,
+    const int32_t* spans, int32_t count, const uint32_t* lut,
+    uint32_t opacity,
+    double ia, double ib, double ic, double id, double itx, double ity,
+    double sx, double sy, double ex, double ey,
+    int masked, int32_t opaque_hint,
+    const uint64_t* dirty_bits, int32_t dirty_words
+) {
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
+    uint32_t tmp_stack[4096];
     const double gx = ex - sx, gy = ey - sy;
     const double radius = sqrt(gx * gx + gy * gy);
     const double inv = 1.0 / (radius > .001 ? radius : .001);
@@ -1579,7 +1663,7 @@ static void gradient_radial_src_over(
     const double nitx = (itx - sx) * inv;
     const double nity = (ity - sy) * inv;
     const int full_opacity = (opacity == 255);
-    const int opaque_lut = full_opacity && fl_lut_is_opaque(lut);
+    const int opaque_lut = full_opacity && (opaque_hint >= 0 ? opaque_hint : fl_lut_is_opaque(lut));
     const uint32_t c_end_raw = lut[1023];
 
     for (int i = 0; i < count * 2; i += 2) {
@@ -1589,7 +1673,21 @@ static void gradient_radial_src_over(
         const uint32_t cov = (run & 255) + 1;
         const int64_t row_off = (int64_t)(y - oy) * stride + x - ox;
         if (len <= 0 || row_off < 0 || row_off + len > dst_len) continue;
-        uint32_t* row = dst + row_off;
+        uint32_t* dst_row = dst + row_off;
+        uint32_t* row = dst_row;
+        uint32_t* heap_tmp = NULL;
+        if (masked) {
+            if (len <= 4096) {
+                row = tmp_stack;
+            } else {
+                heap_tmp = (uint32_t*)malloc((size_t)len * sizeof(uint32_t));
+                if (!heap_tmp) continue;
+                row = heap_tmp;
+            }
+            if (!(opaque_lut && cov == 256)) {
+                memcpy(row, dst_row, (size_t)len * sizeof(uint32_t));
+            }
+        }
         const double px = x + 0.5, py = y + 0.5;
         double dx = nia * px + nic * py + nitx;
         double dy = nib * px + nid * py + nity;
@@ -1804,7 +1902,24 @@ static void gradient_radial_src_over(
                 dy += nib;
             }
         }
+        if (masked) {
+            fl_simd_copy_dirty_span(dst_row, row, x, y, len, dirty_bits, dirty_words);
+            if (heap_tmp) free(heap_tmp);
+        }
     }
+}
+
+static void gradient_radial_src_over(
+    uint32_t* dst, int32_t dst_len, int32_t ox, int32_t oy, int32_t stride,
+    const int32_t* spans, int32_t count, const uint32_t* lut,
+    uint32_t opacity,
+    double ia, double ib, double ic, double id, double itx, double ity,
+    double sx, double sy, double ex, double ey
+) {
+    gradient_radial_src_over_impl(
+        dst, dst_len, ox, oy, stride, spans, count, lut, opacity,
+        ia, ib, ic, id, itx, ity, sx, sy, ex, ey, 0, -1, NULL, 0
+    );
 }
 
 static inline uint32_t gradient_sample(
@@ -1966,4 +2081,40 @@ FL_EXPORT void fastlottie_gradient_spans_v2(
         );
     }
 }
+FL_EXPORT void fastlottie_gradient_spans_tile_v2(
+    uint32_t *dst, int32_t dst_len, int32_t ox, int32_t oy, int32_t stride,
+    const int32_t *spans, int32_t count, const uint32_t *lut,
+    uint32_t opacity, int32_t radial, int32_t opaque_hint,
+    double ia, double ib, double ic, double id, double itx, double ity,
+    double sx, double sy, double ex, double ey,
+    const uint64_t *dirty_bits, int32_t dirty_words
+) {
+    if (!dst || dst_len <= 0 || stride <= 0 || !spans || !lut || count <= 0 || opacity == 0) return;
+    if (!dirty_bits) {
+        if (!radial) {
+            gradient_linear_src_over_impl(
+                dst, dst_len, ox, oy, stride, spans, count, lut, opacity,
+                ia, ib, ic, id, itx, ity, sx, sy, ex, ey, 0, opaque_hint, NULL, 0
+            );
+        } else {
+            gradient_radial_src_over_impl(
+                dst, dst_len, ox, oy, stride, spans, count, lut, opacity,
+                ia, ib, ic, id, itx, ity, sx, sy, ex, ey, 0, opaque_hint, NULL, 0
+            );
+        }
+    } else {
+        if (!radial) {
+            gradient_linear_src_over_impl(
+                dst, dst_len, ox, oy, stride, spans, count, lut, opacity,
+                ia, ib, ic, id, itx, ity, sx, sy, ex, ey, 1, opaque_hint, dirty_bits, dirty_words
+            );
+        } else {
+            gradient_radial_src_over_impl(
+                dst, dst_len, ox, oy, stride, spans, count, lut, opacity,
+                ia, ib, ic, id, itx, ity, sx, sy, ex, ey, 1, opaque_hint, dirty_bits, dirty_words
+            );
+        }
+    }
+}
+
 #undef FL_ALWAYS_INLINE

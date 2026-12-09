@@ -80,9 +80,9 @@ void main() {
     // Recorded with prefix-free AST hashing (FLK4) + compact Float32 track
     // digest, folded holds/empty tangents, and canonical IR normalization.
     const expected = {
-      'icon': '791335cc31397cbbd864c51ddf5dcbf6',
-      'many_shapes': '52b6fa0aba5470ca7ccee9db9590024c',
-      'morph': '59c286e94bd304e535319686bc2dfc5d',
+      'icon': 'e3bc6b8d1ef4a44449328f6b8febb7a3',
+      'many_shapes': 'acf16afea04c03d16a64605cc858e9f0',
+      'morph': 'e25ac94518bddc537a9661f47d802487',
     };
     const fused = bool.fromEnvironment(
       'FASTLOTTIE_FUSED_FILL',
