@@ -6,7 +6,7 @@ A runnable 3-tab showcase workbench and practical copy-paste recipes for loading
 
 This directory includes a standalone Flutter showcase (`example/lib/main.dart`) bundling 230 real animations (200 Google Animated Noto Emoji `.tgs` stickers, 24 `useAnimations` UI icons, `AndroidWave`, and 5 stress fixtures) across 3 interactive tabs:
 
-1. **Sticker & UI Grid:** 230 bundled animations plus a 24-tile deduplication pack mode, `resolutionScale`, `maximumFrameRate`, `FastLottieRasterMode.poster`, and shared `FastLottieRasterCache` controls.
+1. **Sticker & UI Grid:** 230 bundled animations plus a 24-tile deduplication pack mode, `resolutionScale`, `maximumFrameRate`, `FastLottieRenderMode.poster`, and shared `FastLottieRasterCache` controls.
 2. **Render Tiers & Timeline Scrubber:** Compare **Tier B (Shared Raster Mini-Strip)**, **Tier C (Direct Vector + `FastLottiePictureCache`)**, and **Tier A (`FastLottiePlayer.prepareRaster` + `FastLottieView`)** side-by-side, scrub frames manually, and test `UnsupportedLottieException` path diagnostics with retry recovery.
 3. **Playback Scope Feed:** Scrollable feed driven by `FastLottiePlaybackScope` (`active`, `prewarm`, `hidden`) over pre-compiled shared compositions.
 
@@ -30,7 +30,7 @@ Add `fastlottie` to your `pubspec.yaml` and declare any local animations you wan
 dependencies:
   flutter:
     sdk: flutter
-  fastlottie: ^1.1.0
+  fastlottie: ^2.0.0
 
 flutter:
   assets:
@@ -322,9 +322,8 @@ class _StickerGridExampleState extends State<StickerGridExample> {
         composition: sticker,
         width: 80,
         height: 80,
-        rasterCache: _thumbnails,
-        // Use FastLottieRasterMode.poster to render only frame 0 on the same cache key.
-        rasterMode: FastLottieRasterMode.animation,
+        // Use FastLottieRenderMode.poster(cache: _thumbnails) to render only frame 0 on the same cache key.
+        mode: FastLottieRenderMode.raster(cache: _thumbnails),
       ),
     );
   }
@@ -389,9 +388,10 @@ FastLottie(
   composition: composition,
   width: 240,
   height: 240,
-  usePipeline: false,
-  useFrameRate: true, // Set false for subframe interpolation
-  pictureCache: pictureCache,
+  mode: FastLottieRenderMode.vector(
+    pictureCache: pictureCache,
+    useFrameRate: true, // Set false for subframe interpolation
+  ),
 );
 ```
 

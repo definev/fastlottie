@@ -90,7 +90,7 @@ Future<void> compareAgainstPath(
 }) async {
   final fast = FastLottiePlayer(
     FastLottieComposition.fromJson(json),
-    cache: FastLottieCache.none,
+    mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
   );
   addTearDown(fast.dispose);
   final actual = await render(
@@ -360,7 +360,10 @@ void main() {
       final file = File(path);
       final bytes = file.readAsBytesSync();
       final comp = FastLottieComposition.fromBytes(bytes);
-      final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       final pixels = await render(
         (canvas) =>
             player.draw(canvas, const ui.Rect.fromLTWH(0, 0, 256, 256), 0.5),
@@ -384,8 +387,7 @@ void main() {
       try {
         final player = FastLottiePlayer(
           comp,
-          rasterCache: cache,
-          cache: FastLottieCache.none,
+          mode: FastLottieRenderMode.raster(cache: cache),
         );
         final rec = ui.PictureRecorder();
         player.draw(ui.Canvas(rec), const ui.Rect.fromLTWH(0, 0, 96, 96), 0.0);

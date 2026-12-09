@@ -281,7 +281,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
     if (!cache._enabled || player.isDisposed) return;
     final keySize = FastLottieRasterCache._rasterPixelSize(rawPixels);
     final c = player.composition;
-    final poster = player.rasterMode == FastLottieRasterMode.poster;
+    final poster = player.isPoster;
     final rateKey = poster || c.isStatic
         ? 0
         : cache._rateKey(c, player.maximumFrameRate);
@@ -328,7 +328,7 @@ final class _RasterCoordinator implements RasterWorkerListener<_RasterEntry> {
   }) {
     final keySize = FastLottieRasterCache._rasterPixelSize(rawPixels);
     final c = player.composition;
-    final poster = player.rasterMode == FastLottieRasterMode.poster;
+    final poster = player.isPoster;
     final rateKey = poster || c.isStatic
         ? 0
         : cache._rateKey(c, player.maximumFrameRate);

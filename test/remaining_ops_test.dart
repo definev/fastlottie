@@ -33,7 +33,7 @@ void main() {
     expected['layers'][0]['shapes'][1]['it'].last['s'] = source['s'];
     final player = FastLottiePlayer(
       FastLottieComposition.fromJson(j),
-      cache: FastLottieCache.none,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
     );
     final baseline = LottieDrawable(
       LottieComposition.parseJsonBytes(bytes(expected)),

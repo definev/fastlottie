@@ -54,8 +54,8 @@ Row(
 
 **Tip:** Passing `prepareForVector: true` to `FastLottieComposition.loadAsset`
 or `fromBytesAsync` prepares initial vector playback state on the compile worker
-when you intend to render with `usePipeline: false`. Leave it `false` (the
-default) when using the raster pipeline.
+when you intend to render with `FastLottieRenderMode.vector()`. Leave it `false`
+(the default) when using the raster pipeline.
 
 ### Network Caching & Custom HTTP Clients
 
@@ -96,11 +96,10 @@ Widget build(BuildContext context) {
     child: FastLottie(
       composition: widget.composition,
       controller: _controller,
-      // Set false when using vector mode (usePipeline: false) and you want
-      // smooth interpolation between authored keyframes instead of snapping
-      // to authored FPS samples.
-      useFrameRate: false,
-      usePipeline: false,
+      // Use vector mode with useFrameRate: false when you want smooth
+      // interpolation between authored keyframes instead of snapping to
+      // authored FPS samples.
+      mode: const FastLottieRenderMode.vector(useFrameRate: false),
       width: 160,
       height: 160,
     ),
@@ -132,7 +131,7 @@ FastLottiePlaybackScope(
     composition: composition,
     width: 96,
     height: 96,
-    rasterCache: gridCache,
+    mode: FastLottieRenderMode.raster(cache: gridCache),
   ),
 );
 ```
@@ -157,7 +156,7 @@ final gridCache = FastLottieRasterCache(
 ```
 
 Practical grid patterns:
-- **Poster grid + animate on focus:** Render cells with `rasterMode: FastLottieRasterMode.poster` until hovered, selected, or centered, then switch to `FastLottieRasterMode.animation`.
+- **Poster grid + animate on focus:** Render cells with `mode: FastLottieRenderMode.poster(cache: gridCache)` until hovered, selected, or centered, then switch to `FastLottieRenderMode.raster(cache: gridCache)`.
 - **Throttle during fast flings:** Set `gridCache.inFlightLimit = 1` while `ScrollNotification` reports an active fling, then reset `gridCache.inFlightLimit = null` on scroll end so visible items settle cleanly.
 - **Persistent disk cache for the default pipeline:** Set `FastLottieRasterCache.defaultDiskDirectory = cacheDir.path;` once during app startup.
 - **Reclaim idle default cache immediately:** The shared default cache tears down automatically after `FastLottieRasterCache.defaultIdleGracePeriod` (5 seconds in app builds; `Duration.zero` under `flutter test`), or immediately via `FastLottieRasterCache.disposeIdleDefaultCache()`.
@@ -235,8 +234,8 @@ tags are required.
    - Starts **2** workers when the browser reports `navigator.hardwareConcurrency >= 4`, or **1** worker otherwise (override with `workerCount: 1` on `FastLottieRasterCache`).
    - Loads the bundled Wasm raster kernels inside the workers automatically.
    - Falls back cleanly to inline rasterization if Web Workers are disabled or blocked.
-2. **Direct main-thread software rendering in JS builds (`usePipeline: false`):**
-   - Not needed for the default widget pipeline (`usePipeline: true`), because workers load Wasm themselves.
+2. **Direct main-thread software rendering in JS builds:**
+   - Not needed for the default widget pipeline (`FastLottieRenderMode.raster()`), because workers load Wasm themselves.
    - If you run direct software rendering on the main thread in JavaScript builds (`flutter build web`), call `await ensureSimdReady();` once at startup after `WidgetsFlutterBinding.ensureInitialized()`:
 
    ```dart

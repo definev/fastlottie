@@ -3,7 +3,7 @@
 `FastLottieRasterCache` retains up to two images per active animation
 entry: the visible strip and a lookahead strip. `framesPerStrip: null`
 selects an adaptive size; `framesPerStrip: 1` stores one frame per image. Static compositions and
-`FastLottieRasterMode.poster` use a single image. A cold or rejected entry can
+`FastLottieRenderMode.poster` use a single image. A cold or rejected entry can
 still draw through fastlottie's vector renderer.
 
 The cache scales the fitted physical size by `resolutionScale`. At scale 0.5

@@ -14,10 +14,10 @@ Step-by-step guide for migrating existing Flutter apps from `package:lottie` to
 | `Lottie.file(file)` | `FastLottie.bytes(await file.readAsBytes())` | Load local file bytes first, then pass to `FastLottie.bytes` or `FastLottieComposition.fromBytesAsync`. |
 | `Lottie(composition: comp)` | `FastLottie(composition: comp)` | `FastLottie` plays compiled `FastLottieComposition` instances. |
 | `AssetLottie` / `MemoryLottie` / `NetworkLottie` | `FastLottieComposition.loadAsset` / `fromBytesAsync` / `loadNetwork` | Native parsing & compilation run off the UI isolate automatically. |
-| `renderCache: RenderCache.raster` | Default (`usePipeline: true`) or `rasterCache: FastLottieRasterCache(...)` | Off-UI raster pipeline is enabled by default with a 32 MiB bounded cache. |
-| `renderCache: RenderCache.drawingCommands` | `usePipeline: false` *(+ optional `pictureCache: FastLottiePictureCache()`)* | Records reusable `ui.Picture` display lists without raster buffers. |
-| `frameRate: FrameRate.max` | `useFrameRate: false` *(with `usePipeline: false`)* | Evaluates subframes smoothly between authored FPS keyframes. |
-| `frameRate: FrameRate(30)` | `maximumFrameRate: 30` | Caps sampling rate in shared raster caches without slowing playback. |
+| `renderCache: RenderCache.raster` | Default (`FastLottieRenderMode.raster()`) or `FastLottieRenderMode.raster(cache: ...)` | Off-UI raster pipeline is enabled by default with a 32 MiB bounded cache. |
+| `renderCache: RenderCache.drawingCommands` | `mode: FastLottieRenderMode.vector(pictureCache: FastLottiePictureCache())` | Records reusable `ui.Picture` display lists without raster buffers. |
+| `frameRate: FrameRate.max` | `mode: const FastLottieRenderMode.vector(useFrameRate: false)` | Evaluates subframes smoothly between authored FPS keyframes. |
+| `frameRate: FrameRate(30)` | `mode: const FastLottieRenderMode.raster(maximumFrameRate: 30)` | Caps sampling rate in shared raster caches without slowing playback. |
 | `addRepaintBoundary: true` | `repaintBoundary: true` | Defaults to `true` in `lottie`, `false` in `fastlottie` (opt in when needed). |
 | `errorBuilder(context, error, stackTrace)` | `errorBuilder(context, error, retry)` | `fastlottie` provides a built-in `retry` callback directly. |
 

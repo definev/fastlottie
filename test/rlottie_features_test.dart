@@ -85,7 +85,10 @@ void main() {
     // and the open contour. The triangle's closing line crosses (100, 130).
     for (final startClosed in [false, true]) {
       final comp = FastLottieComposition.fromJson(closureMorph(startClosed));
-      final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       Future<List<int>> frame(int n) => render(
         (c) => player.draw(
           c,
@@ -224,7 +227,7 @@ void main() {
         final output = File('${directory.path}/output.rgba');
         final player = FastLottiePlayer(
           FastLottieComposition.fromJson(entry.value),
-          cache: FastLottieCache.none,
+          mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
         );
         for (final n in [0, 1, 15, 29, 30, 40, 59, 5, 0]) {
           final process = await Process.run(oracle!, [

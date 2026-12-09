@@ -69,10 +69,10 @@ bool _scanQuotesSwarUnchecked(
 ) {
   // Every string expression ("x": "..." or "\u...") contains 'x' (0x78) or
   // '\' (0x5C), which are ~10x rarer in Lottie JSON than '"' (0x22).
-  const xMask = 0x7878787878787878;
-  const sMask = 0x5C5C5C5C5C5C5C5C;
-  const lo = 0x0101010101010101;
-  const hi = 0x8080808080808080;
+  const xMask = (0x78787878 << 32) | 0x78787878;
+  const sMask = (0x5C5C5C5C << 32) | 0x5C5C5C5C;
+  const lo = (0x01010101 << 32) | 0x01010101;
+  const hi = (0x80808080 << 32) | 0x80808080;
   var wi = 0;
   final end4 = wordCount - 3;
   while (wi < end4) {

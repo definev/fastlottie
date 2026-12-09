@@ -15,8 +15,10 @@ void main() {
 
     final first = FastLottiePlayer(
       comp,
-      cache: FastLottieCache.unbounded,
-      pictureCache: cache,
+      mode: FastLottieRenderMode.vector(
+        cache: FastLottieCache.unbounded,
+        pictureCache: cache,
+      ),
     );
     record(first, 0.0);
     expect(first.debugHasScene, isTrue);
@@ -31,8 +33,10 @@ void main() {
 
     final second = FastLottiePlayer(
       comp,
-      cache: FastLottieCache.unbounded,
-      pictureCache: cache,
+      mode: FastLottieRenderMode.vector(
+        cache: FastLottieCache.unbounded,
+        pictureCache: cache,
+      ),
     );
     addTearDown(second.dispose);
     record(second, 0.0);
@@ -53,13 +57,17 @@ void main() {
 
     final p1 = FastLottiePlayer(
       c1,
-      cache: FastLottieCache.unbounded,
-      pictureCache: cache,
+      mode: FastLottieRenderMode.vector(
+        cache: FastLottieCache.unbounded,
+        pictureCache: cache,
+      ),
     );
     final p2 = FastLottiePlayer(
       c2,
-      cache: FastLottieCache.unbounded,
-      pictureCache: cache,
+      mode: FastLottieRenderMode.vector(
+        cache: FastLottieCache.unbounded,
+        pictureCache: cache,
+      ),
     );
     record(p1, 0.0);
     record(p2, 0.0);
@@ -70,8 +78,10 @@ void main() {
 
     final p3 = FastLottiePlayer(
       c3,
-      cache: FastLottieCache.unbounded,
-      pictureCache: cache,
+      mode: FastLottieRenderMode.vector(
+        cache: FastLottieCache.unbounded,
+        pictureCache: cache,
+      ),
     );
     record(p3, 0.0);
     // Pinned players do not starve the unpinned warm LRU (1 unpinned <= 2).
@@ -81,8 +91,10 @@ void main() {
 
     final p4 = FastLottiePlayer(
       c4,
-      cache: FastLottieCache.unbounded,
-      pictureCache: cache,
+      mode: FastLottieRenderMode.vector(
+        cache: FastLottieCache.unbounded,
+        pictureCache: cache,
+      ),
     );
     record(p4, 0.0);
     p4.dispose();
@@ -116,9 +128,10 @@ void main() {
             width: 64,
             height: 64,
             animate: false,
-            usePipeline: false,
-            cache: FastLottieCache.unbounded,
-            pictureCache: cache,
+            mode: FastLottieRenderMode.vector(
+              cache: FastLottieCache.unbounded,
+              pictureCache: cache,
+            ),
           ),
         ),
       ),
@@ -138,9 +151,10 @@ void main() {
             width: 64,
             height: 64,
             animate: false,
-            usePipeline: false,
-            cache: FastLottieCache.unbounded,
-            pictureCache: cache,
+            mode: FastLottieRenderMode.vector(
+              cache: FastLottieCache.unbounded,
+              pictureCache: cache,
+            ),
           ),
         ),
       ),

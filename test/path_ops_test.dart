@@ -315,7 +315,10 @@ void main() {
       'layers': [precomp1, precomp2],
     };
     final comp = FastLottieComposition.fromJson(doc);
-    final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+    final player = FastLottiePlayer(
+      comp,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     addTearDown(player.dispose);
     final frame0 = await render(
       (c) => player.draw(c, const ui.Rect.fromLTWH(0, 0, 256, 256), 0),
@@ -367,8 +370,14 @@ void main() {
       trim(constant(0), animated(10, 90), constant(0)),
     );
     final comp = await FastLottieComposition.fromBytesAsync(bytes(json));
-    final a = FastLottiePlayer(comp, cache: FastLottieCache.none);
-    final b = FastLottiePlayer(comp, cache: FastLottieCache.none);
+    final a = FastLottiePlayer(
+      comp,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
+    final b = FastLottiePlayer(
+      comp,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     Future<List<int>> draw(FastLottiePlayer p, double t) =>
         render((c) => p.draw(c, const ui.Rect.fromLTWH(0, 0, 256, 256), t));
     final expected = await draw(a, .1);

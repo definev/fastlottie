@@ -39,8 +39,8 @@ flowchart TB
         TIER2["Tier B (Default): Shared Mini-Strip Ping-Pong\n(raster_cache.dart + raster_coordinator.dart)\nDouble-buffered K-frame strips, 32 MiB VRAM budget, batched disposal"]
         TIER3["Tier C (Fallback / Subframe): Direct Canvas + LRU ui.Picture\nDirect vector draw or up to 120 ui.Pictures / 100k commands"]
         PLAYER -->|"1. prepareRaster called"| TIER1
-        PLAYER -->|"2. Default (usePipeline: true)"| TIER2
-        PLAYER -->|"3. usePipeline: false / useFrameRate: false / cold miss"| TIER3
+        PLAYER -->|"2. Default (FastLottieRenderMode.raster)"| TIER2
+        PLAYER -->|"3. FastLottieRenderMode.vector / cold miss"| TIER3
     end
 
     subgraph Workers["5. Sharded Worker Pool & Native/Wasm Kernels"]
@@ -63,8 +63,8 @@ When [`FastLottiePlayer.draw`](../lib/src/flutter/player.dart) is called, FastLo
 | Tier | When Selected | How It Works | Trade-offs |
 | :--- | :--- | :--- | :--- |
 | **Tier A: Prewarmed GPU Frames** | `await player.prepareRaster(...)` has completed and `useFrameRate: true` | Pre-renders all source frames into `List<ui.Image>` on the GPU (1 frame if `isStatic`); each draw calls `canvas.drawImageRect`. | Lowest possible per-frame UI cost, at the expense of startup preparation time and VRAM (`32 MiB` default per player). |
-| **Tier B: Shared Mini-Strip Ping-Pong (Default)** | `usePipeline: true` (via shared `DefaultRasterCacheScope`) or a custom `rasterCache` + `useFrameRate: true` | Background workers software-rasterize $K$-frame vertical strips (**Mini-Strips**), store them in LZ4 RAM/disk caches, and maintain double-buffered `ui.Image` handles shared across identical widgets. | Best balance for lists, sticker grids, and chat feeds: very light UI thread, no scroll jank, hard VRAM cap (`32 MiB` default across the whole cache). |
-| **Tier C: Direct Vector Canvas & `ui.Picture` LRU** | `usePipeline: false`, `useFrameRate: false` (subframe interpolation), or cold miss with `allowUiVectorFallback: true` | Draws vectors directly onto `ui.Canvas`; when `rasterCache` is null and `useFrameRate: true`, caches up to `120` `ui.Picture` frames / `100,000` commands (or shares a `FastLottiePictureCache`). | Resolution-independent vector sharpness and subframe support, but heavier UI/GPU load when many complex animations run simultaneously. |
+| **Tier B: Shared Mini-Strip Ping-Pong (Default)** | `FastLottieRenderMode.raster()` (via shared `DefaultRasterCacheScope`) or a custom `cache` | Background workers software-rasterize $K$-frame vertical strips (**Mini-Strips**), store them in LZ4 RAM/disk caches, and maintain double-buffered `ui.Image` handles shared across identical widgets. | Best balance for lists, sticker grids, and chat feeds: very light UI thread, no scroll jank, hard VRAM cap (`32 MiB` default across the whole cache). |
+| **Tier C: Direct Vector Canvas & `ui.Picture` LRU** | `FastLottieRenderMode.vector(...)` (including `useFrameRate: false` for subframes), or cold miss with `allowUiVectorFallback: true` | Draws vectors directly onto `ui.Canvas`; when `rasterCache` is null and `useFrameRate: true`, caches up to `120` `ui.Picture` frames / `100,000` commands (or shares a `FastLottiePictureCache`). | Resolution-independent vector sharpness and subframe support, but heavier UI/GPU load when many complex animations run simultaneously. |
 
 ### Cache Miss Policy on Tier B (Preventing Scroll Jank)
 
@@ -195,12 +195,12 @@ Because `dart:ui` (`Canvas`, `Path`, `Picture`) cannot execute inside background
    - On native platforms, calls leaf FFI `fl_expand_stroke` (up to 1,024 source points, 128 contours, 8,192 output vertices).
 3. **Early Bounding-Box Clip Culling & Workspace Caches (`software_scene.dart`, `raster_workspace.dart`):**
    - `_renderStyleInto` maps `style.drawBounds(frame)` into device coordinates (+2 px AA margin) and intersects with the active clip rect; empty intersections exit in $O(1)$ before Bézier flattening or scanline conversion.
-   - `RasterWorkspace` maintains per-worker caches for static paths (`maxStaticPaths = 512`), trim metrics (`maxStaticMetrics = 256`), gradient LUTs (`maxStaticLuts = 256`), and **static coverage** (`_coverage`, capped at `1 MiB` / `256` entries, keyed by resolved transform + clip rect). When a worker releases a fully cached scene (`ws.releaseScene(scene)`), only that scene's entries are dropped.
+   - `RasterWorkspace` maintains per-worker caches for static paths (`maxStaticPaths = 512`), trim metrics (`maxStaticMetrics = 256`), static & dynamic gradient LUTs (`maxStaticLuts = 256`), **static coverage** (`_coverage`, capped at `1 MiB` / `256` entries, keyed by resolved transform + clip rect), and an opt-in **multi-frame loop coverage cache** (`retainLoopCoverage: false` by default, 2–4 MiB configurable budget). When a worker releases a fully cached scene (`ws.releaseScene(scene)`), only that scene's entries are dropped.
 4. **24.8 Fixed-Point Analytic Scanline (`scanline_rasterizer.dart`, `native/fastlottie_coverage.c`):**
    - Converts geometry into **24.8 fixed-point** coordinates (256 subpixel levels per pixel), supporting `NonZero` and `EvenOdd` fill rules and emitting RLE-compressed horizontal spans (`RleSpans`: two 32-bit words per span: `word0 = (y << 16) | x`, `word1 = (len << 8) | (cov - 1)`).
-   - On Native/Wasm: `NativeCoverageWorkspace` (`fl_dense_raster` / `fl_dense_raster_borrowed` / `fl_dense_raster_solid_borrowed`) uses fixed-point cells with a **per-row 64-bit bitset** (`uint64_t *used`) capped at **262,144 cells per draw** (`borrowGeometry` fast path for compact draws `<= 512` vertices, `<= 64` contours, `<= 128×128` px); oversized draws fall back seamlessly to pure-Dart `FtScanlineRasterizer`.
+   - On Native/Wasm: `NativeCoverageWorkspace` (`fl_dense_raster` / `fl_dense_raster_borrowed` / `fl_dense_raster_solid_borrowed` / `fl_dense_raster_solid_xform_borrowed`) uses fixed-point cells with a **per-row 64-bit bitset** (`uint64_t *used`) and row-specialized exact quotient/remainder edge stepping (`fl_mark_row`, `FLStep`), capped at **262,144 cells per draw** (`borrowGeometry` fast path for compact draws `<= 512` vertices, `<= 64` contours, `<= 128×128` px); oversized draws fall back seamlessly to pure-Dart `FtScanlineRasterizer`.
 5. **Premultiplied BGRA8888 Blending (`swar_blender.dart`, `native/fastlottie_simd.c`):**
-   - **Dart:** **64-bit SWAR** blends `R+B` (`0x00FF00FF`) and `A+G` (`0xFF00FF00`) channel pairs simultaneously; uses second-order forward differences + `Float32x4.sqrt()` for radial gradients; uses a 16.16 `_invAlphaLut` + integer BT.601 weights (`19595`, `38470`, `7471`) for division-free luma mattes.
+   - **Dart:** **64-bit SWAR** blends `R+B` (`0x00FF00FF`) and `A+G` (`0xFF00FF00`) channel pairs simultaneously; uses second-order forward differences + `Float32x4.sqrt()` for radial gradients; uses a 16.16 `_invAlphaLut` + integer BT.601 weights (`19595`, `38470`, `7471`) for division-free luma mattes. Hot loops across the JSON scanner, track evaluator, scanline rasterizer, SWAR blender, and cache codecs leverage Dart 3.14 SIMD/SWAR vectorization and `@pragma('vm:unsafe:no-bounds-checks')` / `@pragma('vm:unsafe:no-interrupts')`.
    - **Native/Wasm:** `fastlottie_simd.c` vectorizes `fastlottie_fill_solid_spans`, `fastlottie_blend_rect`, `fastlottie_blend_solid`, `fastlottie_gradient_spans`, `fastlottie_inner_shadow`, and `fastlottie_composite_matte` with **ARM NEON / SSE2** (plus the fused `fl_dense_raster_solid_borrowed` path that rasterizes and fills solid spans in a single native call).
 
 ### 4.4. Mini-Strips, VRAM Budgeting & Queue Backpressure
@@ -251,7 +251,7 @@ Implemented in [`raster_cache.dart`](../lib/src/flutter/raster_cache.dart) and [
   - `FastLottieView` paints a caller-owned `FastLottiePlayer` (e.g., after `prepareRaster`).
   - `FastLottiePlaybackScope` lets list/viewport owners pass visibility policy down without per-tick `RenderBox` scans:
     - `active`: plays normally.
-    - `prewarm`: displays frame-0 poster (`FastLottieRasterMode.poster`), stops internal ticker.
+    - `prewarm`: displays frame-0 poster (`FastLottieRenderMode.poster`), stops internal ticker.
     - `hidden`: preserves layout dimensions (`SizedBox`), detaches repaint listeners, stops internal ticker, and releases its player/cache lease.
   - **`_FrameRepaint`:** Filters animation ticks through `sampleForRepaint(progress, useFrameRate)` — never calls `setState()`, and suppresses `notifyListeners()` whenever the quantized frame is unchanged (e.g., a 30 FPS clip on a 120 Hz screen). Automatically pauses internal ticks for static compositions or when `MediaQuery.disableAnimationsOf(context)` is true.
 - **Conditional Imports for Native vs. Web:**
@@ -269,14 +269,14 @@ Implemented in [`raster_cache.dart`](../lib/src/flutter/raster_cache.dart) and [
 | `lib/testing.dart` | Internal testing & benchmark entry point exporting `debug*` snapshot/raster helpers. |
 | `lib/decoding.dart` | `decodeLottieBytes()`: auto-decompresses `.tgs` (GZip `0x1f 0x8b`) with a `16 MiB` zip-bomb cap. |
 | `lib/src/flutter/composition.dart` | `FastLottieComposition`: asset/bytes/network loading (with request coalescing), background compile pool, `_template` & `_preparedScene`. |
-| `lib/src/flutter/player.dart` | `FastLottiePlayer`: 3-tier render dispatch, memoized layout bounds, `prepareRaster`, `prewarm`, `prewarmCache`. |
+| `lib/src/flutter/player.dart` | `FastLottiePlayer`, `FastLottieRenderMode`: 3-tier render dispatch, memoized layout bounds, `prepareRaster`, `prewarm`, `prewarmCache`. |
 | `lib/src/flutter/raster_cache.dart` | `FastLottieRasterCache`, `DefaultRasterCacheScope`: $O(1)$ VRAM budget, adaptive $K$, `_demoteEntry`, `_disposalQueue`, 5s idle grace window. |
 | `lib/src/flutter/raster_coordinator.dart` | `_RasterCoordinator`: front/back strip swaps, lookahead prefetch, 2-lane priority queue, front-buffer hold, 64-bit upload dedup, per-entry error isolation. |
-| `lib/src/flutter/picture_cache.dart` | `FastLottiePictureCache`: shared bounded LRU of vector `ui.Picture` frames for `usePipeline: false`. |
+| `lib/src/flutter/picture_cache.dart` | `FastLottiePictureCache`: shared bounded LRU of vector `ui.Picture` frames for `FastLottieRenderMode.vector`. |
 | `lib/src/flutter/widget.dart` | `FastLottie`, `FastLottieView`, `FastLottiePlaybackScope`, `_SharedPlaybackClock`, `_FrameRepaint`. |
 | `lib/src/flutter/source_widget.dart` | `FastLottieAsset`, `FastLottieBytes`, `FastLottieNetwork`: async source widgets with placeholder/error/retry and cancel token. |
 | `lib/src/flutter/software_session.dart` | `FastLottieSoftwareSession`, `debugRenderSoftwareFrame` (both exported via `lib/testing.dart`): reusable software raster session for tests and benchmarks. |
-| `lib/src/scene/options.dart` | `FastLottieOptions` (`useSimd`), `UnsupportedLottieException`. |
+| `lib/src/scene/options.dart` | `FastLottieOptions` (`useSimd`, `compliance`), `FastLottieCompliance`, `FastLottieWarning`, `UnsupportedLottieException`. |
 | `lib/src/scene/lottie_json_reader.dart` | Direct zero-DOM UTF-8 byte reader for Lottie JSON. |
 | `lib/src/scene/compiler.dart` | `_Compiler`: fail-fast whitelist validation, track/mask/layer-control compilation, matte & parent linking. |
 | `lib/src/scene/expressions.dart` | `_ExpressionResolver`, `_ShapePathCompiler`: compile-time property and shape-path expression wiring. |
@@ -337,3 +337,5 @@ Latest experiments and notes are documented in [Playback experiments](playback-e
 | **#12** | **Tile Playback & Inter-Frame RAM Deduplication** | Resource / RAM | **Removed (Pre-Phase 2)** | Superseded by Mini-Strip + LZ4 L1 RAM LRU (`BitstreamStore`) and planned Phase 2 sparse/tile compaction. |
 | **#13** | **Flat Scene (`_FlatScene`), Precomp Inlining & Timeline Interval Index** | Algorithmic / CPU & Canvas | **Implemented (#29, #30)** | Compiles `_Compiler` into a flat draw command stream + topologically sorted transform table (`parentIdx < i`) for both Tier B and Tier C without changing `contentKey`. Folds `97.6%` static groups (`-75.5%` Tier C `canvas.save()`), skips `17.6%` non-drawable layers, inlines eligible axis-aligned precomps, and adds an $O(1)$-cursor interval index for staggered scenes (`>= 24` top-level blocks). Verified 100% bit-exact across 4,740 frames / 1,185 corpus files (`-25%` to `-96%` scene walk time). |
 | **#14** | **Zero-Copy Transformed Solid Native Fill (`fl_dense_raster_solid_xform_borrowed`)** | Algorithmic / Native FFI | **Implemented (#31)** | Transforms cached static leaf polylines (`PolyPath.vx/vy`) directly into 24.8 fixed-point edges and NEON/SSE2 solid sweep in one leaf FFI call, eliminating Dart-side `PolyPath.appendTransformed()` copies (`-14%` to `-38%` total software render time on tested scenes; 100% bit-exact across 4,740 frames). |
+| **#15** | **Dynamic Gradient LUT Cache, Native Scanline Hot-Loop Opts & Opt-In Loop Coverage Cache** | Algorithmic / Native FFI | **Implemented (`b3aeb1d`, #36)** | Caches dynamic gradient LUTs per scene, specializes native row marking (`fl_mark_row`) and exact `FLStep` stepping, and adds an opt-in multi-frame loop coverage cache (`retainLoopCoverage: false` by default, 2–4 MiB budget; reaches `22.5 / 51.2 / 177.4 µs` geomean across 16 fixtures when enabled). |
+| **#16** | **Dart 3.14 SIMD, SWAR & BCE/No-Interrupts Hot-Loop Vectorization** | Algorithmic / Dart AOT | **Implemented (#35)** | Vectorizes JSON expression scanning (`Uint64List` SWAR), track evaluation, scanline rasterization, SWAR blending, geometry helpers, and cache codecs (`FLQ`, `RLE32`, `LZ4`, `bytesEqualU8`) using Dart 3.14 SIMD/SWAR and unsafe BCE/no-interrupts pragmas (`+10%–17%` Pure Dart 1T speedup; Pure Dart 1T now beats C++ `rlottie (TG)` at all three resolutions in [`benchmark/results/report.md`](../benchmark/results/report.md)). |

@@ -80,49 +80,208 @@ class FastLottieCache {
 /// Paints a temporary fallback while a shared raster frame is unavailable.
 typedef FastLottieFallbackPainter = void Function(Canvas canvas, Rect target);
 
+/// Chooses a renderer and groups its cache settings for [FastLottie] and
+/// [FastLottiePlayer].
+///
+/// {@category Choosing a Mode}
+@immutable
+sealed class FastLottieRenderMode {
+  const FastLottieRenderMode._();
+
+  /// Renders frames off the UI thread using [cache], or the default shared
+  /// raster cache when [cache] is omitted.
+  const factory FastLottieRenderMode.raster({
+    FastLottieRasterCache? cache,
+    double? resolutionScale,
+    double? maximumFrameRate,
+  }) = _RasterRenderMode;
+
+  /// Draws vector frames directly on the Flutter [Canvas], with optional
+  /// per-player [cache], shared [pictureCache], and authored-FPS sampling
+  /// ([useFrameRate]).
+  const factory FastLottieRenderMode.vector({
+    FastLottieCache cache,
+    FastLottiePictureCache? pictureCache,
+    bool useFrameRate,
+  }) = _VectorRenderMode;
+
+  /// Holds the first source frame using [cache], or the default shared raster
+  /// cache when [cache] is omitted.
+  const factory FastLottieRenderMode.poster({
+    FastLottieRasterCache? cache,
+    double? resolutionScale,
+  }) = _PosterRenderMode;
+}
+
+final class _RasterRenderMode extends FastLottieRenderMode {
+  const _RasterRenderMode({
+    this.cache,
+    this.resolutionScale,
+    this.maximumFrameRate,
+  }) : super._();
+
+  final FastLottieRasterCache? cache;
+  final double? resolutionScale;
+  final double? maximumFrameRate;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _RasterRenderMode &&
+          identical(other.cache, cache) &&
+          other.resolutionScale == resolutionScale &&
+          other.maximumFrameRate == maximumFrameRate;
+
+  @override
+  int get hashCode =>
+      Object.hash(runtimeType, cache, resolutionScale, maximumFrameRate);
+}
+
+final class _VectorRenderMode extends FastLottieRenderMode {
+  const _VectorRenderMode({
+    this.cache = const FastLottieCache(),
+    this.pictureCache,
+    this.useFrameRate = true,
+  }) : super._();
+
+  final FastLottieCache cache;
+  final FastLottiePictureCache? pictureCache;
+  final bool useFrameRate;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _VectorRenderMode &&
+          other.cache == cache &&
+          identical(other.pictureCache, pictureCache) &&
+          other.useFrameRate == useFrameRate;
+
+  @override
+  int get hashCode =>
+      Object.hash(runtimeType, cache, pictureCache, useFrameRate);
+}
+
+final class _PosterRenderMode extends FastLottieRenderMode {
+  const _PosterRenderMode({this.cache, this.resolutionScale}) : super._();
+
+  final FastLottieRasterCache? cache;
+  final double? resolutionScale;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _PosterRenderMode &&
+          identical(other.cache, cache) &&
+          other.resolutionScale == resolutionScale;
+
+  @override
+  int get hashCode => Object.hash(runtimeType, cache, resolutionScale);
+}
+
+extension FastLottieRenderModeInternal on FastLottieRenderMode {
+  bool get isPoster => this is _PosterRenderMode;
+
+  bool get effectiveUseFrameRate => switch (this) {
+    _VectorRenderMode(:final useFrameRate) => useFrameRate,
+    _ => true,
+  };
+
+  FastLottieRenderMode asPoster() => switch (this) {
+    _RasterRenderMode(:final cache, :final resolutionScale) =>
+      FastLottieRenderMode.poster(
+        cache: cache,
+        resolutionScale: resolutionScale,
+      ),
+    _ => this,
+  };
+}
+
 /// Stateful renderer; do not share a player between simultaneous animations.
 /// Call [dispose] when its owner is removed.
+///
+/// Defaults to [FastLottieRenderMode.vector]. Passing
+/// [FastLottieRenderMode.raster] or [FastLottieRenderMode.poster] without an
+/// explicit `cache` acquires the default shared raster cache and releases it
+/// when [dispose] is called.
 ///
 /// {@category Choosing a Mode}
 class FastLottiePlayer extends ChangeNotifier {
   /// Creates independent playback state for [composition].
   FastLottiePlayer(
     this.composition, {
-    this.cache = const FastLottieCache(),
-    this.pictureCache,
-    this.rasterCache,
-    this.rasterMode = FastLottieRasterMode.animation,
-    this.resolutionScale,
-    this.maximumFrameRate,
+    this.mode = const FastLottieRenderMode.vector(),
   }) {
-    RangeError.checkNotNegative(cache.maximumFrames, 'cache.maximumFrames');
-    RangeError.checkNotNegative(cache.maximumCommands, 'cache.maximumCommands');
-    if (resolutionScale case final scale?) _checkResolutionScale(scale);
-    if (maximumFrameRate case final rate?) {
-      _checkPositiveFinite(rate, 'maximumFrameRate');
+    switch (mode) {
+      case _VectorRenderMode(:final cache, :final pictureCache):
+        RangeError.checkNotNegative(cache.maximumFrames, 'cache.maximumFrames');
+        RangeError.checkNotNegative(
+          cache.maximumCommands,
+          'cache.maximumCommands',
+        );
+        this.cache = cache;
+        this.pictureCache = pictureCache;
+        rasterCache = null;
+        resolutionScale = null;
+        maximumFrameRate = null;
+      case _RasterRenderMode(
+        :final cache,
+        :final resolutionScale,
+        :final maximumFrameRate,
+      ):
+        if (resolutionScale != null) _checkResolutionScale(resolutionScale);
+        if (maximumFrameRate != null) {
+          _checkPositiveFinite(maximumFrameRate, 'maximumFrameRate');
+        }
+        this.cache = const FastLottieCache();
+        pictureCache = null;
+        this.resolutionScale = resolutionScale;
+        this.maximumFrameRate = maximumFrameRate;
+        if (cache != null) {
+          rasterCache = cache;
+        } else {
+          rasterCache = DefaultRasterCacheScope.acquire();
+          _ownsDefaultRaster = true;
+        }
+      case _PosterRenderMode(:final cache, :final resolutionScale):
+        if (resolutionScale != null) _checkResolutionScale(resolutionScale);
+        this.cache = const FastLottieCache();
+        pictureCache = null;
+        this.resolutionScale = resolutionScale;
+        maximumFrameRate = null;
+        if (cache != null) {
+          rasterCache = cache;
+        } else {
+          rasterCache = DefaultRasterCacheScope.acquire();
+          _ownsDefaultRaster = true;
+        }
     }
   }
 
   /// Shared compiled model rendered by this player.
   final FastLottieComposition composition;
 
+  /// Renderer and cache configuration for this player.
+  final FastLottieRenderMode mode;
+
   /// Limits for this player's vector picture cache.
-  final FastLottieCache cache;
+  late final FastLottieCache cache;
 
   /// Optional caller-owned vector picture cache shared across players.
-  final FastLottiePictureCache? pictureCache;
+  late final FastLottiePictureCache? pictureCache;
 
-  /// Optional caller-owned cache shared with other players.
-  final FastLottieRasterCache? rasterCache;
+  /// Shared raster cache used by this player, or null in vector mode.
+  late final FastLottieRasterCache? rasterCache;
 
-  /// Whether shared raster playback animates or holds its first frame.
-  final FastLottieRasterMode rasterMode;
+  /// Whether shared raster playback holds only the first source frame.
+  bool get isPoster => mode is _PosterRenderMode;
 
   /// Per-player physical resolution override; null uses the shared cache setting.
-  final double? resolutionScale;
+  late final double? resolutionScale;
 
   /// Per-player sample rate cap; null uses the shared cache setting.
-  final double? maximumFrameRate;
+  late final double? maximumFrameRate;
+
+  bool _ownsDefaultRaster = false;
 
   _RasterEntry? _rasterEntry;
   _PictureEntry? _pictureEntry;
@@ -352,7 +511,7 @@ class FastLottiePlayer extends ChangeNotifier {
         .clamp(0.0, math.max(0.0, span - 1.0))
         .toDouble();
     final shared = rasterCache;
-    if (shared != null && rasterMode == FastLottieRasterMode.poster) return 0;
+    if (shared != null && isPoster) return 0;
     if (!useFrameRate) return relative;
     if (shared != null && _rasterFrames == null) {
       final step = shared._step(composition, maximumFrameRate);
@@ -726,6 +885,10 @@ class FastLottiePlayer extends ChangeNotifier {
       composition.recycleScene(scene);
     }
     clearCache();
+    if (_ownsDefaultRaster) {
+      _ownsDefaultRaster = false;
+      DefaultRasterCacheScope.release();
+    }
     _sceneState = null;
     _disposed = true;
     super.dispose();

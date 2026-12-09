@@ -87,17 +87,6 @@ final class DefaultRasterCacheScope {
   }
 }
 
-/// Determines which frames a raster cache supplies to a player.
-///
-/// {@category Choosing a Mode}
-enum FastLottieRasterMode {
-  /// Samples frames throughout the animation.
-  animation,
-
-  /// Holds the first source frame.
-  poster,
-}
-
 /// Shared double-buffered raster cache for looping animations.
 ///
 /// Renders frames on persistent native isolates or browser workers using a
@@ -515,7 +504,7 @@ class FastLottieRasterCache {
     _ensureLifecycleObserver();
     if (fastlottieTelemetryEnabled) _admissionAttempts++;
     final c = player.composition;
-    final poster = player.rasterMode == FastLottieRasterMode.poster;
+    final poster = player.isPoster;
     final step = poster || c.isStatic ? 1.0 : _step(c, player.maximumFrameRate);
     final rateKey = poster || c.isStatic
         ? 0

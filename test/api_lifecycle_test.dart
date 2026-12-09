@@ -169,8 +169,9 @@ void main() {
         FastLottie(
           composition: composition,
           animate: false,
-          usePipeline: false,
-          cache: FastLottieCache(maximumFrames: limit),
+          mode: FastLottieRenderMode.vector(
+            cache: FastLottieCache(maximumFrames: limit),
+          ),
         ),
       );
       await tester.pumpWidget(view(5));
@@ -204,7 +205,10 @@ void main() {
         (FastLottieRasterCache(framesPerStrip: 3), 3, true),
       ];
       for (final (cache, configured, usesStrips) in cases) {
-        final player = FastLottiePlayer(composition, rasterCache: cache);
+        final player = FastLottiePlayer(
+          composition,
+          mode: FastLottieRenderMode.raster(cache: cache),
+        );
         try {
           expect(cache.framesPerStrip, configured);
           record(player, 0);
@@ -308,7 +312,7 @@ void main() {
           options: FastLottieOptions(useSimd: simd),
           maximumNetworkBytes: limit,
           animate: false,
-          usePipeline: false,
+          mode: const FastLottieRenderMode.vector(),
           placeholderBuilder: (_) => const SizedBox(key: ValueKey('loading')),
           errorBuilder: (_, error, retry) =>
               const SizedBox(key: ValueKey('error')),

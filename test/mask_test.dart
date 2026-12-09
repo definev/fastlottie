@@ -511,7 +511,10 @@ void main() {
       paint: fill([0.9, 0.4, 0.1]),
     );
     final comp = FastLottieComposition.fromJson(doc);
-    final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+    final player = FastLottiePlayer(
+      comp,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     final session = FastLottieSoftwareSession(
       comp,
       pixelWidth: 256,

@@ -205,7 +205,10 @@ void main() {
       };
 
       final comp = FastLottieComposition.fromJson(json);
-      final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(player.dispose);
 
       // Render at multiple frames including boundary frames
@@ -354,7 +357,10 @@ void main() {
       };
 
       final comp = FastLottieComposition.fromJson(json);
-      final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(player.dispose);
 
       const size = 256;

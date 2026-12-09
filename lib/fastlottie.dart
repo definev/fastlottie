@@ -20,7 +20,7 @@ export 'src/flutter/player.dart'
         FastLottiePictureCache,
         FastLottiePlayer,
         FastLottieRasterCache,
-        FastLottieRasterMode;
+        FastLottieRenderMode;
 export 'src/flutter/widget.dart'
     show
         FastLottie,
@@ -30,7 +30,6 @@ export 'src/flutter/widget.dart'
         FastLottieNetwork,
         FastLottiePlayback,
         FastLottiePlaybackScope,
-        FastLottieRenderMode,
         FastLottieView;
 export 'src/network/network_types.dart'
     show

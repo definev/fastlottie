@@ -335,17 +335,17 @@ class _RenderTiersTabState extends State<RenderTiersTab>
         controller: _controller,
         width: 220,
         height: 220,
-        usePipeline: true,
-        useFrameRate: _useFrameRate,
+        mode: const FastLottieRenderMode.raster(),
       ),
       RenderTierSelection.directVector => FastLottie(
         composition: comp,
         controller: _controller,
         width: 220,
         height: 220,
-        usePipeline: false,
-        useFrameRate: _useFrameRate,
-        pictureCache: _pictureCache,
+        mode: FastLottieRenderMode.vector(
+          pictureCache: _pictureCache,
+          useFrameRate: _useFrameRate,
+        ),
       ),
       RenderTierSelection.prewarmedView =>
         _preparing || _preparedPlayer == null

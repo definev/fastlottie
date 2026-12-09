@@ -253,7 +253,9 @@ class _PlaybackScopeTabState extends State<PlaybackScopeTab> {
                                   composition: comp,
                                   width: 48,
                                   height: 48,
-                                  rasterCache: _cache,
+                                  mode: FastLottieRenderMode.raster(
+                                    cache: _cache,
+                                  ),
                                   semanticLabel: '${seed.title} item $index',
                                 ),
                               ),

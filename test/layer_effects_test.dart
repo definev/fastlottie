@@ -79,7 +79,10 @@ void main() {
       pixelWidth: 256,
       pixelHeight: 256,
     );
-    final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+    final player = FastLottiePlayer(
+      comp,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     addTearDown(sw.dispose);
     addTearDown(player.dispose);
     final pixels = sw.renderFrame(0);
@@ -134,7 +137,10 @@ void main() {
         pixelWidth: 256,
         pixelHeight: 256,
       );
-      final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(sw.dispose);
       addTearDown(player.dispose);
       for (final (frame, argb) in [
@@ -184,7 +190,10 @@ void main() {
       final bytes = File('$tgsCorpusPath/NotoEmoji/emoji_u$code.tgs')
           .readAsBytesSync();
       final comp = await FastLottieComposition.fromBytesAsync(bytes);
-      final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       final sw = FastLottieSoftwareSession(
         comp,
         pixelWidth: 256,

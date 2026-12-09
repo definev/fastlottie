@@ -38,7 +38,7 @@ Future<void> compare(
       json,
       options: FastLottieOptions(useSimd: simd),
     ),
-    cache: FastLottieCache.none,
+    mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
   );
   final reference = LottieDrawable(
     LottieComposition.parseJsonBytes(bytes(json)),
@@ -198,9 +198,14 @@ void main() {
     final composition = FastLottieComposition.fromJson(fixture('icon'));
     final player = FastLottiePlayer(
       composition,
-      cache: const FastLottieCache(maximumFrames: 2),
+      mode: const FastLottieRenderMode.vector(
+        cache: FastLottieCache(maximumFrames: 2),
+      ),
     );
-    final other = FastLottiePlayer(composition, cache: FastLottieCache.none);
+    final other = FastLottiePlayer(
+      composition,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     for (final p in [0.0, .25, 0.0, .5]) {
       final a = await render(
         (c) => player.draw(c, const Rect.fromLTWH(0, 0, 256, 256), p),
@@ -230,7 +235,9 @@ void main() {
       final a = FastLottiePlayer(composition);
       final b = FastLottiePlayer(
         composition,
-        cache: const FastLottieCache(maximumCommands: 1),
+        mode: const FastLottieRenderMode.vector(
+          cache: FastLottieCache(maximumCommands: 1),
+        ),
       );
       for (final p in [0.0, .5, 1.0]) {
         await render((c) {
@@ -290,7 +297,10 @@ void main() {
     () async {
       final composition = FastLottieComposition.fromJson(fixture('icon'));
       final player = FastLottiePlayer(composition);
-      final vector = FastLottiePlayer(composition, cache: FastLottieCache.none);
+      final vector = FastLottiePlayer(
+        composition,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       await player.prepareRaster(
         width: 64,
         height: 64,
@@ -326,7 +336,10 @@ void main() {
     () async {
       final composition = FastLottieComposition.fromJson(fixture('icon'));
       final player = FastLottiePlayer(composition);
-      final vector = FastLottiePlayer(composition, cache: FastLottieCache.none);
+      final vector = FastLottiePlayer(
+        composition,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(player.dispose);
       addTearDown(vector.dispose);
       for (final dpr in [1.5, 2.0, 3.0]) {
@@ -357,7 +370,10 @@ void main() {
     () async {
       final composition = FastLottieComposition.fromJson(fixture('icon'));
       final player = FastLottiePlayer(composition);
-      final vector = FastLottiePlayer(composition, cache: FastLottieCache.none);
+      final vector = FastLottiePlayer(
+        composition,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(player.dispose);
       addTearDown(vector.dispose);
       await player.prepareRaster(
@@ -479,7 +495,10 @@ void main() {
   test('FastLottieCache.unbounded retains more than default 120 frames without eviction', () async {
     final json = fixture('icon')..['op'] = 180;
     final comp = FastLottieComposition.fromJson(json);
-    final player = FastLottiePlayer(comp, cache: FastLottieCache.unbounded);
+    final player = FastLottiePlayer(
+      comp,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.unbounded),
+    );
     addTearDown(player.dispose);
 
     final total = comp.frameCount;
@@ -521,9 +540,12 @@ void main() {
           child: FastLottie(
             composition: comp,
             controller: controller,
-            usePipeline: usePipeline,
-            useFrameRate: useFrameRate,
-            cache: FastLottieCache.unbounded,
+            mode: usePipeline
+                ? const FastLottieRenderMode.raster()
+                : FastLottieRenderMode.vector(
+                    cache: FastLottieCache.unbounded,
+                    useFrameRate: useFrameRate,
+                  ),
           ),
         ),
       );

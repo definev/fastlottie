@@ -106,7 +106,7 @@ void main() {
     paint.remove('c');
     final player = FastLottiePlayer(
       FastLottieComposition.fromJson(json),
-      cache: FastLottieCache.none,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
     );
     addTearDown(player.dispose);
     final frame = await render(
@@ -165,7 +165,7 @@ void main() {
     ]);
     final player = FastLottiePlayer(
       FastLottieComposition.fromJson(json),
-      cache: FastLottieCache.none,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
     );
     addTearDown(player.dispose);
     final blank = await render((_) {});

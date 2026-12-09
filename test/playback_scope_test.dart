@@ -23,7 +23,7 @@ void main() {
             composition: composition,
             width: 64,
             height: 64,
-            rasterCache: cache,
+            mode: FastLottieRenderMode.raster(cache: cache),
           ),
         ),
       );
@@ -63,7 +63,7 @@ void main() {
               composition: composition,
               width: 64,
               height: 64,
-              usePipeline: false,
+              mode: const FastLottieRenderMode.vector(),
             ),
           ),
         ),
@@ -111,7 +111,7 @@ void main() {
         child: FastLottie(
           composition: composition,
           controller: controller,
-          usePipeline: false,
+          mode: const FastLottieRenderMode.vector(),
         ),
       ),
     );

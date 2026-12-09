@@ -108,7 +108,10 @@ Future<void> _compareAgainstVectorCanvas(
   int size = 256,
 }) async {
   final comp = FastLottieComposition.fromJson(json);
-  final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+  final player = FastLottiePlayer(
+    comp,
+    mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+  );
   addTearDown(player.dispose);
 
   final span = comp.endFrame - comp.startFrame;
@@ -204,7 +207,10 @@ void main() {
         },
       ]);
       final composition = FastLottieComposition.fromJson(doc);
-      final player = FastLottiePlayer(composition, cache: FastLottieCache.none);
+      final player = FastLottiePlayer(
+        composition,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       final session = FastLottieSoftwareSession(
         composition,
         pixelWidth: 256,
@@ -491,7 +497,10 @@ void main() {
     for (final file in files) {
       final raw = decodeLottieBytes(file.readAsBytesSync());
       final comp = FastLottieComposition.fromBytes(raw);
-      final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       final span = comp.endFrame - comp.startFrame;
       for (final fraction in [0.0, 0.25, 0.5, 0.85]) {
         final frame = (span - 1) * fraction;
@@ -537,7 +546,10 @@ void main() {
     final file = File('$tgsCorpusPath/NotoEmoji/emoji_u1f357.tgs');
     final raw = decodeLottieBytes(file.readAsBytesSync());
     final comp = FastLottieComposition.fromBytes(raw);
-    final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+    final player = FastLottiePlayer(
+      comp,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     final span = comp.endFrame - comp.startFrame;
     for (final fraction in [0.0, 0.16, 0.25, 0.5, 0.75, 1.0]) {
       final frame = (span - 1) * fraction;

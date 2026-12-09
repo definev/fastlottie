@@ -89,7 +89,10 @@ void main() {
     'prepareRaster fitBudget scales down gracefully on 3x DPR budgets',
     () async {
       final comp = FastLottieComposition.fromJson(fixture('many_shapes'));
-      final player = FastLottiePlayer(comp, cache: FastLottieCache.none);
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(player.dispose);
 
       // 256pt @ 3x = 768x768x4x60 = ~135 MiB > 16 MiB budget.
@@ -126,8 +129,13 @@ void main() {
       // frames * ~1001 commands, so tight budget below loop total must bypass.
       final player = FastLottiePlayer(
         comp,
-        cache: const FastLottieCache(maximumFrames: 10, maximumCommands: 5000),
-        pictureCache: cache,
+        mode: FastLottieRenderMode.vector(
+          cache: const FastLottieCache(
+            maximumFrames: 10,
+            maximumCommands: 5000,
+          ),
+          pictureCache: cache,
+        ),
       );
       addTearDown(player.dispose);
 
@@ -204,8 +212,9 @@ void main() {
                 composition: comp,
                 width: 32,
                 height: 32,
-                usePipeline: false,
-                cache: FastLottieCache.none,
+                mode: const FastLottieRenderMode.vector(
+                  cache: FastLottieCache.none,
+                ),
               ),
             ),
           ),
