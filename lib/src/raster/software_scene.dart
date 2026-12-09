@@ -988,178 +988,90 @@ void _compositeMatteDart(
   bool isLuma,
   int bm,
 ) {
+  if (bw <= 0 || bh <= 0) return;
   final dstColOffset = bx0 - dstOriginX;
+  final firstDst = (by0 - dstOriginY) * dstStride + dstColOffset;
+  final lastDstEnd =
+      (by0 + bh - 1 - dstOriginY) * dstStride + dstColOffset + bw;
+  final srcCount = bw * bh;
+  if (firstDst < 0 ||
+      lastDstEnd > target.length ||
+      srcCount > layerBuf.length ||
+      srcCount > matteBuf.length) {
+    return;
+  }
   if (!isLuma && bm == 0) {
+    final canSimd =
+        !_isWeb &&
+        bw >= 16 &&
+        (bw & 3) == 0 &&
+        (dstStride & 3) == 0 &&
+        (dstColOffset & 3) == 0 &&
+        (target.offsetInBytes & 15) == 0 &&
+        (layerBuf.offsetInBytes & 15) == 0 &&
+        (matteBuf.offsetInBytes & 15) == 0;
     if (!isDstOut) {
-      // Alpha dstIn + normal SrcOver (most common matte path).
-      for (var row = 0; row < bh; row++) {
-        final srcRow = row * bw;
-        final dstRow = (by0 + row - dstOriginY) * dstStride + dstColOffset;
-        var col = 0;
-        final colEnd4 = bw - 3;
-        while (col < colEnd4) {
-          final s = srcRow + col;
-          final t0 = layerBuf[s];
-          final t1 = layerBuf[s + 1];
-          final t2 = layerBuf[s + 2];
-          final t3 = layerBuf[s + 3];
-          if ((t0 | t1 | t2 | t3) == 0) {
-            col += 4;
-            continue;
-          }
-          final mp0 = matteBuf[s];
-          final mp1 = matteBuf[s + 1];
-          final mp2 = matteBuf[s + 2];
-          final mp3 = matteBuf[s + 3];
-          if (((mp0 | mp1 | mp2 | mp3) & 0xFF000000) == 0) {
-            col += 4;
-            continue;
-          }
-          final d = dstRow + col;
-          if ((mp0 & mp1 & mp2 & mp3) >= 0xFF000000) {
-            if ((t0 & t1 & t2 & t3) >= 0xFF000000) {
-              target[d] = t0;
-              target[d + 1] = t1;
-              target[d + 2] = t2;
-              target[d + 3] = t3;
-            } else {
-              if (t0 != 0) target[d] = SwarBlender.blendSrcOver(t0, target[d]);
-              if (t1 != 0) {
-                target[d + 1] = SwarBlender.blendSrcOver(t1, target[d + 1]);
-              }
-              if (t2 != 0) {
-                target[d + 2] = SwarBlender.blendSrcOver(t2, target[d + 2]);
-              }
-              if (t3 != 0) {
-                target[d + 3] = SwarBlender.blendSrcOver(t3, target[d + 3]);
-              }
-            }
-            col += 4;
-            continue;
-          }
-          final m0 = mp0 >>> 24;
-          if (t0 != 0 && m0 != 0) {
-            final masked = m0 == 255 ? t0 : SwarBlender.scalePremul255(t0, m0);
-            target[d] = SwarBlender.blendSrcOver(masked, target[d]);
-          }
-          final m1 = mp1 >>> 24;
-          if (t1 != 0 && m1 != 0) {
-            final masked = m1 == 255 ? t1 : SwarBlender.scalePremul255(t1, m1);
-            target[d + 1] = SwarBlender.blendSrcOver(masked, target[d + 1]);
-          }
-          final m2 = mp2 >>> 24;
-          if (t2 != 0 && m2 != 0) {
-            final masked = m2 == 255 ? t2 : SwarBlender.scalePremul255(t2, m2);
-            target[d + 2] = SwarBlender.blendSrcOver(masked, target[d + 2]);
-          }
-          final m3 = mp3 >>> 24;
-          if (t3 != 0 && m3 != 0) {
-            final masked = m3 == 255 ? t3 : SwarBlender.scalePremul255(t3, m3);
-            target[d + 3] = SwarBlender.blendSrcOver(masked, target[d + 3]);
-          }
-          col += 4;
-        }
-        while (col < bw) {
-          final tPx = layerBuf[srcRow + col];
-          if (tPx != 0) {
-            final mAlpha = matteBuf[srcRow + col] >>> 24;
-            if (mAlpha != 0) {
-              final masked = mAlpha == 255
-                  ? tPx
-                  : SwarBlender.scalePremul255(tPx, mAlpha);
-              final i = dstRow + col;
-              target[i] = SwarBlender.blendSrcOver(masked, target[i]);
-            }
-          }
-          col++;
-        }
+      if (canSimd) {
+        _compositeMatteAlphaDstInSimdUnchecked(
+          target,
+          target.buffer.asInt32x4List(
+            target.offsetInBytes,
+            target.length >>> 2,
+          ),
+          dstOriginY,
+          dstStride,
+          dstColOffset,
+          layerBuf,
+          layerBuf.buffer.asInt32x4List(layerBuf.offsetInBytes, srcCount >>> 2),
+          matteBuf,
+          matteBuf.buffer.asInt32x4List(matteBuf.offsetInBytes, srcCount >>> 2),
+          bw,
+          bh,
+          by0,
+        );
+        return;
       }
+      _compositeMatteAlphaDstInUnchecked(
+        target,
+        dstOriginY,
+        dstStride,
+        dstColOffset,
+        layerBuf,
+        matteBuf,
+        bw,
+        bh,
+        by0,
+      );
       return;
     }
-
-    // Alpha dstOut (inverted) + normal SrcOver.
-    for (var row = 0; row < bh; row++) {
-      final srcRow = row * bw;
-      final dstRow = (by0 + row - dstOriginY) * dstStride + dstColOffset;
-      var col = 0;
-      final colEnd4 = bw - 3;
-      while (col < colEnd4) {
-        final s = srcRow + col;
-        final t0 = layerBuf[s];
-        final t1 = layerBuf[s + 1];
-        final t2 = layerBuf[s + 2];
-        final t3 = layerBuf[s + 3];
-        if ((t0 | t1 | t2 | t3) == 0) {
-          col += 4;
-          continue;
-        }
-        final mp0 = matteBuf[s];
-        final mp1 = matteBuf[s + 1];
-        final mp2 = matteBuf[s + 2];
-        final mp3 = matteBuf[s + 3];
-        if ((mp0 & mp1 & mp2 & mp3) >= 0xFF000000) {
-          col += 4;
-          continue;
-        }
-        final d = dstRow + col;
-        if (((mp0 | mp1 | mp2 | mp3) & 0xFF000000) == 0) {
-          if ((t0 & t1 & t2 & t3) >= 0xFF000000) {
-            target[d] = t0;
-            target[d + 1] = t1;
-            target[d + 2] = t2;
-            target[d + 3] = t3;
-          } else {
-            if (t0 != 0) target[d] = SwarBlender.blendSrcOver(t0, target[d]);
-            if (t1 != 0) {
-              target[d + 1] = SwarBlender.blendSrcOver(t1, target[d + 1]);
-            }
-            if (t2 != 0) {
-              target[d + 2] = SwarBlender.blendSrcOver(t2, target[d + 2]);
-            }
-            if (t3 != 0) {
-              target[d + 3] = SwarBlender.blendSrcOver(t3, target[d + 3]);
-            }
-          }
-          col += 4;
-          continue;
-        }
-        final f0 = 255 - (mp0 >>> 24);
-        if (t0 != 0 && f0 != 0) {
-          final masked = f0 == 255 ? t0 : SwarBlender.scalePremul255(t0, f0);
-          target[d] = SwarBlender.blendSrcOver(masked, target[d]);
-        }
-        final f1 = 255 - (mp1 >>> 24);
-        if (t1 != 0 && f1 != 0) {
-          final masked = f1 == 255 ? t1 : SwarBlender.scalePremul255(t1, f1);
-          target[d + 1] = SwarBlender.blendSrcOver(masked, target[d + 1]);
-        }
-        final f2 = 255 - (mp2 >>> 24);
-        if (t2 != 0 && f2 != 0) {
-          final masked = f2 == 255 ? t2 : SwarBlender.scalePremul255(t2, f2);
-          target[d + 2] = SwarBlender.blendSrcOver(masked, target[d + 2]);
-        }
-        final f3 = 255 - (mp3 >>> 24);
-        if (t3 != 0 && f3 != 0) {
-          final masked = f3 == 255 ? t3 : SwarBlender.scalePremul255(t3, f3);
-          target[d + 3] = SwarBlender.blendSrcOver(masked, target[d + 3]);
-        }
-        col += 4;
-      }
-      while (col < bw) {
-        final tPx = layerBuf[srcRow + col];
-        if (tPx != 0) {
-          final factor = 255 - (matteBuf[srcRow + col] >>> 24);
-          if (factor != 0) {
-            final masked = factor == 255
-                ? tPx
-                : SwarBlender.scalePremul255(tPx, factor);
-            final i = dstRow + col;
-            target[i] = SwarBlender.blendSrcOver(masked, target[i]);
-          }
-        }
-        col++;
-      }
+    if (canSimd) {
+      _compositeMatteAlphaDstOutSimdUnchecked(
+        target,
+        target.buffer.asInt32x4List(target.offsetInBytes, target.length >>> 2),
+        dstOriginY,
+        dstStride,
+        dstColOffset,
+        layerBuf,
+        layerBuf.buffer.asInt32x4List(layerBuf.offsetInBytes, srcCount >>> 2),
+        matteBuf,
+        matteBuf.buffer.asInt32x4List(matteBuf.offsetInBytes, srcCount >>> 2),
+        bw,
+        bh,
+        by0,
+      );
+      return;
     }
+    _compositeMatteAlphaDstOutUnchecked(
+      target,
+      dstOriginY,
+      dstStride,
+      dstColOffset,
+      layerBuf,
+      matteBuf,
+      bw,
+      bh,
+      by0,
+    );
     return;
   }
 
@@ -1193,6 +1105,297 @@ void _compositeMatteDart(
       target[i] = bm == 0
           ? SwarBlender.blendSrcOver(masked, target[i])
           : SwarBlender.blendPixel(masked, target[i], bm);
+    }
+  }
+}
+
+@pragma('vm:unsafe:no-bounds-checks')
+@pragma('vm:unsafe:no-interrupts')
+void _compositeMatteAlphaDstInSimdUnchecked(
+  Uint32List target,
+  Int32x4List target4,
+  int dstOriginY,
+  int dstStride,
+  int dstColOffset,
+  Uint32List layerBuf,
+  Int32x4List layer4,
+  Uint32List matteBuf,
+  Int32x4List matte4,
+  int bw,
+  int bh,
+  int by0,
+) {
+  final alphaMask = Int32x4.splat(0xFF000000);
+  final bw4 = bw >>> 2;
+  final dstStride4 = dstStride >>> 2;
+  final dstCol4 = dstColOffset >>> 2;
+  for (var row = 0; row < bh; row++) {
+    final sRow4 = row * bw4;
+    final dRow4 = (by0 + row - dstOriginY) * dstStride4 + dstCol4;
+    for (var q = 0; q < bw4; q++) {
+      final tv = layer4[sRow4 + q];
+      if (!tv.anyTrue) continue;
+      final mv = matte4[sRow4 + q];
+      final ma = mv & alphaMask;
+      if (!ma.anyTrue) continue;
+      if (ma.equal(alphaMask).allTrue &&
+          (tv & alphaMask).equal(alphaMask).allTrue) {
+        target4[dRow4 + q] = tv;
+        continue;
+      }
+      final s = (sRow4 + q) << 2;
+      final d = (dRow4 + q) << 2;
+      for (var k = 0; k < 4; k++) {
+        final t = layerBuf[s + k];
+        if (t == 0) continue;
+        final m = matteBuf[s + k] >>> 24;
+        if (m == 0) continue;
+        final masked = m == 255 ? t : SwarBlender.scalePremul255(t, m);
+        target[d + k] = SwarBlender.blendSrcOver(masked, target[d + k]);
+      }
+    }
+  }
+}
+
+@pragma('vm:unsafe:no-bounds-checks')
+@pragma('vm:unsafe:no-interrupts')
+void _compositeMatteAlphaDstOutSimdUnchecked(
+  Uint32List target,
+  Int32x4List target4,
+  int dstOriginY,
+  int dstStride,
+  int dstColOffset,
+  Uint32List layerBuf,
+  Int32x4List layer4,
+  Uint32List matteBuf,
+  Int32x4List matte4,
+  int bw,
+  int bh,
+  int by0,
+) {
+  final alphaMask = Int32x4.splat(0xFF000000);
+  final bw4 = bw >>> 2;
+  final dstStride4 = dstStride >>> 2;
+  final dstCol4 = dstColOffset >>> 2;
+  for (var row = 0; row < bh; row++) {
+    final sRow4 = row * bw4;
+    final dRow4 = (by0 + row - dstOriginY) * dstStride4 + dstCol4;
+    for (var q = 0; q < bw4; q++) {
+      final tv = layer4[sRow4 + q];
+      if (!tv.anyTrue) continue;
+      final mv = matte4[sRow4 + q];
+      final ma = mv & alphaMask;
+      if (ma.equal(alphaMask).allTrue) continue;
+      if (!ma.anyTrue && (tv & alphaMask).equal(alphaMask).allTrue) {
+        target4[dRow4 + q] = tv;
+        continue;
+      }
+      final s = (sRow4 + q) << 2;
+      final d = (dRow4 + q) << 2;
+      for (var k = 0; k < 4; k++) {
+        final t = layerBuf[s + k];
+        if (t == 0) continue;
+        final f = 255 - (matteBuf[s + k] >>> 24);
+        if (f == 0) continue;
+        final masked = f == 255 ? t : SwarBlender.scalePremul255(t, f);
+        target[d + k] = SwarBlender.blendSrcOver(masked, target[d + k]);
+      }
+    }
+  }
+}
+
+@pragma('vm:unsafe:no-bounds-checks')
+@pragma('vm:unsafe:no-interrupts')
+void _compositeMatteAlphaDstInUnchecked(
+  Uint32List target,
+  int dstOriginY,
+  int dstStride,
+  int dstColOffset,
+  Uint32List layerBuf,
+  Uint32List matteBuf,
+  int bw,
+  int bh,
+  int by0,
+) {
+  // Alpha dstIn + normal SrcOver (most common matte path).
+  final colEnd4 = bw - 3;
+  for (var row = 0; row < bh; row++) {
+    final srcRow = row * bw;
+    final dstRow = (by0 + row - dstOriginY) * dstStride + dstColOffset;
+    var col = 0;
+    while (col < colEnd4) {
+      final s = srcRow + col;
+      final t0 = layerBuf[s];
+      final t1 = layerBuf[s + 1];
+      final t2 = layerBuf[s + 2];
+      final t3 = layerBuf[s + 3];
+      if (((t0 | t1) | (t2 | t3)) == 0) {
+        col += 4;
+        continue;
+      }
+      final mp0 = matteBuf[s];
+      final mp1 = matteBuf[s + 1];
+      final mp2 = matteBuf[s + 2];
+      final mp3 = matteBuf[s + 3];
+      if ((((mp0 | mp1) | (mp2 | mp3)) & 0xFF000000) == 0) {
+        col += 4;
+        continue;
+      }
+      final d = dstRow + col;
+      if (((mp0 & mp1) & (mp2 & mp3)) >= 0xFF000000) {
+        if (((t0 & t1) & (t2 & t3)) >= 0xFF000000) {
+          target[d] = t0;
+          target[d + 1] = t1;
+          target[d + 2] = t2;
+          target[d + 3] = t3;
+        } else {
+          if (t0 != 0) target[d] = SwarBlender.blendSrcOver(t0, target[d]);
+          if (t1 != 0) {
+            target[d + 1] = SwarBlender.blendSrcOver(t1, target[d + 1]);
+          }
+          if (t2 != 0) {
+            target[d + 2] = SwarBlender.blendSrcOver(t2, target[d + 2]);
+          }
+          if (t3 != 0) {
+            target[d + 3] = SwarBlender.blendSrcOver(t3, target[d + 3]);
+          }
+        }
+        col += 4;
+        continue;
+      }
+      final m0 = mp0 >>> 24;
+      if (t0 != 0 && m0 != 0) {
+        final masked = m0 == 255 ? t0 : SwarBlender.scalePremul255(t0, m0);
+        target[d] = SwarBlender.blendSrcOver(masked, target[d]);
+      }
+      final m1 = mp1 >>> 24;
+      if (t1 != 0 && m1 != 0) {
+        final masked = m1 == 255 ? t1 : SwarBlender.scalePremul255(t1, m1);
+        target[d + 1] = SwarBlender.blendSrcOver(masked, target[d + 1]);
+      }
+      final m2 = mp2 >>> 24;
+      if (t2 != 0 && m2 != 0) {
+        final masked = m2 == 255 ? t2 : SwarBlender.scalePremul255(t2, m2);
+        target[d + 2] = SwarBlender.blendSrcOver(masked, target[d + 2]);
+      }
+      final m3 = mp3 >>> 24;
+      if (t3 != 0 && m3 != 0) {
+        final masked = m3 == 255 ? t3 : SwarBlender.scalePremul255(t3, m3);
+        target[d + 3] = SwarBlender.blendSrcOver(masked, target[d + 3]);
+      }
+      col += 4;
+    }
+    while (col < bw) {
+      final tPx = layerBuf[srcRow + col];
+      if (tPx != 0) {
+        final mAlpha = matteBuf[srcRow + col] >>> 24;
+        if (mAlpha != 0) {
+          final masked = mAlpha == 255
+              ? tPx
+              : SwarBlender.scalePremul255(tPx, mAlpha);
+          final i = dstRow + col;
+          target[i] = SwarBlender.blendSrcOver(masked, target[i]);
+        }
+      }
+      col++;
+    }
+  }
+}
+
+@pragma('vm:unsafe:no-bounds-checks')
+@pragma('vm:unsafe:no-interrupts')
+void _compositeMatteAlphaDstOutUnchecked(
+  Uint32List target,
+  int dstOriginY,
+  int dstStride,
+  int dstColOffset,
+  Uint32List layerBuf,
+  Uint32List matteBuf,
+  int bw,
+  int bh,
+  int by0,
+) {
+  // Alpha dstOut (inverted) + normal SrcOver.
+  final colEnd4 = bw - 3;
+  for (var row = 0; row < bh; row++) {
+    final srcRow = row * bw;
+    final dstRow = (by0 + row - dstOriginY) * dstStride + dstColOffset;
+    var col = 0;
+    while (col < colEnd4) {
+      final s = srcRow + col;
+      final t0 = layerBuf[s];
+      final t1 = layerBuf[s + 1];
+      final t2 = layerBuf[s + 2];
+      final t3 = layerBuf[s + 3];
+      if (((t0 | t1) | (t2 | t3)) == 0) {
+        col += 4;
+        continue;
+      }
+      final mp0 = matteBuf[s];
+      final mp1 = matteBuf[s + 1];
+      final mp2 = matteBuf[s + 2];
+      final mp3 = matteBuf[s + 3];
+      if (((mp0 & mp1) & (mp2 & mp3)) >= 0xFF000000) {
+        col += 4;
+        continue;
+      }
+      final d = dstRow + col;
+      if ((((mp0 | mp1) | (mp2 | mp3)) & 0xFF000000) == 0) {
+        if (((t0 & t1) & (t2 & t3)) >= 0xFF000000) {
+          target[d] = t0;
+          target[d + 1] = t1;
+          target[d + 2] = t2;
+          target[d + 3] = t3;
+        } else {
+          if (t0 != 0) target[d] = SwarBlender.blendSrcOver(t0, target[d]);
+          if (t1 != 0) {
+            target[d + 1] = SwarBlender.blendSrcOver(t1, target[d + 1]);
+          }
+          if (t2 != 0) {
+            target[d + 2] = SwarBlender.blendSrcOver(t2, target[d + 2]);
+          }
+          if (t3 != 0) {
+            target[d + 3] = SwarBlender.blendSrcOver(t3, target[d + 3]);
+          }
+        }
+        col += 4;
+        continue;
+      }
+      final f0 = 255 - (mp0 >>> 24);
+      if (t0 != 0 && f0 != 0) {
+        final masked = f0 == 255 ? t0 : SwarBlender.scalePremul255(t0, f0);
+        target[d] = SwarBlender.blendSrcOver(masked, target[d]);
+      }
+      final f1 = 255 - (mp1 >>> 24);
+      if (t1 != 0 && f1 != 0) {
+        final masked = f1 == 255 ? t1 : SwarBlender.scalePremul255(t1, f1);
+        target[d + 1] = SwarBlender.blendSrcOver(masked, target[d + 1]);
+      }
+      final f2 = 255 - (mp2 >>> 24);
+      if (t2 != 0 && f2 != 0) {
+        final masked = f2 == 255 ? t2 : SwarBlender.scalePremul255(t2, f2);
+        target[d + 2] = SwarBlender.blendSrcOver(masked, target[d + 2]);
+      }
+      final f3 = 255 - (mp3 >>> 24);
+      if (t3 != 0 && f3 != 0) {
+        final masked = f3 == 255 ? t3 : SwarBlender.scalePremul255(t3, f3);
+        target[d + 3] = SwarBlender.blendSrcOver(masked, target[d + 3]);
+      }
+      col += 4;
+    }
+    while (col < bw) {
+      final tPx = layerBuf[srcRow + col];
+      if (tPx != 0) {
+        final factor = 255 - (matteBuf[srcRow + col] >>> 24);
+        if (factor != 0) {
+          final masked = factor == 255
+              ? tPx
+              : SwarBlender.scalePremul255(tPx, factor);
+          final i = dstRow + col;
+          target[i] = SwarBlender.blendSrcOver(masked, target[i]);
+        }
+      }
+      col++;
     }
   }
 }

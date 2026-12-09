@@ -6,6 +6,9 @@ import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../cache/cache_codec_stub.dart'
+    if (dart.library.ffi) '../cache/cache_codec_io.dart'
+    show bytesEqualU8;
 import '../network/network_types.dart';
 import '../scene/options.dart';
 import 'composition.dart';

@@ -116,6 +116,9 @@ bool _bytesEqual(List<int> a, List<int> b) {
   final len = a.length;
   if (len != b.length) return false;
   if (len == 0) return true;
+  if (a is Uint8List && b is Uint8List) {
+    return bytesEqualU8(a, b, len);
+  }
   if (a[0] != b[0] || a[len - 1] != b[len - 1]) return false;
   for (var i = 1; i < len - 1; i++) {
     if (a[i] != b[i]) return false;

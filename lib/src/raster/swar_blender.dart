@@ -13,24 +13,40 @@ const _isWasm = bool.fromEnvironment('dart.tool.dart2wasm');
 abstract final class SwarBlender {
   static const int _zeroChunkPixels = 16384;
   static final Uint32List _zeroU32 = Uint32List(_zeroChunkPixels);
+  static Uint32List? _cachedDst;
+  static Int32x4List? _cachedDst4;
+  static Uint64List? _cachedDst64;
+
+  static void _ensureDstViews(Uint32List dst) {
+    if (identical(dst, _cachedDst)) return;
+    _cachedDst = dst;
+    _cachedDst4 = (dst.offsetInBytes & 15) == 0
+        ? Int32x4List.view(dst.buffer, dst.offsetInBytes, dst.length >>> 2)
+        : null;
+    _cachedDst64 = (dst.offsetInBytes & 7) == 0
+        ? Uint64List.view(dst.buffer, dst.offsetInBytes, dst.length >>> 1)
+        : null;
+  }
 
   /// Fast zero-fill for pixel buffers. Uses chunked `setRange` (native `memmove`
   /// in Dart VM, `array.copy` in dart2wasm, and `TypedArray.set` in dart2js),
   /// which is 10x-195x faster than `Uint32List.fillRange(0, count, 0)`.
   static void clearPixels(Uint32List dst, int count) {
     if (count <= 0) return;
+    final zero = _zeroU32;
     if (count <= _zeroChunkPixels) {
-      dst.setRange(0, count, _zeroU32);
+      dst.setRange(0, count, zero);
       return;
     }
     var offset = 0;
     while (offset < count) {
       final end = offset + _zeroChunkPixels;
-      dst.setRange(offset, end < count ? end : count, _zeroU32);
+      dst.setRange(offset, end < count ? end : count, zero);
       offset = end;
     }
   }
 
+  @pragma('vm:prefer-inline')
   static int premulBgra(int a, int r, int g, int b) {
     if (a == 0) return 0;
     if (a == 255) return (0xFF << 24) | (r << 16) | (g << 8) | b;
@@ -40,6 +56,7 @@ abstract final class SwarBlender {
     return (a << 24) | (pr << 16) | (pg << 8) | pb;
   }
 
+  @pragma('vm:prefer-inline')
   static int scalePremul(int premul, int factor256) {
     if (factor256 >= 256) return premul;
     if (factor256 <= 0 || premul == 0) return 0;
@@ -50,6 +67,7 @@ abstract final class SwarBlender {
     return rb | ag;
   }
 
+  @pragma('vm:prefer-inline')
   static int blendSrcOver(int srcPremul, int dstPremul) {
     if (srcPremul == 0) return dstPremul;
     final sa = srcPremul >>> 24;
@@ -62,6 +80,7 @@ abstract final class SwarBlender {
     return srcPremul + (rb | ag);
   }
 
+  @pragma('vm:prefer-inline')
   static int scalePremul255(int premul, int factor255) {
     if (factor255 >= 255) return premul;
     if (factor255 <= 0 || premul == 0) return 0;
@@ -96,12 +115,13 @@ abstract final class SwarBlender {
     }
     final count = spans.spanCount * 2;
     final data = spans.data;
-    final fullSa = srcPremul >>> 24;
-    final canUseDst4 =
-        !_isWeb && fullSa == 255 && (dst.offsetInBytes & 15) == 0;
-    final canUseDst64 = !_isWeb && (dst.offsetInBytes & 7) == 0;
     Int32x4List? dst4;
     Uint64List? dst64;
+    if (!_isWeb) {
+      _ensureDstViews(dst);
+      dst4 = _cachedDst4;
+      dst64 = _cachedDst64;
+    }
     for (var i = 0; i < count; i += 2) {
       final w0 = data[i];
       final w1 = data[i + 1];
@@ -111,25 +131,13 @@ abstract final class SwarBlender {
       final cov = (w1 & 0xFF) + 1;
       final effSrc = cov == 256 ? srcPremul : scalePremul(srcPremul, cov);
       if (effSrc == 0) continue;
-      final sa = effSrc >>> 24;
-      if (sa == 255 && canUseDst4 && len >= 8) {
-        dst4 ??= Int32x4List.view(
-          dst.buffer,
-          dst.offsetInBytes,
-          dst.length >>> 2,
-        );
-      } else if (sa != 255 && canUseDst64 && len >= 4) {
-        dst64 ??= Uint64List.view(
-          dst.buffer,
-          dst.offsetInBytes,
-          dst.length >>> 1,
-        );
-      }
       _fillSolidRun(dst, dst4, dst64, y * stride + x, len, effSrc);
     }
   }
 
-  static void _blendRun64(
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _blendRun64Unchecked(
     Uint32List dst,
     Uint64List dst64,
     int row,
@@ -149,6 +157,42 @@ abstract final class SwarBlender {
     const mask = (0x00FF00FF << 32) | 0x00FF00FF;
     const bias = (0x00800080 << 32) | 0x00800080;
     const agMask = (0xFF00FF00 << 32) | 0xFF00FF00;
+    final qEnd4 = qEnd - 3;
+    while (q < qEnd4) {
+      final d0 = dst64[q];
+      final d1 = dst64[q + 1];
+      final d2 = dst64[q + 2];
+      final d3 = dst64[q + 3];
+      if (((d0 | d1) | (d2 | d3)) == 0) {
+        dst64[q] = effSrc64;
+        dst64[q + 1] = effSrc64;
+        dst64[q + 2] = effSrc64;
+        dst64[q + 3] = effSrc64;
+        q += 4;
+        continue;
+      }
+      final rb0 = (d0 & mask) * ia + bias;
+      final rb1 = (d1 & mask) * ia + bias;
+      final rb2 = (d2 & mask) * ia + bias;
+      final rb3 = (d3 & mask) * ia + bias;
+      final ag0 = ((d0 >>> 8) & mask) * ia + bias;
+      final ag1 = ((d1 >>> 8) & mask) * ia + bias;
+      final ag2 = ((d2 >>> 8) & mask) * ia + bias;
+      final ag3 = ((d3 >>> 8) & mask) * ia + bias;
+      final r0 = ((rb0 + ((rb0 >>> 8) & mask)) >>> 8) & mask;
+      final r1 = ((rb1 + ((rb1 >>> 8) & mask)) >>> 8) & mask;
+      final r2 = ((rb2 + ((rb2 >>> 8) & mask)) >>> 8) & mask;
+      final r3 = ((rb3 + ((rb3 >>> 8) & mask)) >>> 8) & mask;
+      final a0 = (ag0 + ((ag0 >>> 8) & mask)) & agMask;
+      final a1 = (ag1 + ((ag1 >>> 8) & mask)) & agMask;
+      final a2 = (ag2 + ((ag2 >>> 8) & mask)) & agMask;
+      final a3 = (ag3 + ((ag3 >>> 8) & mask)) & agMask;
+      dst64[q] = effSrc64 + (r0 | a0);
+      dst64[q + 1] = effSrc64 + (r1 | a1);
+      dst64[q + 2] = effSrc64 + (r2 | a2);
+      dst64[q + 3] = effSrc64 + (r3 | a3);
+      q += 4;
+    }
     final qEnd2 = qEnd - 1;
     while (q < qEnd2) {
       final d0 = dst64[q];
@@ -229,6 +273,77 @@ abstract final class SwarBlender {
     }
   }
 
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _fillOpaqueSimd4Unchecked(
+    Uint32List dst,
+    Int32x4List dst4,
+    int row,
+    int end,
+    int effSrc,
+  ) {
+    var p = row;
+    final alignEnd = (p + 3) & ~3;
+    while (p < alignEnd) {
+      dst[p++] = effSrc;
+    }
+    var q = p >>> 2;
+    final qEnd = end >>> 2;
+    final v4 = Int32x4.splat(effSrc);
+    final qEnd4 = qEnd - 3;
+    while (q < qEnd4) {
+      dst4[q] = v4;
+      dst4[q + 1] = v4;
+      dst4[q + 2] = v4;
+      dst4[q + 3] = v4;
+      q += 4;
+    }
+    while (q < qEnd) {
+      dst4[q++] = v4;
+    }
+    p = q << 2;
+    while (p < end) {
+      dst[p++] = effSrc;
+    }
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _fillOpaqueScalarUnchecked(
+    Uint32List dst,
+    int row,
+    int end,
+    int effSrc,
+  ) {
+    var p = row;
+    final end4 = end - 3;
+    while (p < end4) {
+      dst[p] = effSrc;
+      dst[p + 1] = effSrc;
+      dst[p + 2] = effSrc;
+      dst[p + 3] = effSrc;
+      p += 4;
+    }
+    while (p < end) {
+      dst[p++] = effSrc;
+    }
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _blendRunScalarUnchecked(
+    Uint32List dst,
+    int row,
+    int end,
+    int effSrc,
+    int ia,
+  ) {
+    for (var p = row; p < end; p++) {
+      final d = dst[p];
+      dst[p] = d == 0 ? effSrc : _srcOverWithIa(effSrc, d, ia);
+    }
+  }
+
   static void _fillSolidRun(
     Uint32List dst,
     Int32x4List? dst4,
@@ -239,53 +354,27 @@ abstract final class SwarBlender {
   ) {
     if (effSrc == 0 || len <= 0) return;
     final end = row + len;
+    if (row < 0 || end > dst.length) return;
     final sa = effSrc >>> 24;
     if (sa == 255) {
-      if (dst4 != null && len >= 8) {
-        var p = row;
-        final alignEnd = (p + 3) & ~3;
-        while (p < alignEnd) {
-          dst[p++] = effSrc;
-        }
-        var q = p >>> 2;
-        final qEnd = end >>> 2;
-        final v4 = Int32x4(effSrc, effSrc, effSrc, effSrc);
-        while (q < qEnd) {
-          dst4[q++] = v4;
-        }
-        p = q << 2;
-        while (p < end) {
-          dst[p++] = effSrc;
-        }
+      if (dst4 != null && len >= 8 && (end >>> 2) <= dst4.length) {
+        _fillOpaqueSimd4Unchecked(dst, dst4, row, end, effSrc);
       } else {
-        var p = row;
-        final end4 = end - 3;
-        while (p < end4) {
-          dst[p] = effSrc;
-          dst[p + 1] = effSrc;
-          dst[p + 2] = effSrc;
-          dst[p + 3] = effSrc;
-          p += 4;
-        }
-        while (p < end) {
-          dst[p++] = effSrc;
-        }
+        _fillOpaqueScalarUnchecked(dst, row, end, effSrc);
       }
     } else {
       final ia = 255 - sa;
-      if (dst64 != null && len >= 4) {
-        _blendRun64(dst, dst64, row, end, effSrc, ia);
+      if (dst64 != null && len >= 4 && (end >>> 1) <= dst64.length) {
+        _blendRun64Unchecked(dst, dst64, row, end, effSrc, ia);
       } else if (_isWasm && len >= 4) {
         blendRunPacked64(dst, row, end, effSrc, ia);
       } else {
-        for (var p = row; p < end; p++) {
-          final d = dst[p];
-          dst[p] = d == 0 ? effSrc : _srcOverWithIa(effSrc, d, ia);
-        }
+        _blendRunScalarUnchecked(dst, row, end, effSrc, ia);
       }
     }
   }
 
+  @pragma('vm:prefer-inline')
   static int _srcOverWithIa(int s, int d, int ia) {
     final rb0 = (d & 0x00FF00FF) * ia + 0x00800080;
     final rb = ((rb0 + ((rb0 >> 8) & 0x00FF00FF)) >> 8) & 0x00FF00FF;
@@ -336,24 +425,13 @@ abstract final class SwarBlender {
         : scalePremul255(lut1024[1023], opacity255);
     Int32x4List? dst4;
     Uint64List? dst64;
+    if (!_isWeb) {
+      _ensureDstViews(dst);
+      dst4 = _cachedDst4;
+      dst64 = _cachedDst64;
+    }
 
     void fillClamped(int eff, int row, int len) {
-      if (!_isWeb) {
-        if (dst4 == null && (dst.offsetInBytes & 15) == 0 && len >= 8) {
-          dst4 = Int32x4List.view(
-            dst.buffer,
-            dst.offsetInBytes,
-            dst.length >>> 2,
-          );
-        }
-        if (dst64 == null && (dst.offsetInBytes & 7) == 0 && len >= 4) {
-          dst64 = Uint64List.view(
-            dst.buffer,
-            dst.offsetInBytes,
-            dst.length >>> 1,
-          );
-        }
-      }
       _fillSolidRun(dst, dst4, dst64, row, len, eff);
     }
 
@@ -382,94 +460,121 @@ abstract final class SwarBlender {
       }
 
       final end = row + len;
-      var p = row;
-      if (cov == 256 && fullOpacity) {
-        final end4 = end - 3;
-        while (p < end4) {
-          final t0 = t;
-          final t1 = t0 + dtx;
-          final t2 = t1 + dtx;
-          final t3 = t2 + dtx;
-          t = t3 + dtx;
-          final int i0, i1, i2, i3;
-          if (t0 > 0.0 && t0 < 1.0 && t3 > 0.0 && t3 < 1.0) {
-            i0 = (t0 * 1023.0 + 0.5).toInt();
-            i1 = (t1 * 1023.0 + 0.5).toInt();
-            i2 = (t2 * 1023.0 + 0.5).toInt();
-            i3 = (t3 * 1023.0 + 0.5).toInt();
-          } else {
-            i0 = !(t0 > 0.0)
-                ? 0
-                : (t0 >= 1.0 ? 1023 : (t0 * 1023.0 + 0.5).toInt());
-            i1 = !(t1 > 0.0)
-                ? 0
-                : (t1 >= 1.0 ? 1023 : (t1 * 1023.0 + 0.5).toInt());
-            i2 = !(t2 > 0.0)
-                ? 0
-                : (t2 >= 1.0 ? 1023 : (t2 * 1023.0 + 0.5).toInt());
-            i3 = !(t3 > 0.0)
-                ? 0
-                : (t3 >= 1.0 ? 1023 : (t3 * 1023.0 + 0.5).toInt());
-          }
-          final c0 = lut1024[i0];
-          final c1 = lut1024[i1];
-          final c2 = lut1024[i2];
-          final c3 = lut1024[i3];
-          if ((c0 & c1 & c2 & c3) >= 0xFF000000) {
-            dst[p] = c0;
-            dst[p + 1] = c1;
-            dst[p + 2] = c2;
-            dst[p + 3] = c3;
-          } else {
-            dst[p] = blendSrcOver(c0, dst[p]);
-            dst[p + 1] = blendSrcOver(c1, dst[p + 1]);
-            dst[p + 2] = blendSrcOver(c2, dst[p + 2]);
-            dst[p + 3] = blendSrcOver(c3, dst[p + 3]);
-          }
-          p += 4;
-        }
-        while (p < end) {
-          final clamped = !(t > 0.0)
+      if (row < 0 || end > dst.length || lut1024.length < 1024) continue;
+      _fillLinearGradientSpanUnchecked(
+        dst,
+        lut1024,
+        row,
+        end,
+        t,
+        dtx,
+        cov,
+        opacity255,
+        fullOpacity,
+      );
+    }
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _fillLinearGradientSpanUnchecked(
+    Uint32List dst,
+    Uint32List lut1024,
+    int row,
+    int end,
+    double t,
+    double dtx,
+    int cov,
+    int opacity255,
+    bool fullOpacity,
+  ) {
+    var p = row;
+    if (cov == 256 && fullOpacity) {
+      final end4 = end - 3;
+      while (p < end4) {
+        final t0 = t;
+        final t1 = t0 + dtx;
+        final t2 = t1 + dtx;
+        final t3 = t2 + dtx;
+        t = t3 + dtx;
+        final int i0, i1, i2, i3;
+        if (t0 > 0.0 && t0 < 1.0 && t3 > 0.0 && t3 < 1.0) {
+          i0 = (t0 * 1023.0 + 0.5).toInt();
+          i1 = (t1 * 1023.0 + 0.5).toInt();
+          i2 = (t2 * 1023.0 + 0.5).toInt();
+          i3 = (t3 * 1023.0 + 0.5).toInt();
+        } else {
+          i0 = !(t0 > 0.0)
               ? 0
-              : (t >= 1.0 ? 1023 : (t * 1023.0 + 0.5).toInt());
-          dst[p] = blendSrcOver(lut1024[clamped], dst[p]);
-          t += dtx;
-          p++;
-        }
-      } else if (fullOpacity) {
-        while (p < end) {
-          final clamped = !(t > 0.0)
+              : (t0 >= 1.0 ? 1023 : (t0 * 1023.0 + 0.5).toInt());
+          i1 = !(t1 > 0.0)
               ? 0
-              : (t >= 1.0 ? 1023 : (t * 1023.0 + 0.5).toInt());
-          dst[p] = blendSrcOver(scalePremul(lut1024[clamped], cov), dst[p]);
-          t += dtx;
-          p++;
-        }
-      } else if (cov == 256) {
-        while (p < end) {
-          final clamped = !(t > 0.0)
+              : (t1 >= 1.0 ? 1023 : (t1 * 1023.0 + 0.5).toInt());
+          i2 = !(t2 > 0.0)
               ? 0
-              : (t >= 1.0 ? 1023 : (t * 1023.0 + 0.5).toInt());
-          dst[p] = blendSrcOver(
-            scalePremul255(lut1024[clamped], opacity255),
-            dst[p],
-          );
-          t += dtx;
-          p++;
-        }
-      } else {
-        while (p < end) {
-          final clamped = !(t > 0.0)
+              : (t2 >= 1.0 ? 1023 : (t2 * 1023.0 + 0.5).toInt());
+          i3 = !(t3 > 0.0)
               ? 0
-              : (t >= 1.0 ? 1023 : (t * 1023.0 + 0.5).toInt());
-          final c = scalePremul(
-            scalePremul255(lut1024[clamped], opacity255),
-            cov,
-          );
-          dst[p] = blendSrcOver(c, dst[p]);
-          t += dtx;
-          p++;
+              : (t3 >= 1.0 ? 1023 : (t3 * 1023.0 + 0.5).toInt());
         }
+        final c0 = lut1024[i0];
+        final c1 = lut1024[i1];
+        final c2 = lut1024[i2];
+        final c3 = lut1024[i3];
+        if ((c0 & c1 & c2 & c3) >= 0xFF000000) {
+          dst[p] = c0;
+          dst[p + 1] = c1;
+          dst[p + 2] = c2;
+          dst[p + 3] = c3;
+        } else {
+          dst[p] = blendSrcOver(c0, dst[p]);
+          dst[p + 1] = blendSrcOver(c1, dst[p + 1]);
+          dst[p + 2] = blendSrcOver(c2, dst[p + 2]);
+          dst[p + 3] = blendSrcOver(c3, dst[p + 3]);
+        }
+        p += 4;
+      }
+      while (p < end) {
+        final clamped = !(t > 0.0)
+            ? 0
+            : (t >= 1.0 ? 1023 : (t * 1023.0 + 0.5).toInt());
+        dst[p] = blendSrcOver(lut1024[clamped], dst[p]);
+        t += dtx;
+        p++;
+      }
+    } else if (fullOpacity) {
+      while (p < end) {
+        final clamped = !(t > 0.0)
+            ? 0
+            : (t >= 1.0 ? 1023 : (t * 1023.0 + 0.5).toInt());
+        dst[p] = blendSrcOver(scalePremul(lut1024[clamped], cov), dst[p]);
+        t += dtx;
+        p++;
+      }
+    } else if (cov == 256) {
+      while (p < end) {
+        final clamped = !(t > 0.0)
+            ? 0
+            : (t >= 1.0 ? 1023 : (t * 1023.0 + 0.5).toInt());
+        dst[p] = blendSrcOver(
+          scalePremul255(lut1024[clamped], opacity255),
+          dst[p],
+        );
+        t += dtx;
+        p++;
+      }
+    } else {
+      while (p < end) {
+        final clamped = !(t > 0.0)
+            ? 0
+            : (t >= 1.0 ? 1023 : (t * 1023.0 + 0.5).toInt());
+        final c = scalePremul(
+          scalePremul255(lut1024[clamped], opacity255),
+          cov,
+        );
+        dst[p] = blendSrcOver(c, dst[p]);
+        t += dtx;
+        p++;
       }
     }
   }
@@ -525,37 +630,132 @@ abstract final class SwarBlender {
       var dy = nib * px + nid * py + nity;
       final row = (wy - dstOriginY) * stride + (wx - dstOriginX);
       final end = row + len;
-      var p = row;
-      if (cov == 256 && !modulateAlpha) {
-        final simdEnd = end - 3;
-        while (p < simdEnd) {
-          final s0 = dx * dx + dy * dy;
-          dx += nia;
-          dy += nib;
-          final s1 = dx * dx + dy * dy;
-          dx += nia;
-          dy += nib;
-          final s2 = dx * dx + dy * dy;
-          dx += nia;
-          dy += nib;
-          final s3 = dx * dx + dy * dy;
-          dx += nia;
-          dy += nib;
-          if (s0 >= 1.0 && s1 >= 1.0 && s2 >= 1.0 && s3 >= 1.0) {
-            if (cEndOpaque) {
-              dst[p] = cEndRaw;
-              dst[p + 1] = cEndRaw;
-              dst[p + 2] = cEndRaw;
-              dst[p + 3] = cEndRaw;
-            } else if (cEndRaw != 0) {
-              dst[p] = blendSrcOver(cEndRaw, dst[p]);
-              dst[p + 1] = blendSrcOver(cEndRaw, dst[p + 1]);
-              dst[p + 2] = blendSrcOver(cEndRaw, dst[p + 2]);
-              dst[p + 3] = blendSrcOver(cEndRaw, dst[p + 3]);
-            }
-            p += 4;
-            continue;
+      if (row < 0 || end > dst.length || lut1024.length < 1024) continue;
+      _fillRadialGradientSpanUnchecked(
+        dst,
+        lut1024,
+        row,
+        end,
+        dx,
+        dy,
+        nia,
+        nib,
+        cov,
+        opacity255,
+        modulateAlpha,
+        cEndRaw,
+        cEndOpaque,
+      );
+    }
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _fillRadialGradientSpanUnchecked(
+    Uint32List dst,
+    Uint32List lut1024,
+    int row,
+    int end,
+    double dx,
+    double dy,
+    double nia,
+    double nib,
+    int cov,
+    int opacity255,
+    bool modulateAlpha,
+    int cEndRaw,
+    bool cEndOpaque,
+  ) {
+    var p = row;
+    if (cov == 256 && !modulateAlpha) {
+      final simdEnd = end - 3;
+      while (p < simdEnd) {
+        final s0 = dx * dx + dy * dy;
+        dx += nia;
+        dy += nib;
+        final s1 = dx * dx + dy * dy;
+        dx += nia;
+        dy += nib;
+        final s2 = dx * dx + dy * dy;
+        dx += nia;
+        dy += nib;
+        final s3 = dx * dx + dy * dy;
+        dx += nia;
+        dy += nib;
+        if (s0 >= 1.0 && s1 >= 1.0 && s2 >= 1.0 && s3 >= 1.0) {
+          if (cEndOpaque) {
+            dst[p] = cEndRaw;
+            dst[p + 1] = cEndRaw;
+            dst[p + 2] = cEndRaw;
+            dst[p + 3] = cEndRaw;
+          } else if (cEndRaw != 0) {
+            dst[p] = blendSrcOver(cEndRaw, dst[p]);
+            dst[p + 1] = blendSrcOver(cEndRaw, dst[p + 1]);
+            dst[p + 2] = blendSrcOver(cEndRaw, dst[p + 2]);
+            dst[p + 3] = blendSrcOver(cEndRaw, dst[p + 3]);
           }
+          p += 4;
+          continue;
+        }
+        final double t0, t1, t2, t3;
+        if (!_isWeb) {
+          final t4 = Float32x4(s0, s1, s2, s3).sqrt();
+          t0 = t4.x;
+          t1 = t4.y;
+          t2 = t4.z;
+          t3 = t4.w;
+        } else {
+          t0 = math.sqrt(s0);
+          t1 = math.sqrt(s1);
+          t2 = math.sqrt(s2);
+          t3 = math.sqrt(s3);
+        }
+        final c0 = lut1024[!(t0 < 1.0) ? 1023 : (t0 * 1023.0 + 0.5).toInt()];
+        final c1 = lut1024[!(t1 < 1.0) ? 1023 : (t1 * 1023.0 + 0.5).toInt()];
+        final c2 = lut1024[!(t2 < 1.0) ? 1023 : (t2 * 1023.0 + 0.5).toInt()];
+        final c3 = lut1024[!(t3 < 1.0) ? 1023 : (t3 * 1023.0 + 0.5).toInt()];
+        if ((c0 & c1 & c2 & c3) >= 0xFF000000) {
+          dst[p] = c0;
+          dst[p + 1] = c1;
+          dst[p + 2] = c2;
+          dst[p + 3] = c3;
+        } else {
+          dst[p] = blendSrcOver(c0, dst[p]);
+          dst[p + 1] = blendSrcOver(c1, dst[p + 1]);
+          dst[p + 2] = blendSrcOver(c2, dst[p + 2]);
+          dst[p + 3] = blendSrcOver(c3, dst[p + 3]);
+        }
+        p += 4;
+      }
+      while (p < end) {
+        final q = dx * dx + dy * dy;
+        final clamped = !(q < 1.0)
+            ? 1023
+            : (math.sqrt(q) * 1023.0 + 0.5).toInt();
+        dst[p] = blendSrcOver(lut1024[clamped], dst[p]);
+        dx += nia;
+        dy += nib;
+        p++;
+      }
+    } else {
+      final simdEnd = end - 3;
+      while (p < simdEnd) {
+        final s0 = dx * dx + dy * dy;
+        dx += nia;
+        dy += nib;
+        final s1 = dx * dx + dy * dy;
+        dx += nia;
+        dy += nib;
+        final s2 = dx * dx + dy * dy;
+        dx += nia;
+        dy += nib;
+        final s3 = dx * dx + dy * dy;
+        dx += nia;
+        dy += nib;
+        int c0, c1, c2, c3;
+        if (s0 >= 1.0 && s1 >= 1.0 && s2 >= 1.0 && s3 >= 1.0) {
+          c0 = c1 = c2 = c3 = cEndRaw;
+        } else {
           final double t0, t1, t2, t3;
           if (!_isWeb) {
             final t4 = Float32x4(s0, s1, s2, s3).sqrt();
@@ -569,106 +769,47 @@ abstract final class SwarBlender {
             t2 = math.sqrt(s2);
             t3 = math.sqrt(s3);
           }
-          final c0 = lut1024[!(t0 < 1.0) ? 1023 : (t0 * 1023.0 + 0.5).toInt()];
-          final c1 = lut1024[!(t1 < 1.0) ? 1023 : (t1 * 1023.0 + 0.5).toInt()];
-          final c2 = lut1024[!(t2 < 1.0) ? 1023 : (t2 * 1023.0 + 0.5).toInt()];
-          final c3 = lut1024[!(t3 < 1.0) ? 1023 : (t3 * 1023.0 + 0.5).toInt()];
-          if ((c0 & c1 & c2 & c3) >= 0xFF000000) {
-            dst[p] = c0;
-            dst[p + 1] = c1;
-            dst[p + 2] = c2;
-            dst[p + 3] = c3;
-          } else {
-            dst[p] = blendSrcOver(c0, dst[p]);
-            dst[p + 1] = blendSrcOver(c1, dst[p + 1]);
-            dst[p + 2] = blendSrcOver(c2, dst[p + 2]);
-            dst[p + 3] = blendSrcOver(c3, dst[p + 3]);
-          }
-          p += 4;
+          c0 = lut1024[!(t0 < 1.0) ? 1023 : (t0 * 1023.0 + 0.5).toInt()];
+          c1 = lut1024[!(t1 < 1.0) ? 1023 : (t1 * 1023.0 + 0.5).toInt()];
+          c2 = lut1024[!(t2 < 1.0) ? 1023 : (t2 * 1023.0 + 0.5).toInt()];
+          c3 = lut1024[!(t3 < 1.0) ? 1023 : (t3 * 1023.0 + 0.5).toInt()];
         }
-        while (p < end) {
-          final q = dx * dx + dy * dy;
-          final clamped = !(q < 1.0)
-              ? 1023
-              : (math.sqrt(q) * 1023.0 + 0.5).toInt();
-          dst[p] = blendSrcOver(lut1024[clamped], dst[p]);
-          dx += nia;
-          dy += nib;
-          p++;
+        if (modulateAlpha) {
+          c0 = scalePremul255(c0, opacity255);
+          c1 = scalePremul255(c1, opacity255);
+          c2 = scalePremul255(c2, opacity255);
+          c3 = scalePremul255(c3, opacity255);
         }
-      } else {
-        final simdEnd = end - 3;
-        while (p < simdEnd) {
-          final s0 = dx * dx + dy * dy;
-          dx += nia;
-          dy += nib;
-          final s1 = dx * dx + dy * dy;
-          dx += nia;
-          dy += nib;
-          final s2 = dx * dx + dy * dy;
-          dx += nia;
-          dy += nib;
-          final s3 = dx * dx + dy * dy;
-          dx += nia;
-          dy += nib;
-          int c0, c1, c2, c3;
-          if (s0 >= 1.0 && s1 >= 1.0 && s2 >= 1.0 && s3 >= 1.0) {
-            c0 = c1 = c2 = c3 = cEndRaw;
-          } else {
-            final double t0, t1, t2, t3;
-            if (!_isWeb) {
-              final t4 = Float32x4(s0, s1, s2, s3).sqrt();
-              t0 = t4.x;
-              t1 = t4.y;
-              t2 = t4.z;
-              t3 = t4.w;
-            } else {
-              t0 = math.sqrt(s0);
-              t1 = math.sqrt(s1);
-              t2 = math.sqrt(s2);
-              t3 = math.sqrt(s3);
-            }
-            c0 = lut1024[!(t0 < 1.0) ? 1023 : (t0 * 1023.0 + 0.5).toInt()];
-            c1 = lut1024[!(t1 < 1.0) ? 1023 : (t1 * 1023.0 + 0.5).toInt()];
-            c2 = lut1024[!(t2 < 1.0) ? 1023 : (t2 * 1023.0 + 0.5).toInt()];
-            c3 = lut1024[!(t3 < 1.0) ? 1023 : (t3 * 1023.0 + 0.5).toInt()];
-          }
-          if (modulateAlpha) {
-            c0 = scalePremul255(c0, opacity255);
-            c1 = scalePremul255(c1, opacity255);
-            c2 = scalePremul255(c2, opacity255);
-            c3 = scalePremul255(c3, opacity255);
-          }
-          if (cov < 256) {
-            c0 = scalePremul(c0, cov);
-            c1 = scalePremul(c1, cov);
-            c2 = scalePremul(c2, cov);
-            c3 = scalePremul(c3, cov);
-          }
-          dst[p] = blendSrcOver(c0, dst[p]);
-          dst[p + 1] = blendSrcOver(c1, dst[p + 1]);
-          dst[p + 2] = blendSrcOver(c2, dst[p + 2]);
-          dst[p + 3] = blendSrcOver(c3, dst[p + 3]);
-          p += 4;
+        if (cov < 256) {
+          c0 = scalePremul(c0, cov);
+          c1 = scalePremul(c1, cov);
+          c2 = scalePremul(c2, cov);
+          c3 = scalePremul(c3, cov);
         }
-        while (p < end) {
-          final q = dx * dx + dy * dy;
-          final clamped = !(q < 1.0)
-              ? 1023
-              : (math.sqrt(q) * 1023.0 + 0.5).toInt();
-          var c = lut1024[clamped];
-          if (modulateAlpha) c = scalePremul255(c, opacity255);
-          if (cov < 256) c = scalePremul(c, cov);
-          dst[p] = blendSrcOver(c, dst[p]);
-          dx += nia;
-          dy += nib;
-          p++;
-        }
+        dst[p] = blendSrcOver(c0, dst[p]);
+        dst[p + 1] = blendSrcOver(c1, dst[p + 1]);
+        dst[p + 2] = blendSrcOver(c2, dst[p + 2]);
+        dst[p + 3] = blendSrcOver(c3, dst[p + 3]);
+        p += 4;
+      }
+      while (p < end) {
+        final q = dx * dx + dy * dy;
+        final clamped = !(q < 1.0)
+            ? 1023
+            : (math.sqrt(q) * 1023.0 + 0.5).toInt();
+        var c = lut1024[clamped];
+        if (modulateAlpha) c = scalePremul255(c, opacity255);
+        if (cov < 256) c = scalePremul(c, cov);
+        dst[p] = blendSrcOver(c, dst[p]);
+        dx += nia;
+        dy += nib;
+        p++;
       }
     }
   }
 
   // Round x / 255 without integer division (0 <= x <= 255 * 255).
+  @pragma('vm:prefer-inline')
   static int div255(int x) {
     final biased = x + 128;
     return (biased + (biased >> 8)) >> 8;

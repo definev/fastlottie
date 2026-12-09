@@ -235,22 +235,130 @@ class PolyPath {
         dstX.setRange(dstIdx, dstIdx + len, srcX, start);
         dstY.setRange(dstIdx, dstIdx + len, srcY, start);
         dstIdx += len;
-      } else if (isScaleTranslate) {
-        for (var i = start; i < end; i++) {
-          dstX[dstIdx] = a * srcX[i] + tx;
-          dstY[dstIdx] = d * srcY[i] + ty;
-          dstIdx++;
+      } else if (start >= 0 &&
+          end <= srcX.length &&
+          end <= srcY.length &&
+          dstIdx >= 0 &&
+          dstIdx + len <= dstX.length &&
+          dstIdx + len <= dstY.length) {
+        if (isScaleTranslate) {
+          _transformScaleTranslateUnchecked(
+            srcX,
+            srcY,
+            dstX,
+            dstY,
+            start,
+            end,
+            dstIdx,
+            a,
+            d,
+            tx,
+            ty,
+          );
+        } else {
+          _transformAffineUnchecked(
+            srcX,
+            srcY,
+            dstX,
+            dstY,
+            start,
+            end,
+            dstIdx,
+            a,
+            b,
+            c,
+            d,
+            tx,
+            ty,
+          );
         }
-      } else {
-        for (var i = start; i < end; i++) {
-          final sx = srcX[i], sy = srcY[i];
-          dstX[dstIdx] = a * sx + c * sy + tx;
-          dstY[dstIdx] = b * sx + d * sy + ty;
-          dstIdx++;
-        }
+        dstIdx += len;
       }
       vertexCount = dstIdx;
       endContour();
+    }
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _transformScaleTranslateUnchecked(
+    Float32List srcX,
+    Float32List srcY,
+    Float32List dstX,
+    Float32List dstY,
+    int start,
+    int end,
+    int dstIdx,
+    double a,
+    double d,
+    double tx,
+    double ty,
+  ) {
+    var i = start;
+    var j = dstIdx;
+    final end4 = end - 3;
+    while (i < end4) {
+      dstX[j] = a * srcX[i] + tx;
+      dstY[j] = d * srcY[i] + ty;
+      dstX[j + 1] = a * srcX[i + 1] + tx;
+      dstY[j + 1] = d * srcY[i + 1] + ty;
+      dstX[j + 2] = a * srcX[i + 2] + tx;
+      dstY[j + 2] = d * srcY[i + 2] + ty;
+      dstX[j + 3] = a * srcX[i + 3] + tx;
+      dstY[j + 3] = d * srcY[i + 3] + ty;
+      i += 4;
+      j += 4;
+    }
+    while (i < end) {
+      dstX[j] = a * srcX[i] + tx;
+      dstY[j] = d * srcY[i] + ty;
+      i++;
+      j++;
+    }
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _transformAffineUnchecked(
+    Float32List srcX,
+    Float32List srcY,
+    Float32List dstX,
+    Float32List dstY,
+    int start,
+    int end,
+    int dstIdx,
+    double a,
+    double b,
+    double c,
+    double d,
+    double tx,
+    double ty,
+  ) {
+    var i = start;
+    var j = dstIdx;
+    final end4 = end - 3;
+    while (i < end4) {
+      final sx0 = srcX[i], sy0 = srcY[i];
+      final sx1 = srcX[i + 1], sy1 = srcY[i + 1];
+      final sx2 = srcX[i + 2], sy2 = srcY[i + 2];
+      final sx3 = srcX[i + 3], sy3 = srcY[i + 3];
+      dstX[j] = a * sx0 + c * sy0 + tx;
+      dstY[j] = b * sx0 + d * sy0 + ty;
+      dstX[j + 1] = a * sx1 + c * sy1 + tx;
+      dstY[j + 1] = b * sx1 + d * sy1 + ty;
+      dstX[j + 2] = a * sx2 + c * sy2 + tx;
+      dstY[j + 2] = b * sx2 + d * sy2 + ty;
+      dstX[j + 3] = a * sx3 + c * sy3 + tx;
+      dstY[j + 3] = b * sx3 + d * sy3 + ty;
+      i += 4;
+      j += 4;
+    }
+    while (i < end) {
+      final sx = srcX[i], sy = srcY[i];
+      dstX[j] = a * sx + c * sy + tx;
+      dstY[j] = b * sx + d * sy + ty;
+      i++;
+      j++;
     }
   }
 }

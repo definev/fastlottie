@@ -104,10 +104,11 @@ abstract final class Lz4Codec {
   }
 
   static void _zeroFillBytes(Uint8List dst, int start, int end) {
+    final zero = _zeroBytes;
     var off = start;
     while (off < end) {
       final next = off + _zeroChunkBytes;
-      dst.setRange(off, next < end ? next : end, _zeroBytes);
+      dst.setRange(off, next < end ? next : end, zero);
       off = next;
     }
   }
@@ -627,6 +628,18 @@ abstract final class Lz4Codec {
       return written;
     }
 
+    return _decompressIntoUnchecked(src, srcOffset, srcLength, dst, dstLength);
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static int _decompressIntoUnchecked(
+    Uint8List src,
+    int srcOffset,
+    int srcLength,
+    Uint8List dst,
+    int dstLength,
+  ) {
     var ip = srcOffset;
     final ipEnd = srcOffset + srcLength;
     var op = 0;

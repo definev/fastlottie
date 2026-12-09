@@ -387,6 +387,7 @@ class FtScanlineRasterizer {
     _cellNext = Int32List(next)..setRange(0, _cellCount, _cellNext);
   }
 
+  @pragma('vm:prefer-inline')
   static int _toFixed(double v) {
     if (v >= -_coordLimitD && v <= _coordLimitD) {
       return (v * 256.0).round();
@@ -524,11 +525,17 @@ class FtScanlineRasterizer {
       final clearEnd = _denseUsedDirtyLen < used.length
           ? _denseUsedDirtyLen
           : used.length;
-      var off = 0;
-      while (off < clearEnd) {
-        final end = off + _zeroUsedChunk.length;
-        used.setRange(off, end < clearEnd ? end : clearEnd, _zeroUsedChunk);
-        off = end;
+      if (clearEnd <= 64) {
+        _zeroU64Unchecked(used, clearEnd);
+      } else {
+        final zeroChunk = _zeroUsedChunk;
+        final chunkLen = zeroChunk.length;
+        var off = 0;
+        while (off < clearEnd) {
+          final end = off + chunkLen;
+          used.setRange(off, end < clearEnd ? end : clearEnd, zeroChunk);
+          off = end;
+        }
       }
       _denseNeedsClear = false;
     }
@@ -548,31 +555,123 @@ class FtScanlineRasterizer {
     _denseNeedsClear = true;
   }
 
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _zeroU64Unchecked(Uint64List used, int count) {
+    var i = 0;
+    final end4 = count - 3;
+    while (i < end4) {
+      used[i] = 0;
+      used[i + 1] = 0;
+      used[i + 2] = 0;
+      used[i + 3] = 0;
+      i += 4;
+    }
+    while (i < count) {
+      used[i++] = 0;
+    }
+  }
+
   void _rasterizeDenseEdges(PolyPath path) {
     final vx = path.vx;
     final vy = path.vy;
     final starts = path.contourStart;
     final ends = path.contourEnd;
     final contours = path.contourCount;
+    if (contours <= 0 ||
+        contours > starts.length ||
+        contours > ends.length ||
+        vx.length != vy.length) {
+      return;
+    }
+    final used = _denseUsed!;
+    final cells = _denseCells;
+    final minEx = _minEx;
+    final maxEx = _maxEx;
+    final minEy = _minEy;
+    final maxEy = _maxEy;
+    final words = _denseWords;
+    final w = _denseW;
+    final vLen = vx.length;
     for (var k = 0; k < contours; k++) {
       final start = starts[k];
       final end = ends[k];
-      if (end - start < 2) continue;
-      final sx = _toFixed(vx[start]);
-      final sy = _toFixed(vy[start]);
-      var ax = sx;
-      var ay = sy;
-      for (var i = start + 1; i < end; i++) {
-        final bx = _toFixed(vx[i]);
-        final by = _toFixed(vy[i]);
-        _edgeDense(ax, ay, bx, by);
-        ax = bx;
-        ay = by;
-      }
-      _edgeDense(ax, ay, sx, sy);
+      if (end - start < 2 || start < 0 || end > vLen) continue;
+      _rasterizeDenseContourUnchecked(
+        vx,
+        vy,
+        start,
+        end,
+        used,
+        cells,
+        minEx,
+        maxEx,
+        minEy,
+        maxEy,
+        words,
+        w,
+      );
     }
   }
 
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  void _rasterizeDenseContourUnchecked(
+    Float32List vx,
+    Float32List vy,
+    int start,
+    int end,
+    Uint64List used,
+    Int32List cells,
+    int minEx,
+    int maxEx,
+    int minEy,
+    int maxEy,
+    int words,
+    int w,
+  ) {
+    final sx = _toFixed(vx[start]);
+    final sy = _toFixed(vy[start]);
+    var ax = sx;
+    var ay = sy;
+    for (var i = start + 1; i < end; i++) {
+      final bx = _toFixed(vx[i]);
+      final by = _toFixed(vy[i]);
+      _edgeDense(
+        ax,
+        ay,
+        bx,
+        by,
+        used,
+        cells,
+        minEx,
+        maxEx,
+        minEy,
+        maxEy,
+        words,
+        w,
+      );
+      ax = bx;
+      ay = by;
+    }
+    _edgeDense(
+      ax,
+      ay,
+      sx,
+      sy,
+      used,
+      cells,
+      minEx,
+      maxEx,
+      minEy,
+      maxEy,
+      words,
+      w,
+    );
+  }
+
+  @pragma('vm:prefer-inline')
+  @pragma('vm:unsafe:no-bounds-checks')
   static void _markCellAt(
     Uint64List used,
     Int32List cells,
@@ -599,23 +698,29 @@ class FtScanlineRasterizer {
     }
   }
 
-  void _rowDense(int ey, int x1, int y1, int x2, int y2) {
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _rowDenseAt(
+    Uint64List used,
+    Int32List cells,
+    int minEx,
+    int maxEx,
+    int minBoundX,
+    int maxBoundX,
+    int rowWordBase,
+    int rowCellBase,
+    int x1,
+    int y1,
+    int x2,
+    int y2,
+  ) {
     final delta = y2 - y1;
-    if (delta == 0 || ey < _minEy || ey >= _maxEy) return;
+    if (delta == 0) return;
     var ex1 = x1 >> 8;
     final ex2 = x2 >> 8;
-    final minEx = _minEx;
-    final maxEx = _maxEx;
-    final j = ey - _minEy;
-    final rowWordBase = j * _denseWords;
-    final rowCellBase = (j * _denseW) << 1;
-    final used = _denseUsed!;
-    final cells = _denseCells;
 
     if (ex1 == ex2) {
       if (ex1 >= maxEx) return;
-      if (ey < _dirtyMinY) _dirtyMinY = ey;
-      if (ey > _dirtyMaxY) _dirtyMaxY = ey;
       if (ex1 < minEx) {
         _markCellAt(used, cells, rowWordBase, rowCellBase, 0, 0, 0, delta);
       } else {
@@ -637,14 +742,12 @@ class FtScanlineRasterizer {
     var curFy = y1;
     if (x2 > x1) {
       if (ex1 >= maxEx) return;
-      if (ey < _dirtyMinY) _dirtyMinY = ey;
-      if (ey > _dirtyMaxY) _dirtyMaxY = ey;
       if (ex1 < minEx) {
         if (ex2 < minEx) {
           _markCellAt(used, cells, rowWordBase, rowCellBase, 0, 0, 0, delta);
           return;
         }
-        final crossFy = y1 + ((_minBoundX - x1) * delta) ~/ dx;
+        final crossFy = y1 + ((minBoundX - x1) * delta) ~/ dx;
         _markCellAt(
           used,
           cells,
@@ -724,10 +827,8 @@ class FtScanlineRasterizer {
       }
     } else {
       if (ex2 >= maxEx) return;
-      if (ey < _dirtyMinY) _dirtyMinY = ey;
-      if (ey > _dirtyMaxY) _dirtyMaxY = ey;
       if (ex1 >= maxEx) {
-        curFy = y1 + ((_maxBoundX - x1) * delta) ~/ dx;
+        curFy = y1 + ((maxBoundX - x1) * delta) ~/ dx;
         ex1 = maxEx - 1;
         curFx = 256;
       }
@@ -800,54 +901,87 @@ class FtScanlineRasterizer {
     }
   }
 
-  void _edgeDense(int x1, int y1, int x2, int y2) {
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  void _edgeDense(
+    int x1,
+    int y1,
+    int x2,
+    int y2,
+    Uint64List used,
+    Int32List cells,
+    int minEx,
+    int maxEx,
+    int minEy,
+    int maxEy,
+    int words,
+    int w,
+  ) {
     final dy = y2 - y1;
     if (dy == 0) return;
     var ey1 = y1 >> 8;
     final ey2 = y2 >> 8;
-    if ((ey1 < _minEy && ey2 < _minEy) || (ey1 >= _maxEy && ey2 >= _maxEy)) {
+    if ((ey1 < minEy && ey2 < minEy) || (ey1 >= maxEy && ey2 >= maxEy)) {
       return;
     }
+    if ((x1 >> 8) >= maxEx && (x2 >> 8) >= maxEx) return;
+    final minBoundX = minEx << 8;
+    final maxBoundX = maxEx << 8;
+    final w2 = w << 1;
+
     if (ey1 == ey2) {
-      _rowDense(ey1, x1, y1 - (ey1 << 8), x2, y2 - (ey1 << 8));
+      if (ey1 < _dirtyMinY) _dirtyMinY = ey1;
+      if (ey1 > _dirtyMaxY) _dirtyMaxY = ey1;
+      final j = ey1 - minEy;
+      _rowDenseAt(
+        used,
+        cells,
+        minEx,
+        maxEx,
+        minBoundX,
+        maxBoundX,
+        j * words,
+        j * w2,
+        x1,
+        y1 - (ey1 << 8),
+        x2,
+        y2 - (ey1 << 8),
+      );
       return;
     }
     final dx = x2 - x1;
     var curX = x1;
     var curY = y1;
     if (dy > 0) {
-      if (ey1 < _minEy) {
-        curY = _minBoundY;
+      if (ey1 < minEy) {
+        curY = minEy << 8;
         curX = x1 + ((curY - y1) * dx) ~/ dy;
-        ey1 = _minEy;
+        ey1 = minEy;
       }
-      final limit = ey2 < _maxEy ? ey2 : _maxEy;
+      final limit = ey2 < maxEy ? ey2 : maxEy;
+      final lastRow = ey2 < maxEy ? ey2 : maxEy - 1;
+      if (ey1 < _dirtyMinY) _dirtyMinY = ey1;
+      if (lastRow > _dirtyMaxY) _dirtyMaxY = lastRow;
       if (dx == 0) {
         final rawEx = x1 >> 8;
-        if (rawEx < _maxEx && ey1 < limit) {
-          final clamped = rawEx < _minEx;
-          final i = clamped ? 0 : rawEx - _minEx;
+        if (rawEx < maxEx && ey1 < limit) {
+          final clamped = rawEx < minEx;
+          final i = clamped ? 0 : rawEx - minEx;
           final fx2 = clamped ? 0 : (x1 - (rawEx << 8)) << 1;
-          final words = _denseWords;
-          final w2 = _denseW << 1;
-          final used = _denseUsed!;
-          final cells = _denseCells;
           final bit = 1 << (i & 63);
-          final j0 = ey1 - _minEy;
+          final j0 = ey1 - minEy;
           var wordIdx = j0 * words + (i >>> 6);
-          var cellIdx = (j0 * _denseW + i) << 1;
-          if (ey1 < _dirtyMinY) _dirtyMinY = ey1;
-          if (limit - 1 > _dirtyMaxY) _dirtyMaxY = limit - 1;
+          var cellIdx = (j0 * w + i) << 1;
           while (ey1 < limit) {
             final ny = (ey1 + 1) << 8;
             final d = ny - curY;
             final area = fx2 * d;
-            final w = used[wordIdx];
-            if ((w & bit) != 0) {
+            final uw = used[wordIdx];
+            if ((uw & bit) != 0) {
               cells[cellIdx] += d;
               cells[cellIdx + 1] += area;
             } else {
-              used[wordIdx] = w | bit;
+              used[wordIdx] = uw | bit;
               cells[cellIdx] = d;
               cells[cellIdx + 1] = area;
             }
@@ -860,85 +994,179 @@ class FtScanlineRasterizer {
           ey1 = limit;
           curY = limit << 8;
         }
-      } else if (limit - ey1 >= 5) {
-        final mag = dx < 0 ? -dx : dx;
-        final sign = dx < 0 ? -1 : 1;
-        final firstNum = (((ey1 + 1) << 8) - y1) * mag;
-        final stepNum = mag << 8;
-        var q = firstNum ~/ dy;
-        var rem = firstNum - q * dy;
-        final stepQ = stepNum ~/ dy;
-        final stepR = stepNum - stepQ * dy;
-        while (ey1 < limit) {
-          final ny = (ey1 + 1) << 8;
-          final nx = x1 + sign * q;
-          _rowDense(ey1, curX, curY - (ey1 << 8), nx, 256);
-          q += stepQ;
-          rem += stepR;
-          if (rem >= dy) {
-            rem -= dy;
-            q++;
-          }
-          curX = nx;
-          curY = ny;
-          ey1++;
-        }
       } else {
-        while (ey1 < limit) {
-          final ny = (ey1 + 1) << 8;
-          final nx = x1 + ((ny - y1) * dx) ~/ dy;
-          _rowDense(ey1, curX, curY - (ey1 << 8), nx, 256);
-          curX = nx;
-          curY = ny;
-          ey1++;
+        final j0 = ey1 - minEy;
+        var rowWordBase = j0 * words;
+        var rowCellBase = j0 * w2;
+        if (limit - ey1 >= 5) {
+          final mag = dx < 0 ? -dx : dx;
+          final sign = dx < 0 ? -1 : 1;
+          final firstNum = (((ey1 + 1) << 8) - y1) * mag;
+          final stepNum = mag << 8;
+          var q = firstNum ~/ dy;
+          var rem = firstNum - q * dy;
+          final stepQ = stepNum ~/ dy;
+          final stepR = stepNum - stepQ * dy;
+          while (ey1 < limit) {
+            final ny = (ey1 + 1) << 8;
+            final nx = x1 + sign * q;
+            _rowDenseAt(
+              used,
+              cells,
+              minEx,
+              maxEx,
+              minBoundX,
+              maxBoundX,
+              rowWordBase,
+              rowCellBase,
+              curX,
+              curY - (ey1 << 8),
+              nx,
+              256,
+            );
+            q += stepQ;
+            rem += stepR;
+            if (rem >= dy) {
+              rem -= dy;
+              q++;
+            }
+            curX = nx;
+            curY = ny;
+            rowWordBase += words;
+            rowCellBase += w2;
+            ey1++;
+          }
+        } else {
+          while (ey1 < limit) {
+            final ny = (ey1 + 1) << 8;
+            final nx = x1 + ((ny - y1) * dx) ~/ dy;
+            _rowDenseAt(
+              used,
+              cells,
+              minEx,
+              maxEx,
+              minBoundX,
+              maxBoundX,
+              rowWordBase,
+              rowCellBase,
+              curX,
+              curY - (ey1 << 8),
+              nx,
+              256,
+            );
+            curX = nx;
+            curY = ny;
+            rowWordBase += words;
+            rowCellBase += w2;
+            ey1++;
+          }
         }
+        if (ey1 < maxEy) {
+          _rowDenseAt(
+            used,
+            cells,
+            minEx,
+            maxEx,
+            minBoundX,
+            maxBoundX,
+            rowWordBase,
+            rowCellBase,
+            curX,
+            curY - (ey1 << 8),
+            x2,
+            y2 - (ey1 << 8),
+          );
+        }
+        return;
       }
-      if (ey1 < _maxEy) {
-        _rowDense(ey1, curX, curY - (ey1 << 8), x2, y2 - (ey1 << 8));
+      if (ey1 < maxEy) {
+        final j = ey1 - minEy;
+        _rowDenseAt(
+          used,
+          cells,
+          minEx,
+          maxEx,
+          minBoundX,
+          maxBoundX,
+          j * words,
+          j * w2,
+          curX,
+          curY - (ey1 << 8),
+          x2,
+          y2 - (ey1 << 8),
+        );
       }
     } else {
-      if (ey1 >= _maxEy) {
-        curY = _maxBoundY;
+      if (ey1 >= maxEy) {
+        curY = maxEy << 8;
         curX = x1 + ((curY - y1) * dx) ~/ dy;
-        ey1 = _maxEy - 1;
+        ey1 = maxEy - 1;
       }
+      final firstRowDirty = ey2 >= minEy ? ey2 : minEy;
+      if (firstRowDirty < _dirtyMinY) _dirtyMinY = firstRowDirty;
+      if (ey1 > _dirtyMaxY) _dirtyMaxY = ey1;
       if (ey1 == ey2) {
-        if (ey1 >= _minEy) {
-          _rowDense(ey1, curX, curY - (ey1 << 8), x2, y2 - (ey1 << 8));
+        if (ey1 >= minEy) {
+          final j = ey1 - minEy;
+          _rowDenseAt(
+            used,
+            cells,
+            minEx,
+            maxEx,
+            minBoundX,
+            maxBoundX,
+            j * words,
+            j * w2,
+            curX,
+            curY - (ey1 << 8),
+            x2,
+            y2 - (ey1 << 8),
+          );
         }
         return;
       }
       final firstRowY = ey1 << 8;
       var nx = x1 + ((firstRowY - y1) * dx) ~/ dy;
-      if (ey1 >= _minEy) {
-        _rowDense(ey1, curX, curY - firstRowY, nx, 0);
+      final jStart = ey1 - minEy;
+      var rowWordBase = jStart * words;
+      var rowCellBase = jStart * w2;
+      if (ey1 >= minEy) {
+        _rowDenseAt(
+          used,
+          cells,
+          minEx,
+          maxEx,
+          minBoundX,
+          maxBoundX,
+          rowWordBase,
+          rowCellBase,
+          curX,
+          curY - firstRowY,
+          nx,
+          0,
+        );
       }
       curX = nx;
       ey1--;
-      final limit = ey2 > _minEy - 1 ? ey2 : _minEy - 1;
+      rowWordBase -= words;
+      rowCellBase -= w2;
+      final limit = ey2 > minEy - 1 ? ey2 : minEy - 1;
       if (dx == 0) {
         final rawEx = x1 >> 8;
-        if (rawEx < _maxEx && ey1 > limit) {
-          final clamped = rawEx < _minEx;
-          final i = clamped ? 0 : rawEx - _minEx;
+        if (rawEx < maxEx && ey1 > limit) {
+          final clamped = rawEx < minEx;
+          final i = clamped ? 0 : rawEx - minEx;
           final area = clamped ? 0 : -((x1 - (rawEx << 8)) << 9);
-          final words = _denseWords;
-          final w2 = _denseW << 1;
-          final used = _denseUsed!;
-          final cells = _denseCells;
           final bit = 1 << (i & 63);
-          final j0 = ey1 - _minEy;
-          var wordIdx = j0 * words + (i >>> 6);
-          var cellIdx = (j0 * _denseW + i) << 1;
-          if (ey1 > _dirtyMaxY) _dirtyMaxY = ey1;
-          if (limit + 1 < _dirtyMinY) _dirtyMinY = limit + 1;
+          var wordIdx = rowWordBase + (i >>> 6);
+          var cellIdx = rowCellBase + (i << 1);
           while (ey1 > limit) {
-            final w = used[wordIdx];
-            if ((w & bit) != 0) {
+            final uw = used[wordIdx];
+            if ((uw & bit) != 0) {
               cells[cellIdx] -= 256;
               cells[cellIdx + 1] += area;
             } else {
-              used[wordIdx] = w | bit;
+              used[wordIdx] = uw | bit;
               cells[cellIdx] = -256;
               cells[cellIdx + 1] = area;
             }
@@ -946,8 +1174,12 @@ class FtScanlineRasterizer {
             cellIdx -= w2;
             ey1--;
           }
+          rowWordBase = (ey1 - minEy) * words;
+          rowCellBase = (ey1 - minEy) * w2;
         } else {
           ey1 = limit;
+          rowWordBase = (ey1 - minEy) * words;
+          rowCellBase = (ey1 - minEy) * w2;
         }
       } else if (ey1 - limit >= 5) {
         final mag = dx < 0 ? -dx : dx;
@@ -961,7 +1193,20 @@ class FtScanlineRasterizer {
         final stepR = stepNum - stepQ * absDy;
         while (ey1 > limit) {
           nx = x1 + sign * q;
-          _rowDense(ey1, curX, 256, nx, 0);
+          _rowDenseAt(
+            used,
+            cells,
+            minEx,
+            maxEx,
+            minBoundX,
+            maxBoundX,
+            rowWordBase,
+            rowCellBase,
+            curX,
+            256,
+            nx,
+            0,
+          );
           q += stepQ;
           rem += stepR;
           if (rem >= absDy) {
@@ -969,18 +1214,48 @@ class FtScanlineRasterizer {
             q++;
           }
           curX = nx;
+          rowWordBase -= words;
+          rowCellBase -= w2;
           ey1--;
         }
       } else {
         while (ey1 > limit) {
           nx = x1 + (((ey1 << 8) - y1) * dx) ~/ dy;
-          _rowDense(ey1, curX, 256, nx, 0);
+          _rowDenseAt(
+            used,
+            cells,
+            minEx,
+            maxEx,
+            minBoundX,
+            maxBoundX,
+            rowWordBase,
+            rowCellBase,
+            curX,
+            256,
+            nx,
+            0,
+          );
           curX = nx;
+          rowWordBase -= words;
+          rowCellBase -= w2;
           ey1--;
         }
       }
-      if (ey1 >= _minEy) {
-        _rowDense(ey1, curX, 256, x2, y2 - (ey1 << 8));
+      if (ey1 >= minEy) {
+        _rowDenseAt(
+          used,
+          cells,
+          minEx,
+          maxEx,
+          minBoundX,
+          maxBoundX,
+          rowWordBase,
+          rowCellBase,
+          curX,
+          256,
+          x2,
+          y2 - (ey1 << 8),
+        );
       }
     }
   }
@@ -1010,7 +1285,48 @@ class FtScanlineRasterizer {
     final ctz = _ctz64;
     final startY = _dirtyMinY;
     final endY = _dirtyMaxY;
+    final needUsed = (endY - y0 + 1) * words;
+    final needCells = ((endY - y0 + 1) * w) << 1;
+    if (startY < y0 ||
+        endY >= _maxEy ||
+        needUsed > used.length ||
+        needCells > cells.length ||
+        ctz.length < 64) {
+      _denseNeedsClear = false;
+      return;
+    }
+    _sweepDenseToSpansUnchecked(
+      evenOdd,
+      out,
+      x0,
+      y0,
+      x1,
+      w,
+      words,
+      used,
+      cells,
+      ctz,
+      startY,
+      endY,
+    );
+    _denseNeedsClear = false;
+  }
 
+  @pragma('vm:unsafe:no-bounds-checks')
+  static void _sweepDenseToSpansUnchecked(
+    bool evenOdd,
+    RleSpans out,
+    int x0,
+    int y0,
+    int x1,
+    int w,
+    int words,
+    Uint64List used,
+    Int32List cells,
+    Uint8List ctz,
+    int startY,
+    int endY,
+  ) {
     var d = out.data;
     var capWords = d.length;
     var spanCount = 0;
@@ -1137,7 +1453,6 @@ class FtScanlineRasterizer {
         }
       }
     }
-    _denseNeedsClear = false;
     out
       ..spanCount = spanCount
       ..minX = minX
@@ -1146,6 +1461,7 @@ class FtScanlineRasterizer {
       ..maxY = maxY;
   }
 
+  @pragma('vm:prefer-inline')
   static int _scalePremul(int premul, int factor256) {
     if (factor256 >= 256) return premul;
     if (factor256 <= 0 || premul == 0) return 0;
@@ -1156,6 +1472,7 @@ class FtScanlineRasterizer {
     return rb | ag;
   }
 
+  @pragma('vm:prefer-inline')
   static int _srcOverWithIa(int s, int d, int ia) {
     final rb0 = (d & 0x00FF00FF) * ia + 0x00800080;
     final rb = ((rb0 + ((rb0 >> 8) & 0x00FF00FF)) >> 8) & 0x00FF00FF;
@@ -1187,6 +1504,23 @@ class FtScanlineRasterizer {
     final startY = _dirtyMinY;
     final endY = _dirtyMaxY;
 
+    // Pre-validate every index bound once so the inner sweep runs unchecked.
+    final firstIdx = (startY - dstOriginY) * dstStride + (x0 - dstOriginX);
+    final lastEndIdx = (endY - dstOriginY) * dstStride + (x1 - dstOriginX);
+    final needUsed = (endY - y0 + 1) * words;
+    final needCells = ((endY - y0 + 1) * w) << 1;
+    if (startY < y0 ||
+        endY >= _maxEy ||
+        x0 >= x1 ||
+        firstIdx < 0 ||
+        lastEndIdx > dst.length ||
+        needUsed > used.length ||
+        needCells > cells.length ||
+        ctz.length < 64) {
+      _denseNeedsClear = false;
+      return;
+    }
+
     final fullSa = srcPremul >>> 24;
     if (!_isWeb && !identical(dst, _cachedDst)) {
       _cachedDst = dst;
@@ -1198,126 +1532,215 @@ class FtScanlineRasterizer {
           : null;
     }
 
+    final dst4 = _isWeb ? null : _cachedDst4;
+    final dst64 = _isWeb ? null : _cachedDst64;
+    final safeDst4 = dst4 != null && (lastEndIdx >>> 2) <= dst4.length
+        ? dst4
+        : null;
+    final safeDst64 = dst64 != null && (lastEndIdx >>> 1) <= dst64.length
+        ? dst64
+        : null;
+
     if (fullSa == 255) {
-      final dst4 = _isWeb ? null : _cachedDst4;
-      final dst64 = _isWeb ? null : _cachedDst64;
-      final v4 = dst4 != null
-          ? Int32x4(srcPremul, srcPremul, srcPremul, srcPremul)
-          : null;
-      for (var cy = startY; cy <= endY; cy++) {
-        final j = cy - y0;
-        final rowWordOff = j * words;
-        final rowCellOff = (j * w) << 1;
-        final rowBase = (cy - dstOriginY) * dstStride - dstOriginX;
-        var cover = 0;
-        var col = x0;
-        for (var wi = 0; wi < words; wi++) {
-          var word = used[rowWordOff + wi];
-          if (word == 0) continue;
-          used[rowWordOff + wi] = 0;
-          final xBase = x0 + (wi << 6);
-          final cellBase = rowCellOff + (wi << 7);
-          while (word != 0) {
-            final lsb = word & -word;
-            final bitIdx = ctz[(lsb * _debruijn64) >>> 58];
-            word ^= lsb;
-            final cx = xBase + bitIdx;
-            if (cx > col && cover != 0) {
-              final cov = _calcCoverage(cover << 9, evenOdd);
-              if (cov == 256) {
-                final start = rowBase + col;
-                final end = rowBase + cx;
-                if (dst4 != null && end - start >= 8) {
-                  _fillOpaqueSimd4(dst, dst4, start, end, srcPremul, v4!);
-                } else {
-                  var p = start;
-                  final end4 = end - 3;
-                  while (p < end4) {
-                    dst[p] = srcPremul;
-                    dst[p + 1] = srcPremul;
-                    dst[p + 2] = srcPremul;
-                    dst[p + 3] = srcPremul;
-                    p += 4;
-                  }
-                  while (p < end) {
-                    dst[p++] = srcPremul;
-                  }
+      _sweepDenseSolidOpaqueUnchecked(
+        evenOdd,
+        dst,
+        safeDst4,
+        safeDst64,
+        dstOriginX,
+        dstOriginY,
+        dstStride,
+        srcPremul,
+        x0,
+        y0,
+        x1,
+        w,
+        words,
+        used,
+        cells,
+        ctz,
+        startY,
+        endY,
+      );
+    } else {
+      _sweepDenseSolidTranslucentUnchecked(
+        evenOdd,
+        dst,
+        safeDst64,
+        dstOriginX,
+        dstOriginY,
+        dstStride,
+        srcPremul,
+        255 - fullSa,
+        x0,
+        y0,
+        x1,
+        w,
+        words,
+        used,
+        cells,
+        ctz,
+        startY,
+        endY,
+      );
+    }
+    _denseNeedsClear = false;
+  }
+
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _sweepDenseSolidOpaqueUnchecked(
+    bool evenOdd,
+    Uint32List dst,
+    Int32x4List? dst4,
+    Uint64List? dst64,
+    int dstOriginX,
+    int dstOriginY,
+    int dstStride,
+    int srcPremul,
+    int x0,
+    int y0,
+    int x1,
+    int w,
+    int words,
+    Uint64List used,
+    Int32List cells,
+    Uint8List ctz,
+    int startY,
+    int endY,
+  ) {
+    final v4 = dst4 != null ? Int32x4.splat(srcPremul) : null;
+    for (var cy = startY; cy <= endY; cy++) {
+      final j = cy - y0;
+      final rowWordOff = j * words;
+      final rowCellOff = (j * w) << 1;
+      final rowBase = (cy - dstOriginY) * dstStride - dstOriginX;
+      var cover = 0;
+      var col = x0;
+      for (var wi = 0; wi < words; wi++) {
+        var word = used[rowWordOff + wi];
+        if (word == 0) continue;
+        used[rowWordOff + wi] = 0;
+        final xBase = x0 + (wi << 6);
+        final cellBase = rowCellOff + (wi << 7);
+        while (word != 0) {
+          final lsb = word & -word;
+          final bitIdx = ctz[(lsb * _debruijn64) >>> 58];
+          word ^= lsb;
+          final cx = xBase + bitIdx;
+          if (cx > col && cover != 0) {
+            final cov = _calcCoverage(cover << 9, evenOdd);
+            if (cov == 256) {
+              final start = rowBase + col;
+              final end = rowBase + cx;
+              if (dst4 != null && end - start >= 8) {
+                _fillOpaqueSimd4(dst, dst4, start, end, srcPremul, v4!);
+              } else {
+                var p = start;
+                final end4 = end - 3;
+                while (p < end4) {
+                  dst[p] = srcPremul;
+                  dst[p + 1] = srcPremul;
+                  dst[p + 2] = srcPremul;
+                  dst[p + 3] = srcPremul;
+                  p += 4;
                 }
-              } else if (cov > 0) {
-                final effSrc = _scalePremul(srcPremul, cov);
-                if (effSrc != 0) {
-                  _blendDenseTranslucentRun(
-                    dst,
-                    dst64,
-                    rowBase + col,
-                    rowBase + cx,
-                    effSrc,
-                    255 - (effSrc >>> 24),
-                  );
+                while (p < end) {
+                  dst[p++] = srcPremul;
                 }
               }
-            }
-            final cIdx = cellBase + (bitIdx << 1);
-            cover += cells[cIdx];
-            final cov = _calcCoverage((cover << 9) - cells[cIdx + 1], evenOdd);
-            if (cov == 256) {
-              dst[rowBase + cx] = srcPremul;
             } else if (cov > 0) {
               final effSrc = _scalePremul(srcPremul, cov);
               if (effSrc != 0) {
-                final idx = rowBase + cx;
-                final d = dst[idx];
-                dst[idx] = d == 0
-                    ? effSrc
-                    : _srcOverWithIa(effSrc, d, 255 - (effSrc >>> 24));
+                _blendDenseTranslucentRun(
+                  dst,
+                  dst64,
+                  rowBase + col,
+                  rowBase + cx,
+                  effSrc,
+                  255 - (effSrc >>> 24),
+                );
               }
             }
-            col = cx + 1;
           }
-        }
-        if (cover != 0 && col < x1) {
-          final cov = _calcCoverage(cover << 9, evenOdd);
+          final cIdx = cellBase + (bitIdx << 1);
+          cover += cells[cIdx];
+          final cov = _calcCoverage((cover << 9) - cells[cIdx + 1], evenOdd);
           if (cov == 256) {
-            final start = rowBase + col;
-            final end = rowBase + x1;
-            if (dst4 != null && end - start >= 8) {
-              _fillOpaqueSimd4(dst, dst4, start, end, srcPremul, v4!);
-            } else {
-              var p = start;
-              final end4 = end - 3;
-              while (p < end4) {
-                dst[p] = srcPremul;
-                dst[p + 1] = srcPremul;
-                dst[p + 2] = srcPremul;
-                dst[p + 3] = srcPremul;
-                p += 4;
-              }
-              while (p < end) {
-                dst[p++] = srcPremul;
-              }
-            }
+            dst[rowBase + cx] = srcPremul;
           } else if (cov > 0) {
             final effSrc = _scalePremul(srcPremul, cov);
             if (effSrc != 0) {
-              _blendDenseTranslucentRun(
-                dst,
-                dst64,
-                rowBase + col,
-                rowBase + x1,
-                effSrc,
-                255 - (effSrc >>> 24),
-              );
+              final idx = rowBase + cx;
+              final d = dst[idx];
+              dst[idx] = d == 0
+                  ? effSrc
+                  : _srcOverWithIa(effSrc, d, 255 - (effSrc >>> 24));
             }
+          }
+          col = cx + 1;
+        }
+      }
+      if (cover != 0 && col < x1) {
+        final cov = _calcCoverage(cover << 9, evenOdd);
+        if (cov == 256) {
+          final start = rowBase + col;
+          final end = rowBase + x1;
+          if (dst4 != null && end - start >= 8) {
+            _fillOpaqueSimd4(dst, dst4, start, end, srcPremul, v4!);
+          } else {
+            var p = start;
+            final end4 = end - 3;
+            while (p < end4) {
+              dst[p] = srcPremul;
+              dst[p + 1] = srcPremul;
+              dst[p + 2] = srcPremul;
+              dst[p + 3] = srcPremul;
+              p += 4;
+            }
+            while (p < end) {
+              dst[p++] = srcPremul;
+            }
+          }
+        } else if (cov > 0) {
+          final effSrc = _scalePremul(srcPremul, cov);
+          if (effSrc != 0) {
+            _blendDenseTranslucentRun(
+              dst,
+              dst64,
+              rowBase + col,
+              rowBase + x1,
+              effSrc,
+              255 - (effSrc >>> 24),
+            );
           }
         }
       }
-      _denseNeedsClear = false;
-      return;
     }
+  }
 
-    // Translucent solid sweep (fullSa < 255).
-    final fullIa = 255 - fullSa;
-    final dst64 = _isWeb ? null : _cachedDst64;
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
+  static void _sweepDenseSolidTranslucentUnchecked(
+    bool evenOdd,
+    Uint32List dst,
+    Uint64List? dst64,
+    int dstOriginX,
+    int dstOriginY,
+    int dstStride,
+    int srcPremul,
+    int fullIa,
+    int x0,
+    int y0,
+    int x1,
+    int w,
+    int words,
+    Uint64List used,
+    Int32List cells,
+    Uint8List ctz,
+    int startY,
+    int endY,
+  ) {
     for (var cy = startY; cy <= endY; cy++) {
       final j = cy - y0;
       final rowWordOff = j * words;
@@ -1409,10 +1832,11 @@ class FtScanlineRasterizer {
         }
       }
     }
-    _denseNeedsClear = false;
   }
 
   @pragma('vm:prefer-inline')
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
   static void _fillOpaqueSimd4(
     Uint32List dst,
     Int32x4List dst4,
@@ -1428,6 +1852,14 @@ class FtScanlineRasterizer {
     }
     var q = p >>> 2;
     final qEnd = end >>> 2;
+    final qEnd4 = qEnd - 3;
+    while (q < qEnd4) {
+      dst4[q] = fill4;
+      dst4[q + 1] = fill4;
+      dst4[q + 2] = fill4;
+      dst4[q + 3] = fill4;
+      q += 4;
+    }
     while (q < qEnd) {
       dst4[q++] = fill4;
     }
@@ -1437,6 +1869,8 @@ class FtScanlineRasterizer {
     }
   }
 
+  @pragma('vm:unsafe:no-bounds-checks')
+  @pragma('vm:unsafe:no-interrupts')
   static void _blendDenseTranslucentRun(
     Uint32List dst,
     Uint64List? dst64,
@@ -1458,6 +1892,42 @@ class FtScanlineRasterizer {
       const mask = (0x00FF00FF << 32) | 0x00FF00FF;
       const bias = (0x00800080 << 32) | 0x00800080;
       const agMask = (0xFF00FF00 << 32) | 0xFF00FF00;
+      final qEnd4 = qEnd - 3;
+      while (q < qEnd4) {
+        final d0 = dst64[q];
+        final d1 = dst64[q + 1];
+        final d2 = dst64[q + 2];
+        final d3 = dst64[q + 3];
+        if (((d0 | d1) | (d2 | d3)) == 0) {
+          dst64[q] = effSrc64;
+          dst64[q + 1] = effSrc64;
+          dst64[q + 2] = effSrc64;
+          dst64[q + 3] = effSrc64;
+          q += 4;
+          continue;
+        }
+        final rb0 = (d0 & mask) * ia + bias;
+        final rb1 = (d1 & mask) * ia + bias;
+        final rb2 = (d2 & mask) * ia + bias;
+        final rb3 = (d3 & mask) * ia + bias;
+        final ag0 = ((d0 >>> 8) & mask) * ia + bias;
+        final ag1 = ((d1 >>> 8) & mask) * ia + bias;
+        final ag2 = ((d2 >>> 8) & mask) * ia + bias;
+        final ag3 = ((d3 >>> 8) & mask) * ia + bias;
+        final r0 = ((rb0 + ((rb0 >>> 8) & mask)) >>> 8) & mask;
+        final r1 = ((rb1 + ((rb1 >>> 8) & mask)) >>> 8) & mask;
+        final r2 = ((rb2 + ((rb2 >>> 8) & mask)) >>> 8) & mask;
+        final r3 = ((rb3 + ((rb3 >>> 8) & mask)) >>> 8) & mask;
+        final a0 = (ag0 + ((ag0 >>> 8) & mask)) & agMask;
+        final a1 = (ag1 + ((ag1 >>> 8) & mask)) & agMask;
+        final a2 = (ag2 + ((ag2 >>> 8) & mask)) & agMask;
+        final a3 = (ag3 + ((ag3 >>> 8) & mask)) & agMask;
+        dst64[q] = effSrc64 + (r0 | a0);
+        dst64[q + 1] = effSrc64 + (r1 | a1);
+        dst64[q + 2] = effSrc64 + (r2 | a2);
+        dst64[q + 3] = effSrc64 + (r3 | a3);
+        q += 4;
+      }
       final qEnd2 = qEnd - 1;
       while (q < qEnd2) {
         final d0 = dst64[q];
@@ -1759,6 +2229,7 @@ class FtScanlineRasterizer {
     }
   }
 
+  @pragma('vm:prefer-inline')
   static int _calcCoverage(int area, bool evenOdd) {
     var cov = _asr(area, 9);
     if (cov < 0) cov = -cov;
