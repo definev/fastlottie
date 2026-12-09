@@ -2557,7 +2557,7 @@ void _renderStyleInto(
   if (a == 0) return;
   final retainStyle =
       ws.retainCoverage && stableTransform && style.hasStaticCoverage;
-  final retainLoop = ws.retainCoverage && !retainStyle;
+  final retainLoop = ws.retainLoopCoverage && !retainStyle;
   final loopFrameKey = style.hasStaticCoverage ? 0.0 : frame;
   var spans = retainStyle
       ? ws._retained(

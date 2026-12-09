@@ -11,17 +11,27 @@ class RasterWorkspace {
     this.initialHeight = 256,
     bool preferNative = true,
     this.retainCoverage = true,
+    this.retainLoopCoverage = false,
+    int? loopCoverageByteBudget,
     this.fuseFillTransforms = defaultFuseFillTransforms,
     bool nativeStroke = true,
   }) : preferNative = preferNative && isSimdSupported,
+       _loopCoverageBudgetOverride = loopCoverageByteBudget == null
+           ? null
+           : math.max(0, loopCoverageByteBudget),
+       _loopCoverageBudget = loopCoverageByteBudget == null
+           ? 4 * 1024 * 1024
+           : math.max(0, loopCoverageByteBudget),
        _nativeStroke = nativeStroke && preferNative && !_isWeb;
 
-  int get retainedCoverageBytes => _coverageBytes;
+  int get retainedCoverageBytes => _coverageBytes + _loopCoverageBytes;
+  int get retainedLoopCoverageBytes => _loopCoverageBytes;
+  int get retainedLoopCoverageEntries => _loopCoverageCount;
 
   /// Retained entries across all scenes sharing this workspace.
   ({int coverage, int paths, int trimMetrics, int gradientLuts})
   get retainedCacheEntries => (
-    coverage: _coverage.length,
+    coverage: _coverage.length + _loopCoverageCount,
     paths: _staticPaths.length,
     trimMetrics: _staticTrimMetrics.length,
     gradientLuts: _staticGradientLuts.length,
@@ -34,6 +44,8 @@ class RasterWorkspace {
   final int initialHeight;
   final bool preferNative;
   final bool retainCoverage;
+  final bool retainLoopCoverage;
+  final int? _loopCoverageBudgetOverride;
   final bool fuseFillTransforms;
   int borrowedCoverageDraws = 0, copiedCoverageDraws = 0;
   int fusedFillDraws = 0;
@@ -51,21 +63,23 @@ class RasterWorkspace {
   final _loopCoverage = <int, List<_LoopCoverageEntry>>{};
   int _loopCoverageBytes = 0;
   int _loopCoverageCount = 0;
-  int _loopCoverageBudget = 4 * 1024 * 1024;
+  int _loopCoverageBudget;
   bool _loopCoverageFrozen = false;
   final _retiredCoverageSpans = <RleSpans>[];
   int _coverageBytes = 0;
   _Compiler? _renderingScene;
 
   bool get _canInsertLoopCoverage =>
-      retainCoverage &&
+      retainLoopCoverage &&
+      _loopCoverageBudget > 0 &&
       !_loopCoverageFrozen &&
       _loopCoverageCount < _loopCoverageEntryLimit;
 
   void _configureLoopCoverageBudget(int framePixels) {
-    _loopCoverageBudget = framePixels <= _smallFramePixels
-        ? 4 * 1024 * 1024
-        : 2 * 1024 * 1024;
+    if (!retainLoopCoverage) return;
+    _loopCoverageBudget =
+        _loopCoverageBudgetOverride ??
+        (framePixels <= _smallFramePixels ? 4 * 1024 * 1024 : 2 * 1024 * 1024);
   }
 
   static int _loopCoverageHash(
@@ -164,7 +178,7 @@ class RasterWorkspace {
     RleSpans spans,
   ) {
     if (_loopCoverageFrozen) return;
-    final bytes = 112 + spans.spanCount * 8;
+    final bytes = 192 + spans.spanCount * 8;
     if (bytes > _loopCoverageEntryMaxBytes) return;
     if (_loopCoverageBytes + bytes > _loopCoverageBudget ||
         _loopCoverageCount >= _loopCoverageEntryLimit) {

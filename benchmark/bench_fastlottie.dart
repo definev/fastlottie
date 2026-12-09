@@ -205,6 +205,7 @@ void main(List<String> args) {
         initialHeight: size,
         preferNative: preferNative,
         retainCoverage: retainCoverage,
+        retainLoopCoverage: retainCoverage,
         nativeStroke: preferNative,
       );
 

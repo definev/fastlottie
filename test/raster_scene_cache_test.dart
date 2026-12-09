@@ -109,4 +109,76 @@ void main() {
       });
     }
   }
+
+  test('loop coverage cache is opt-in, budgeted, accounted, and released', () {
+    final document = scene([
+      {
+        'ty': 'gr',
+        'it': [
+          line(128),
+          line(192),
+          stroke(),
+          trim(constant(0), animated(20, 90), constant(0), mode: 2),
+        ],
+      },
+    ]);
+    final first = RasterScene.compile(document, const FastLottieOptions());
+    final second = first.fork();
+
+    final defaultWs = RasterWorkspace(preferNative: false);
+    final loopWs = RasterWorkspace(
+      preferNative: false,
+      retainLoopCoverage: true,
+      loopCoverageByteBudget: 64 * 1024,
+    );
+    final defaultPixels = NativePixelBuffer(128 * 128);
+    final loopPixels = NativePixelBuffer(128 * 128);
+    addTearDown(defaultWs.dispose);
+    addTearDown(loopWs.dispose);
+    addTearDown(defaultPixels.dispose);
+    addTearDown(loopPixels.dispose);
+
+    // Default workspace keeps animated loop coverage disabled (0 bytes).
+    for (var f = 0; f < 6; f++) {
+      renderSceneSoftware(
+        first,
+        f.toDouble(),
+        defaultPixels,
+        128,
+        128,
+        defaultWs,
+      );
+    }
+    expect(defaultWs.retainedLoopCoverageBytes, 0);
+    expect(defaultWs.retainedLoopCoverageEntries, 0);
+
+    // Opt-in loop coverage caches animated frames, counts bytes, and matches pixels.
+    for (var f = 0; f < 6; f++) {
+      renderSceneSoftware(first, f.toDouble(), loopPixels, 128, 128, loopWs);
+    }
+    expect(loopWs.retainedLoopCoverageEntries, greaterThan(0));
+    expect(loopWs.retainedLoopCoverageBytes, greaterThan(0));
+    expect(loopWs.retainedLoopCoverageBytes, lessThanOrEqualTo(64 * 1024));
+    expect(
+      loopWs.retainedCoverageBytes,
+      greaterThanOrEqualTo(loopWs.retainedLoopCoverageBytes),
+    );
+
+    // Replay hits loop cache and matches uncached reference pixels.
+    renderSceneSoftware(first, 3, defaultPixels, 128, 128, defaultWs);
+    renderSceneSoftware(first, 3, loopPixels, 128, 128, loopWs);
+    expect(loopPixels.typedList, defaultPixels.typedList);
+
+    // Per-scene release removes only that scene's loop entries.
+    renderSceneSoftware(second, 3, loopPixels, 128, 128, loopWs);
+    final bothBytes = loopWs.retainedLoopCoverageBytes;
+    loopWs.releaseScene(first);
+    expect(loopWs.retainedLoopCoverageBytes, lessThan(bothBytes));
+    expect(loopWs.retainedLoopCoverageBytes, greaterThan(0));
+
+    loopWs.releaseScene(second);
+    expect(loopWs.retainedLoopCoverageBytes, 0);
+    expect(loopWs.retainedLoopCoverageEntries, 0);
+    expect(loopWs.retainedCoverageBytes, 0);
+  });
 }
