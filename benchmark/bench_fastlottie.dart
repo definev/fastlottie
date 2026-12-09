@@ -102,6 +102,8 @@ void main(List<String> args) {
   var verifySize = 256;
   var mode = 'ffi';
   var retainCoverage = false;
+  var temporalTiles = true;
+  var consecutive = false;
   var dumpDir = '';
 
   for (final arg in args) {
@@ -122,6 +124,10 @@ void main(List<String> args) {
     } else if (arg.startsWith('--retain-coverage=')) {
       retainCoverage =
           int.parse(arg.substring('--retain-coverage='.length)) != 0;
+    } else if (arg.startsWith('--temporal-tiles=')) {
+      temporalTiles = int.parse(arg.substring('--temporal-tiles='.length)) != 0;
+    } else if (arg.startsWith('--consecutive=')) {
+      consecutive = int.parse(arg.substring('--consecutive='.length)) != 0;
     } else if (arg.startsWith('--dump-dir=')) {
       dumpDir = arg.substring('--dump-dir='.length);
     }
@@ -184,6 +190,8 @@ void main(List<String> args) {
         preferNative: preferNative,
         retainCoverage: false,
         nativeStroke: preferNative,
+        temporalTiles: temporalTiles,
+        temporalReuseDst: temporalTiles,
       );
       final vf = activeScene.start + fx.verifyFrame.clamp(0, maxOffset);
       renderSceneSoftware(activeScene, vf, vpix, verifySize, verifySize, vws);
@@ -207,12 +215,24 @@ void main(List<String> args) {
         retainCoverage: retainCoverage,
         retainLoopCoverage: retainCoverage,
         nativeStroke: preferNative,
+        temporalTiles: temporalTiles,
+        temporalReuseDst: temporalTiles,
       );
 
-      final frameValues = List<double>.generate(
-        fx.frames.length,
-        (i) => activeScene.start + fx.frames[i].clamp(0, maxOffset),
-      );
+      final List<double> frameValues;
+      if (consecutive) {
+        final consecCount = math.min(totalFrames, fx.frames.length);
+        final consecStart = totalFrames > consecCount ? (totalFrames ~/ 4) : 0;
+        frameValues = List<double>.generate(
+          consecCount,
+          (i) => activeScene.start + (consecStart + i).clamp(0, maxOffset),
+        );
+      } else {
+        frameValues = List<double>.generate(
+          fx.frames.length,
+          (i) => activeScene.start + fx.frames[i].clamp(0, maxOffset),
+        );
+      }
 
       // Warmup
       for (var w = 0; w < warmup; w++) {

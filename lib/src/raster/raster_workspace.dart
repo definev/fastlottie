@@ -15,7 +15,11 @@ class RasterWorkspace {
     int? loopCoverageByteBudget,
     this.fuseFillTransforms = defaultFuseFillTransforms,
     bool nativeStroke = true,
+    bool temporalTiles = true,
+    this.temporalReuseDst = false,
   }) : preferNative = preferNative && isSimdSupported,
+       temporalTiles =
+           temporalTiles && preferNative && isSimdSupported && !_isWeb,
        _loopCoverageBudgetOverride = loopCoverageByteBudget == null
            ? null
            : math.max(0, loopCoverageByteBudget),
@@ -47,12 +51,29 @@ class RasterWorkspace {
   final bool retainLoopCoverage;
   final int? _loopCoverageBudgetOverride;
   final bool fuseFillTransforms;
+  final bool temporalTiles;
+  final bool temporalReuseDst;
+  RasterProfiler? profiler;
   int borrowedCoverageDraws = 0, copiedCoverageDraws = 0;
   int fusedFillDraws = 0;
   int fusedNativeSolidDraws = 0;
   int nativeMatteComposites = 0;
   NativeCoverageWorkspace? _nativeCoverage;
+  NativeTileEngine? _tileEngine;
   bool _triedNative = false;
+  bool _triedTile = false;
+  bool _tileActive = false;
+  bool _tileHasBackdrop = false;
+  bool _tileDirtyMid = false;
+  NativePixelBuffer? _tileDst;
+  int _tileStride = 0;
+  int _tileW = 0;
+  int _tileH = 0;
+  _Compiler? _lastTileScene;
+  NativePixelBuffer? _lastTileDst;
+  int _lastTileStride = 0;
+  int _lastTileW = 0;
+  int _lastTileH = 0;
   bool _usedLargeNativeGeometry = false;
   static const _coverageByteBudget = 1024 * 1024;
   static const _coverageEntryLimit = 256;
@@ -266,6 +287,308 @@ class RasterWorkspace {
     return _nativeCoverage;
   }
 
+  NativeTileEngine? get _tile {
+    if (!_triedTile && temporalTiles) {
+      _triedTile = true;
+      _tileEngine = NativeTileEngine.tryCreate(_native);
+    }
+    return _tileEngine;
+  }
+
+  void _invalidateTileTemporal() {
+    _tileEngine?.invalidateTemporal();
+    _lastTileScene = null;
+    _lastTileDst = null;
+    _lastTileStride = 0;
+    _lastTileW = 0;
+    _lastTileH = 0;
+  }
+
+  void _flushTilesMidFrame() {
+    if (!_tileActive) return;
+    final tile = _tileEngine;
+    final dst = _tileDst;
+    if (tile == null || dst == null) return;
+    final prof = fastlottieProfileEnabled ? profiler : null;
+    final t0 = fastlottieProfileEnabled && prof != null && prof.measureTiming
+        ? prof.nowTicks()
+        : 0;
+    tile.flush(
+      dst,
+      0,
+      0,
+      _tileStride,
+      loadBackdrop: _tileHasBackdrop,
+      isFinal: false,
+    );
+    if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+      prof.ffiSolidTicks += prof.nowTicks() - t0;
+    }
+    _tileHasBackdrop = true;
+    _tileDirtyMid = true;
+  }
+
+  void _flushTilesFinal() {
+    if (!_tileActive) return;
+    final tile = _tileEngine;
+    final dst = _tileDst;
+    _tileActive = false;
+    _tileDst = null;
+    if (tile == null || dst == null) return;
+    final prof = fastlottieProfileEnabled ? profiler : null;
+    final t0 = fastlottieProfileEnabled && prof != null && prof.measureTiming
+        ? prof.nowTicks()
+        : 0;
+    tile.flush(
+      dst,
+      0,
+      0,
+      _tileStride,
+      loadBackdrop: _tileHasBackdrop,
+      isFinal: !_tileDirtyMid,
+    );
+    if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+      prof.ffiSolidTicks += prof.nowTicks() - t0;
+    }
+    if (_tileDirtyMid) {
+      tile.invalidateTemporal();
+    }
+  }
+
+  bool _tilePushPolyXform(
+    PolyPath localPath,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    bool evenOdd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int color,
+  ) {
+    final tile = _tileEngine;
+    if (tile == null || localPath.contourCount == 0 || color == 0) {
+      return false;
+    }
+    final res = tile.pushPolyXform(
+      localPath.vx,
+      localPath.vy,
+      localPath.contourStart,
+      localPath.contourEnd,
+      localPath.vertexCount,
+      localPath.contourCount,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      x0,
+      y0,
+      x1,
+      y1,
+      evenOdd,
+      color,
+    );
+    if (res < 0) return false;
+    if (fastlottieTelemetryEnabled) {
+      if ((x1 - x0) <= 384 && (y1 - y0) <= 384) {
+        borrowedCoverageDraws++;
+      } else {
+        copiedCoverageDraws++;
+      }
+      fusedNativeSolidDraws++;
+    }
+    return true;
+  }
+
+  bool _tilePushBezier(
+    Float32List pts,
+    int count,
+    bool closingCurve,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    double flatnessSq,
+    bool evenOdd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int color,
+  ) {
+    final tile = _tileEngine;
+    if (tile == null || color == 0) return false;
+    final res = tile.pushBezier(
+      pts,
+      count,
+      closingCurve,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      flatnessSq,
+      evenOdd,
+      x0,
+      y0,
+      x1,
+      y1,
+      color,
+    );
+    if (res < 0) return false;
+    if (fastlottieTelemetryEnabled) {
+      if ((x1 - x0) <= 384 && (y1 - y0) <= 384) {
+        borrowedCoverageDraws++;
+      } else {
+        copiedCoverageDraws++;
+      }
+      fusedFillDraws++;
+      fusedNativeSolidDraws++;
+    }
+    return true;
+  }
+
+  bool _tilePushPoly(
+    PolyPath path,
+    bool evenOdd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int color,
+  ) {
+    final tile = _tileEngine;
+    if (tile == null || color == 0) return false;
+    if (path.vertexCount > 4096 || path.contourCount > 256) {
+      _usedLargeNativeGeometry = true;
+    }
+    final res = tile.pushPoly(
+      path.vx,
+      path.vy,
+      path.contourStart,
+      path.contourEnd,
+      path.vertexCount,
+      path.contourCount,
+      x0,
+      y0,
+      x1,
+      y1,
+      evenOdd,
+      color,
+    );
+    if (res < 0) return false;
+    if (fastlottieTelemetryEnabled) {
+      if ((x1 - x0) <= 384 && (y1 - y0) <= 384) {
+        borrowedCoverageDraws++;
+      } else {
+        copiedCoverageDraws++;
+      }
+      fusedNativeSolidDraws++;
+    }
+    return true;
+  }
+
+  bool _tilePushStroke(
+    PolyPath localPath,
+    double hw,
+    int cap,
+    int join,
+    double miter,
+    double flatness,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int color,
+  ) {
+    final tile = _tileEngine;
+    if (tile == null ||
+        !_nativeStroke ||
+        color == 0 ||
+        localPath.vertexCount == 0 ||
+        localPath.vertexCount > nativeStrokePointLimit ||
+        localPath.contourCount == 0 ||
+        localPath.contourCount > nativeStrokeContourLimit) {
+      return false;
+    }
+    final scratch = (_strokeScratch._native ??= Float64Scratch()).ensure(
+      localPath.vertexCount * 4,
+    );
+    final out = _strokePoly..clear();
+    out.ensureContourCapacity(localPath.contourCount * 2);
+    while (true) {
+      final vCap = out.vx.length < nativeStrokeOutputLimit
+          ? out.vx.length
+          : nativeStrokeOutputLimit;
+      final cCap = out.contourStart.length < 256
+          ? out.contourStart.length
+          : 256;
+      final res = tile.pushStroke(
+        localPath.vx,
+        localPath.vy,
+        localPath.vertexCount,
+        localPath.contourStart,
+        localPath.contourEnd,
+        localPath.contourClosed,
+        localPath.contourCount,
+        hw,
+        cap,
+        join,
+        miter,
+        flatness,
+        scratch,
+        out.vx,
+        out.vy,
+        vCap,
+        out.contourStart,
+        out.contourEnd,
+        cCap,
+        ma,
+        mb,
+        mc,
+        md,
+        mtx,
+        mty,
+        x0,
+        y0,
+        x1,
+        y1,
+        color,
+      );
+      if (res >= 0) {
+        if (fastlottieTelemetryEnabled) {
+          recordNativeStrokeCall();
+          if ((x1 - x0) <= 384 && (y1 - y0) <= 384) {
+            borrowedCoverageDraws++;
+          } else {
+            copiedCoverageDraws++;
+          }
+          fusedNativeSolidDraws++;
+        }
+        return true;
+      }
+      if (res != -1 || out.vx.length >= nativeStrokeOutputLimit) {
+        return false;
+      }
+      out.ensureVertexCapacity(out.vx.length + 1);
+    }
+  }
+
   void _rasterize(
     PolyPath path,
     bool evenOdd,
@@ -310,6 +633,10 @@ class RasterWorkspace {
           ..maxY = bounds[3];
         return;
       }
+    }
+    if (fastlottieProfileEnabled) {
+      final p = profiler;
+      if (p != null && p.analyzeStructure) p.dartScanlineFallbacks++;
     }
     (_scanline ??= FtScanlineRasterizer(
       initialHeight,
@@ -488,6 +815,102 @@ class RasterWorkspace {
       fusedNativeSolidDraws++;
     }
     return true;
+  }
+
+  bool _strokeFillSolid(
+    PolyPath localPath,
+    double hw,
+    int cap,
+    int join,
+    double miter,
+    double flatness,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    NativePixelBuffer dst,
+    int originX,
+    int originY,
+    int stride,
+    int color,
+  ) {
+    final native = _native;
+    if (native == null ||
+        !_nativeStroke ||
+        color == 0 ||
+        localPath.vertexCount == 0 ||
+        localPath.vertexCount > nativeStrokePointLimit ||
+        localPath.contourCount == 0 ||
+        localPath.contourCount > nativeStrokeContourLimit) {
+      return false;
+    }
+    final scratch = (_strokeScratch._native ??= Float64Scratch()).ensure(
+      localPath.vertexCount * 4,
+    );
+    final out = _strokePoly..clear();
+    out.ensureContourCapacity(localPath.contourCount * 2);
+    final borrowed = fastlottieTelemetryEnabled ? native.borrowedDraws : 0;
+    while (true) {
+      final vCap = out.vx.length < nativeStrokeOutputLimit
+          ? out.vx.length
+          : nativeStrokeOutputLimit;
+      final cCap = out.contourStart.length < 256
+          ? out.contourStart.length
+          : 256;
+      final res = native.strokeFillSolid(
+        localPath.vx,
+        localPath.vy,
+        localPath.vertexCount,
+        localPath.contourStart,
+        localPath.contourEnd,
+        localPath.contourClosed,
+        localPath.contourCount,
+        hw,
+        cap,
+        join,
+        miter,
+        flatness,
+        scratch,
+        out.vx,
+        out.vy,
+        vCap,
+        out.contourStart,
+        out.contourEnd,
+        cCap,
+        ma,
+        mb,
+        mc,
+        md,
+        mtx,
+        mty,
+        x0,
+        y0,
+        x1,
+        y1,
+        dst,
+        originX,
+        originY,
+        stride,
+        color,
+      );
+      if (res >= 0) {
+        if (fastlottieTelemetryEnabled) {
+          borrowedCoverageDraws += native.borrowedDraws - borrowed;
+          fusedNativeSolidDraws++;
+        }
+        return true;
+      }
+      if (res != -1 || out.vx.length >= nativeStrokeOutputLimit) {
+        return false;
+      }
+      out.ensureVertexCapacity(out.vx.length + 1);
+    }
   }
 
   bool _rasterizeSolidDart(
@@ -934,6 +1357,9 @@ class RasterWorkspace {
   /// Ownership lives on bounded cache entries so eviction leaves no side index.
   void releaseScene(RasterScene scene) {
     final compiler = scene._compiler;
+    if (identical(_lastTileScene, compiler)) {
+      _invalidateTileTemporal();
+    }
     _clearTrimPrefixCache();
     _coverage.removeWhere((_, entry) {
       if (!identical(entry.scene, compiler)) return false;
@@ -979,6 +1405,7 @@ class RasterWorkspace {
   }
 
   void resetCaches() {
+    _invalidateTileTemporal();
     _clearTrimPrefixCache();
     _drainRetiredCoverageSpans();
     for (final entry in _coverage.values) {
@@ -1006,6 +1433,9 @@ class RasterWorkspace {
     _scratchGradientLut = null;
     _nativeCoverage?.release();
     _nativeCoverage = null;
+    _tileEngine?.dispose();
+    _tileEngine = null;
+    _triedTile = false;
     _rasterSpans?.dispose();
     _precompClipSpans?.dispose();
     _maskedSpans?.dispose();
@@ -1031,6 +1461,7 @@ class RasterWorkspace {
   void trimScratch({bool aggressive = false}) {
     _framePeakScratchPixels = 0;
     if (aggressive) {
+      _invalidateTileTemporal();
       _smallFrameStreak = 0;
       _usedLargeNativeGeometry = false;
     }

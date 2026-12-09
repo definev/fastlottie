@@ -723,6 +723,16 @@ external void _denseFree(ffi.Pointer<ffi.Void> p);
 )
 external void _denseTrim(ffi.Pointer<ffi.Void> p, int maxCells);
 
+@ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Int64>)>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_dense_set_profile',
+  isLeaf: true,
+)
+external void _denseSetProfile(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Int64> counters,
+);
+
 @ffi.Native<ffi.Int32 Function(ffi.Pointer<ffi.Void>, ffi.Int32, ffi.Int32)>(
   assetId: 'package:fastlottie/fastlottie_simd.dart',
   symbol: 'fl_dense_reserve',
@@ -1081,6 +1091,89 @@ external int _denseRaster(
   ffi.Pointer<ffi.Int32> bounds,
 );
 
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Int32,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Uint8>,
+    ffi.Int32,
+    ffi.Double,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Double,
+    ffi.Double,
+    ffi.Pointer<ffi.Double>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Int32,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Int32,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_stroke_xform_solid_borrowed',
+  isLeaf: true,
+)
+external int _strokeXformSolidBorrowed(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Float> sx,
+  ffi.Pointer<ffi.Float> sy,
+  int vertices,
+  ffi.Pointer<ffi.Int32> starts,
+  ffi.Pointer<ffi.Int32> ends,
+  ffi.Pointer<ffi.Uint8> closed,
+  int contours,
+  double hw,
+  int cap,
+  int join,
+  double miter,
+  double flatness,
+  ffi.Pointer<ffi.Double> scratch,
+  ffi.Pointer<ffi.Float> outX,
+  ffi.Pointer<ffi.Float> outY,
+  int vertexCapacity,
+  ffi.Pointer<ffi.Int32> outStarts,
+  ffi.Pointer<ffi.Int32> outEnds,
+  int contourCapacity,
+  double ma,
+  double mb,
+  double mc,
+  double md,
+  double mtx,
+  double mty,
+  int x0,
+  int y0,
+  int x1,
+  int y1,
+  ffi.Pointer<ffi.Uint32> dst,
+  int dstLen,
+  int originX,
+  int originY,
+  int stride,
+  int color,
+);
+
 class NativeCoverageWorkspace {
   NativeCoverageWorkspace._(this._state);
 
@@ -1110,6 +1203,28 @@ class NativeCoverageWorkspace {
   final ffi.Pointer<ffi.Void> _state;
   final _bounds = calloc<ffi.Int32>(4);
   late final bounds = _bounds.asTypedList(4);
+  ffi.Pointer<ffi.Int64> _profilePtr = ffi.nullptr;
+  Int64List? _profileCounters;
+
+  Int64List? enableProfile({bool timing = false, bool stats = false}) {
+    if (!fastlottieProfileEnabled) return null;
+    if (_profilePtr == ffi.nullptr) {
+      _profilePtr = calloc<ffi.Int64>(20);
+      _profileCounters = _profilePtr.asTypedList(20);
+    }
+    final c = _profileCounters!;
+    c.fillRange(0, c.length, 0);
+    c[0] = (timing ? 1 : 0) | (stats ? 2 : 0);
+    _denseSetProfile(_state, _profilePtr);
+    return c;
+  }
+
+  void disableProfile() {
+    if (_profilePtr != ffi.nullptr) {
+      _denseSetProfile(_state, ffi.nullptr);
+    }
+  }
+
   int _points = 0, _contours = 0, _peakCells = 0;
   int borrowedDraws = 0, copiedDraws = 0;
   int _borrowedCells = 0, _borrowedWords = 0;
@@ -1436,8 +1551,8 @@ class NativeCoverageWorkspace {
         y0 >= y1 ||
         x1 > 65535 ||
         y1 > 65535 ||
-        x1 - x0 > 384 ||
-        y1 - y0 > 384 ||
+        x1 - x0 > 512 ||
+        y1 - y0 > 512 ||
         stride <= 0 ||
         x0 < originX ||
         y0 < originY) {
@@ -1446,7 +1561,7 @@ class NativeCoverageWorkspace {
     final dstLen = dst.typedList.length;
     final cells = (x1 - x0) * (y1 - y0);
     if (cells > 262144 ||
-        nv * (x1 - x0 + y1 - y0 + 4) + cells > 196608 ||
+        nv * (x1 - x0 + y1 - y0 + 4) + cells > 524288 ||
         (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
       return -2;
     }
@@ -1552,7 +1667,7 @@ class NativeCoverageWorkspace {
       if (words > _borrowedWords) _borrowedWords = words;
     }
     final int res;
-    if (x1 - x0 <= 384 && y1 - y0 <= 384) {
+    if (x1 - x0 <= 512 && y1 - y0 <= 512) {
       res = _bezierFillSolidLeaf(
         _state,
         pts.address,
@@ -1613,6 +1728,138 @@ class NativeCoverageWorkspace {
     return res;
   }
 
+  int strokeFillSolid(
+    Float32List sx,
+    Float32List sy,
+    int vertices,
+    Int32List starts,
+    Int32List ends,
+    Uint8List closed,
+    int contours,
+    double hw,
+    int cap,
+    int join,
+    double miter,
+    double flatness,
+    Float64List scratch,
+    Float32List outX,
+    Float32List outY,
+    int vertexCapacity,
+    Int32List outStarts,
+    Int32List outEnds,
+    int contourCapacity,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    NativePixelBuffer dst,
+    int originX,
+    int originY,
+    int stride,
+    int color,
+  ) {
+    final target = dst.ptr;
+    if (target == null ||
+        vertices <= 0 ||
+        vertices > 1024 ||
+        contours <= 0 ||
+        contours > 128 ||
+        vertices > sx.length ||
+        vertices > sy.length ||
+        contours > starts.length ||
+        contours > ends.length ||
+        contours > closed.length ||
+        scratch.length < vertices * 4 ||
+        vertexCapacity <= 0 ||
+        vertexCapacity > 8192 ||
+        vertexCapacity > outX.length ||
+        vertexCapacity > outY.length ||
+        contourCapacity <= 0 ||
+        contourCapacity > 256 ||
+        contourCapacity > outStarts.length ||
+        contourCapacity > outEnds.length ||
+        x0 < 0 ||
+        y0 < 0 ||
+        x0 >= x1 ||
+        y0 >= y1 ||
+        x1 > 65535 ||
+        y1 > 65535 ||
+        x1 - x0 > 512 ||
+        y1 - y0 > 512 ||
+        stride <= 0 ||
+        x0 < originX ||
+        y0 < originY) {
+      return -2;
+    }
+    final dstLen = dst.typedList.length;
+    final cells = (x1 - x0) * (y1 - y0);
+    if (cells > 262144 ||
+        (y1 - 1 - originY) * stride + (x1 - originX) > dstLen) {
+      return -2;
+    }
+    if (cells > _peakCells) _peakCells = cells;
+    final words = ((x1 - x0 + 63) ~/ 64) * (y1 - y0);
+    final reserved = cells <= _borrowedCells && words <= _borrowedWords;
+    if (!reserved) {
+      if (_denseReserve(_state, x1 - x0, y1 - y0) == 0) {
+        if (fastlottieTelemetryEnabled) _kernelCalls++;
+        return -2;
+      }
+      if (fastlottieTelemetryEnabled) _kernelCalls++;
+      if (cells > _borrowedCells) _borrowedCells = cells;
+      if (words > _borrowedWords) _borrowedWords = words;
+    }
+    final res = _strokeXformSolidBorrowed(
+      _state,
+      sx.address,
+      sy.address,
+      vertices,
+      starts.address,
+      ends.address,
+      closed.address,
+      contours,
+      hw,
+      cap,
+      join,
+      miter,
+      flatness,
+      scratch.address,
+      outX.address,
+      outY.address,
+      vertexCapacity,
+      outStarts.address,
+      outEnds.address,
+      contourCapacity,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      x0,
+      y0,
+      x1,
+      y1,
+      target,
+      dstLen,
+      originX,
+      originY,
+      stride,
+      color,
+    );
+    if (fastlottieTelemetryEnabled) {
+      _kernelCalls++;
+      if (res >= 0) borrowedDraws++;
+    }
+    return res;
+  }
+
   void trimIfOversized() {
     const softCells = 256 * 256;
     if (_peakCells > softCells) {
@@ -1651,6 +1898,12 @@ class NativeCoverageWorkspace {
   }
 
   void dispose() {
+    if (_profilePtr != ffi.nullptr) {
+      _denseSetProfile(_state, ffi.nullptr);
+      calloc.free(_profilePtr);
+      _profilePtr = ffi.nullptr;
+      _profileCounters = null;
+    }
     _denseFree(_state);
     calloc.free(_bounds);
     if (_points > 0) {
@@ -1661,5 +1914,564 @@ class NativeCoverageWorkspace {
       malloc.free(_s);
       malloc.free(_e);
     }
+  }
+}
+
+@ffi.Native<ffi.Pointer<ffi.Void> Function()>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_new',
+)
+external ffi.Pointer<ffi.Void> _tileNew();
+
+@ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Void>)>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_free',
+)
+external void _tileFree(ffi.Pointer<ffi.Void> state);
+
+@ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Void>, ffi.Pointer<ffi.Int64>)>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_set_profile',
+  isLeaf: true,
+)
+external void _tileSetProfile(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Int64> counters,
+);
+
+@ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Void>)>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_invalidate_temporal',
+  isLeaf: true,
+)
+external void _tileInvalidateTemporal(ffi.Pointer<ffi.Void> state);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_begin_frame',
+  isLeaf: true,
+)
+external int _tileBeginFrame(
+  ffi.Pointer<ffi.Void> state,
+  int width,
+  int height,
+  int temporalMode,
+  int dstHasPrev,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_push_poly_xform',
+  isLeaf: true,
+)
+external int _tilePushPolyXform(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Float> x,
+  ffi.Pointer<ffi.Float> y,
+  ffi.Pointer<ffi.Int32> start,
+  ffi.Pointer<ffi.Int32> end,
+  int vertices,
+  int contours,
+  double ma,
+  double mb,
+  double mc,
+  double md,
+  double mtx,
+  double mty,
+  int x0,
+  int y0,
+  int x1,
+  int y1,
+  int odd,
+  int color,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_push_poly',
+  isLeaf: true,
+)
+external int _tilePushPoly(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Float> x,
+  ffi.Pointer<ffi.Float> y,
+  ffi.Pointer<ffi.Int32> start,
+  ffi.Pointer<ffi.Int32> end,
+  int vertices,
+  int contours,
+  int x0,
+  int y0,
+  int x1,
+  int y1,
+  int odd,
+  int color,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_push_bezier',
+  isLeaf: true,
+)
+external int _tilePushBezier(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Float> pts,
+  int count,
+  int closingCurve,
+  double ma,
+  double mb,
+  double mc,
+  double md,
+  double mtx,
+  double mty,
+  double flatnessSq,
+  int odd,
+  int x0,
+  int y0,
+  int x1,
+  int y1,
+  int color,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Int32,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Uint8>,
+    ffi.Int32,
+    ffi.Double,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Uint32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_push_stroke',
+  isLeaf: true,
+)
+external int _tilePushStroke(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Float> sx,
+  ffi.Pointer<ffi.Float> sy,
+  int vertices,
+  ffi.Pointer<ffi.Int32> starts,
+  ffi.Pointer<ffi.Int32> ends,
+  ffi.Pointer<ffi.Uint8> closed,
+  int contours,
+  double hw,
+  int cap,
+  int join,
+  double miter,
+  double flatness,
+  double ma,
+  double mb,
+  double mc,
+  double md,
+  double mtx,
+  double mty,
+  int x0,
+  int y0,
+  int x1,
+  int y1,
+  int color,
+);
+
+@ffi.Native<
+  ffi.Void Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_flush',
+  isLeaf: true,
+)
+external void _tileFlush(
+  ffi.Pointer<ffi.Void> denseState,
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Uint32> dst,
+  int dstLen,
+  int originX,
+  int originY,
+  int stride,
+  int loadBackdrop,
+  int isFinal,
+);
+
+class NativeTileEngine {
+  NativeTileEngine._(this._denseState, this._state);
+
+  static NativeTileEngine? tryCreate([NativeCoverageWorkspace? coverage]) {
+    if (!isSimdSupported || coverage == null) return null;
+    final state = _tileNew();
+    return state != ffi.nullptr
+        ? NativeTileEngine._(coverage._state, state)
+        : null;
+  }
+
+  final ffi.Pointer<ffi.Void> _denseState;
+  final ffi.Pointer<ffi.Void> _state;
+
+  void attachProfileFrom(NativeCoverageWorkspace? coverage) {
+    if (!fastlottieProfileEnabled) return;
+    _tileSetProfile(_state, coverage?._profilePtr ?? ffi.nullptr);
+  }
+
+  void detachProfile() {
+    if (!fastlottieProfileEnabled) return;
+    _tileSetProfile(_state, ffi.nullptr);
+  }
+
+  void invalidateTemporal() {
+    _tileInvalidateTemporal(_state);
+  }
+
+  bool beginFrame(
+    int width,
+    int height, {
+    required bool temporalMode,
+    required bool dstHasPrev,
+  }) =>
+      _tileBeginFrame(
+        _state,
+        width,
+        height,
+        temporalMode ? 1 : 0,
+        dstHasPrev ? 1 : 0,
+      ) !=
+      0;
+
+  int pushPolyXform(
+    Float32List vx,
+    Float32List vy,
+    Int32List s,
+    Int32List e,
+    int nv,
+    int nc,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    bool odd,
+    int color,
+  ) {
+    if (nv < 2 ||
+        nc <= 0 ||
+        nv > vx.length ||
+        nv > vy.length ||
+        nc > s.length ||
+        nc > e.length) {
+      return -2;
+    }
+    final res = _tilePushPolyXform(
+      _state,
+      vx.address,
+      vy.address,
+      s.address,
+      e.address,
+      nv,
+      nc,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      x0,
+      y0,
+      x1,
+      y1,
+      odd ? 1 : 0,
+      color,
+    );
+    if (fastlottieTelemetryEnabled) _kernelCalls++;
+    return res;
+  }
+
+  int pushPoly(
+    Float32List vx,
+    Float32List vy,
+    Int32List s,
+    Int32List e,
+    int nv,
+    int nc,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    bool odd,
+    int color,
+  ) {
+    if (nv < 2 ||
+        nc <= 0 ||
+        nv > vx.length ||
+        nv > vy.length ||
+        nc > s.length ||
+        nc > e.length) {
+      return -2;
+    }
+    final res = _tilePushPoly(
+      _state,
+      vx.address,
+      vy.address,
+      s.address,
+      e.address,
+      nv,
+      nc,
+      x0,
+      y0,
+      x1,
+      y1,
+      odd ? 1 : 0,
+      color,
+    );
+    if (fastlottieTelemetryEnabled) _kernelCalls++;
+    return res;
+  }
+
+  int pushBezier(
+    Float32List pts,
+    int count,
+    bool closingCurve,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    double flatnessSq,
+    bool odd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int color,
+  ) {
+    if (count <= 0 || count > 128 || count > pts.length ~/ 6) return -2;
+    final res = _tilePushBezier(
+      _state,
+      pts.address,
+      count,
+      closingCurve ? 1 : 0,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      flatnessSq,
+      odd ? 1 : 0,
+      x0,
+      y0,
+      x1,
+      y1,
+      color,
+    );
+    if (fastlottieTelemetryEnabled) _kernelCalls++;
+    return res;
+  }
+
+  int pushStroke(
+    Float32List sx,
+    Float32List sy,
+    int vertices,
+    Int32List starts,
+    Int32List ends,
+    Uint8List closed,
+    int contours,
+    double hw,
+    int cap,
+    int join,
+    double miter,
+    double flatness,
+    Float64List scratch,
+    Float32List outX,
+    Float32List outY,
+    int vertexCapacity,
+    Int32List outStarts,
+    Int32List outEnds,
+    int contourCapacity,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int color,
+  ) {
+    if (vertices <= 0 ||
+        vertices > 1024 ||
+        contours <= 0 ||
+        contours > 128 ||
+        vertices > sx.length ||
+        vertices > sy.length ||
+        contours > starts.length ||
+        contours > ends.length ||
+        contours > closed.length ||
+        scratch.length < vertices * 4 ||
+        vertexCapacity <= 0 ||
+        vertexCapacity > 8192 ||
+        vertexCapacity > outX.length ||
+        vertexCapacity > outY.length ||
+        contourCapacity <= 0 ||
+        contourCapacity > 256 ||
+        contourCapacity > outStarts.length ||
+        contourCapacity > outEnds.length) {
+      return -2;
+    }
+    final res = _tilePushStroke(
+      _state,
+      sx.address,
+      sy.address,
+      vertices,
+      starts.address,
+      ends.address,
+      closed.address,
+      contours,
+      hw,
+      cap,
+      join,
+      miter,
+      flatness,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      x0,
+      y0,
+      x1,
+      y1,
+      color,
+    );
+    if (fastlottieTelemetryEnabled) _kernelCalls++;
+    return res;
+  }
+
+  void flush(
+    NativePixelBuffer dst,
+    int originX,
+    int originY,
+    int stride, {
+    required bool loadBackdrop,
+    required bool isFinal,
+  }) {
+    final target = dst.ptr;
+    if (target == null) return;
+    _tileFlush(
+      _denseState,
+      _state,
+      target,
+      dst.typedList.length,
+      originX,
+      originY,
+      stride,
+      loadBackdrop ? 1 : 0,
+      isFinal ? 1 : 0,
+    );
+    if (fastlottieTelemetryEnabled) _kernelCalls++;
+  }
+
+  void dispose() {
+    _tileFree(_state);
   }
 }

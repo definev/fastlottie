@@ -11,6 +11,7 @@ final cLibrary = CLibrary(
     ..._cSources,
     'native/fastlottie_cache.c',
     'native/fastlottie_geometry.c',
+    'native/fastlottie_tile.c',
   ],
   optimizationLevel: OptimizationLevel.o3,
 );

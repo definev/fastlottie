@@ -36,6 +36,7 @@ class FastLottieSoftwareSession {
          loopCoverageByteBudget: loopCoverageByteBudget,
          fuseFillTransforms: fuseFillTransforms,
          nativeStroke: nativeStroke,
+         temporalReuseDst: true,
        ),
        _scene = usePreparedScene
            ? composition.takeScene()

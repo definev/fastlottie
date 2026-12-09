@@ -123,10 +123,20 @@ FL_EXPORT void fastlottie_fill_solid_spans_v2(
 
         if (sa == 255) {
             int32_t p = 0;
-#if defined(__ARM_NEON)
-            uint32x4_t val4 = vdupq_n_u32(effSrc);
-            for (; p <= len - 4; p += 4) {
-                vst1q_u32(row + p, val4);
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+            if (len >= 4) {
+                uint32x4_t val4 = vdupq_n_u32(effSrc);
+                for (; p <= len - 16; p += 16) {
+                    vst1q_u32(row + p + 0, val4);
+                    vst1q_u32(row + p + 4, val4);
+                    vst1q_u32(row + p + 8, val4);
+                    vst1q_u32(row + p + 12, val4);
+                }
+                for (; p <= len - 4; p += 4) {
+                    vst1q_u32(row + p, val4);
+                }
+                vst1q_u32(row + len - 4, val4);
+                continue;
             }
 #elif defined(__SSE2__) || defined(_M_X64)
             __m128i val4 = _mm_set1_epi32((int)effSrc);
@@ -1153,8 +1163,18 @@ static inline void gradient_fill_solid_run(uint32_t* row, int len, uint32_t effS
     if (sa == 255) {
         int p = 0;
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-        uint32x4_t val4 = vdupq_n_u32(effSrc);
-        for (; p <= len - 4; p += 4) vst1q_u32(row + p, val4);
+        if (len >= 4) {
+            uint32x4_t val4 = vdupq_n_u32(effSrc);
+            for (; p <= len - 16; p += 16) {
+                vst1q_u32(row + p + 0, val4);
+                vst1q_u32(row + p + 4, val4);
+                vst1q_u32(row + p + 8, val4);
+                vst1q_u32(row + p + 12, val4);
+            }
+            for (; p <= len - 4; p += 4) vst1q_u32(row + p, val4);
+            vst1q_u32(row + len - 4, val4);
+            return;
+        }
 #elif defined(__SSE2__) || defined(_M_X64)
         __m128i val4 = _mm_set1_epi32((int)effSrc);
         for (; p <= len - 4; p += 4) _mm_storeu_si128((__m128i*)(row + p), val4);
@@ -1171,6 +1191,20 @@ static inline void gradient_fill_solid_run(uint32_t* row, int len, uint32_t effS
             uint8x16_t s16 = vreinterpretq_u8_u32(vdupq_n_u32(effSrc));
             uint8x8_t ia8 = vdup_n_u8((uint8_t)ia);
             uint16x8_t c128 = vdupq_n_u16(128);
+            for (; p <= len - 8; p += 8) {
+                uint8x16_t d0 = vld1q_u8((const uint8_t*)(row + p));
+                uint8x16_t d1 = vld1q_u8((const uint8_t*)(row + p + 4));
+                uint16x8_t p0lo = vmlal_u8(c128, vget_low_u8(d0), ia8);
+                uint16x8_t p0hi = vmlal_u8(c128, vget_high_u8(d0), ia8);
+                uint16x8_t p1lo = vmlal_u8(c128, vget_low_u8(d1), ia8);
+                uint16x8_t p1hi = vmlal_u8(c128, vget_high_u8(d1), ia8);
+                uint8x8_t r0lo = vshrn_n_u16(vaddq_u16(p0lo, vshrq_n_u16(p0lo, 8)), 8);
+                uint8x8_t r0hi = vshrn_n_u16(vaddq_u16(p0hi, vshrq_n_u16(p0hi, 8)), 8);
+                uint8x8_t r1lo = vshrn_n_u16(vaddq_u16(p1lo, vshrq_n_u16(p1lo, 8)), 8);
+                uint8x8_t r1hi = vshrn_n_u16(vaddq_u16(p1hi, vshrq_n_u16(p1hi, 8)), 8);
+                vst1q_u8((uint8_t*)(row + p), vaddq_u8(s16, vcombine_u8(r0lo, r0hi)));
+                vst1q_u8((uint8_t*)(row + p + 4), vaddq_u8(s16, vcombine_u8(r1lo, r1hi)));
+            }
             for (; p <= len - 4; p += 4) {
                 uint8x16_t d16 = vld1q_u8((const uint8_t*)(row + p));
                 uint16x8_t prod_lo = vmlal_u8(c128, vget_low_u8(d16), ia8);
@@ -1312,6 +1346,22 @@ static FL_ALWAYS_INLINE void gradient_store4_src_over_scaled(
 #endif
 }
 
+static inline int fl_lut_is_opaque(const uint32_t* lut) {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+    uint32x4_t acc0 = vdupq_n_u32(0xFF000000U);
+    uint32x4_t acc1 = acc0;
+    for (int i = 0; i < 1024; i += 8) {
+        acc0 = vandq_u32(acc0, vld1q_u32(lut + i));
+        acc1 = vandq_u32(acc1, vld1q_u32(lut + i + 4));
+    }
+    return vminvq_u32(vandq_u32(acc0, acc1)) >= 0xFF000000U;
+#else
+    uint32_t acc = 0xFF000000U;
+    for (int i = 0; i < 1024; ++i) acc &= lut[i];
+    return acc >= 0xFF000000U;
+#endif
+}
+
 static void gradient_linear_src_over(
     uint32_t* dst, int32_t dst_len, int32_t ox, int32_t oy, int32_t stride,
     const int32_t* spans, int32_t count, const uint32_t* lut,
@@ -1332,6 +1382,7 @@ static void gradient_linear_src_over(
     const double inv_len_sq = 1.0 / len_sq;
     const double dtx = (ia * gx + ib * gy) * inv_len_sq;
     const int full_opacity = (opacity == 255);
+    const int opaque_lut = full_opacity && fl_lut_is_opaque(lut);
     const uint32_t c_lo_base = full_opacity ? lut[0] : scale_premul_255(lut[0], opacity);
     const uint32_t c_hi_base = full_opacity ? lut[1023] : scale_premul_255(lut[1023], opacity);
 
@@ -1348,20 +1399,70 @@ static void gradient_linear_src_over(
         const double ly = ib * px + id * py + ity;
         double t = ((lx - sx) * gx + (ly - sy) * gy) * inv_len_sq;
 
+        // Vertical/constant linear gradient: entire span shares exact same t!
+        if (dtx == 0.0) {
+            uint32_t eff = lut[gradient_index(t)];
+            if (!full_opacity) eff = scale_premul_255(eff, opacity);
+            if (cov != 256) eff = scale_premul(eff, cov);
+            gradient_fill_solid_run(row, len, eff);
+            continue;
+        }
         // Entire span stays clamped at an endpoint: fill as a solid run.
-        if (t <= 0.0 && dtx <= 0.0) {
+        if (t <= 0.0 && dtx < 0.0) {
             const uint32_t eff = (cov == 256) ? c_lo_base : scale_premul(c_lo_base, cov);
             gradient_fill_solid_run(row, len, eff);
             continue;
         }
-        if (t >= 1.0 && dtx >= 0.0) {
+        if (t >= 1.0 && dtx > 0.0) {
             const uint32_t eff = (cov == 256) ? c_hi_base : scale_premul(c_hi_base, cov);
             gradient_fill_solid_run(row, len, eff);
             continue;
         }
 
         int j = 0;
-        if (full_opacity && cov == 256) {
+        if (opaque_lut && cov == 256) {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+            const float64x2_t v1023 = vdupq_n_f64(1023.0);
+            const float64x2_t vhalf = vdupq_n_f64(0.5);
+#endif
+            for (; j <= len - 4; j += 4) {
+                const double t0 = t;
+                const double t1 = t0 + dtx;
+                const double t2 = t1 + dtx;
+                const double t3 = t2 + dtx;
+                t = t3 + dtx;
+                if (t0 > 0.0 && t0 < 1.0 && t3 > 0.0 && t3 < 1.0) {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+                    const float64x2_t vt01 = {t0, t1};
+                    const float64x2_t vt23 = {t2, t3};
+                    const int64x2_t vi01 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt01, v1023), vhalf));
+                    const int64x2_t vi23 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt23, v1023), vhalf));
+                    row[j + 0] = lut[(int)vgetq_lane_s64(vi01, 0)];
+                    row[j + 1] = lut[(int)vgetq_lane_s64(vi01, 1)];
+                    row[j + 2] = lut[(int)vgetq_lane_s64(vi23, 0)];
+                    row[j + 3] = lut[(int)vgetq_lane_s64(vi23, 1)];
+#else
+                    row[j + 0] = lut[(int)(t0 * 1023.0 + 0.5)];
+                    row[j + 1] = lut[(int)(t1 * 1023.0 + 0.5)];
+                    row[j + 2] = lut[(int)(t2 * 1023.0 + 0.5)];
+                    row[j + 3] = lut[(int)(t3 * 1023.0 + 0.5)];
+#endif
+                } else {
+                    row[j + 0] = lut[gradient_index(t0)];
+                    row[j + 1] = lut[gradient_index(t1)];
+                    row[j + 2] = lut[gradient_index(t2)];
+                    row[j + 3] = lut[gradient_index(t3)];
+                }
+            }
+            for (; j < len; ++j) {
+                row[j] = lut[gradient_index(t)];
+                t += dtx;
+            }
+        } else if (full_opacity && cov == 256) {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+            const float64x2_t v1023 = vdupq_n_f64(1023.0);
+            const float64x2_t vhalf = vdupq_n_f64(0.5);
+#endif
             for (; j <= len - 4; j += 4) {
                 const double t0 = t;
                 const double t1 = t0 + dtx;
@@ -1370,10 +1471,21 @@ static void gradient_linear_src_over(
                 t = t3 + dtx;
                 int i0, i1, i2, i3;
                 if (t0 > 0.0 && t0 < 1.0 && t3 > 0.0 && t3 < 1.0) {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+                    const float64x2_t vt01 = {t0, t1};
+                    const float64x2_t vt23 = {t2, t3};
+                    const int64x2_t vi01 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt01, v1023), vhalf));
+                    const int64x2_t vi23 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(vt23, v1023), vhalf));
+                    i0 = (int)vgetq_lane_s64(vi01, 0);
+                    i1 = (int)vgetq_lane_s64(vi01, 1);
+                    i2 = (int)vgetq_lane_s64(vi23, 0);
+                    i3 = (int)vgetq_lane_s64(vi23, 1);
+#else
                     i0 = (int)(t0 * 1023.0 + 0.5);
                     i1 = (int)(t1 * 1023.0 + 0.5);
                     i2 = (int)(t2 * 1023.0 + 0.5);
                     i3 = (int)(t3 * 1023.0 + 0.5);
+#endif
                 } else {
                     i0 = gradient_index(t0);
                     i1 = gradient_index(t1);
@@ -1467,6 +1579,7 @@ static void gradient_radial_src_over(
     const double nitx = (itx - sx) * inv;
     const double nity = (ity - sy) * inv;
     const int full_opacity = (opacity == 255);
+    const int opaque_lut = full_opacity && fl_lut_is_opaque(lut);
     const uint32_t c_end_raw = lut[1023];
 
     for (int i = 0; i < count * 2; i += 2) {
@@ -1483,7 +1596,108 @@ static void gradient_radial_src_over(
         const int vector_end = len & ~3;
         int j = 0;
 
-        if (full_opacity && cov == 256) {
+        if (opaque_lut && cov == 256) {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+            const float32x4_t v1f = vdupq_n_f32(1.0f);
+            const float64x2_t v1023 = vdupq_n_f64(1023.0);
+            const float64x2_t vhalf = vdupq_n_f64(0.5);
+            const uint32x4_t vend4 = vdupq_n_u32(c_end_raw);
+            for (; j < vector_end; j += 4) {
+                const double dx0 = dx, dy0 = dy;
+                const double dx1 = dx0 + nia, dy1 = dy0 + nib;
+                const double dx2 = dx1 + nia, dy2 = dy1 + nib;
+                const double dx3 = dx2 + nia, dy3 = dy2 + nib;
+                dx = dx3 + nia; dy = dy3 + nib;
+                const float64x2_t vdx01 = {dx0, dx1}, vdy01 = {dy0, dy1};
+                const float64x2_t vdx23 = {dx2, dx3}, vdy23 = {dy2, dy3};
+                const float64x2_t vs01 = vaddq_f64(vmulq_f64(vdx01, vdx01), vmulq_f64(vdy01, vdy01));
+                const float64x2_t vs23 = vaddq_f64(vmulq_f64(vdx23, vdx23), vmulq_f64(vdy23, vdy23));
+                if (vgetq_lane_f64(vs01, 0) >= 1.0 && vgetq_lane_f64(vs01, 1) >= 1.0 &&
+                    vgetq_lane_f64(vs23, 0) >= 1.0 && vgetq_lane_f64(vs23, 1) >= 1.0) {
+                    vst1q_u32(row + j, vend4);
+                } else {
+                    const float32x4_t q4 = vcvt_high_f32_f64(vcvt_f32_f64(vs01), vs23);
+                    const float32x4_t t4 = vsqrtq_f32(q4);
+                    const float32x4_t tc = vbslq_f32(vcltq_f32(t4, v1f), t4, v1f);
+                    const float64x2_t d01 = vcvt_f64_f32(vget_low_f32(tc));
+                    const float64x2_t d23 = vcvt_high_f64_f32(tc);
+                    const int64x2_t i01 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(d01, v1023), vhalf));
+                    const int64x2_t i23 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(d23, v1023), vhalf));
+                    row[j + 0] = lut[(int)vgetq_lane_s64(i01, 0)];
+                    row[j + 1] = lut[(int)vgetq_lane_s64(i01, 1)];
+                    row[j + 2] = lut[(int)vgetq_lane_s64(i23, 0)];
+                    row[j + 3] = lut[(int)vgetq_lane_s64(i23, 1)];
+                }
+            }
+#else
+            for (; j < vector_end; j += 4) {
+                const double s0 = dx * dx + dy * dy; dx += nia; dy += nib;
+                const double s1 = dx * dx + dy * dy; dx += nia; dy += nib;
+                const double s2 = dx * dx + dy * dy; dx += nia; dy += nib;
+                const double s3 = dx * dx + dy * dy; dx += nia; dy += nib;
+                if (s0 >= 1.0 && s1 >= 1.0 && s2 >= 1.0 && s3 >= 1.0) {
+                    row[j + 0] = c_end_raw; row[j + 1] = c_end_raw;
+                    row[j + 2] = c_end_raw; row[j + 3] = c_end_raw;
+                } else {
+                    float t4[4];
+                    gradient_sqrt4(s0, s1, s2, s3, t4);
+                    row[j + 0] = lut[gradient_index_f32(t4[0])];
+                    row[j + 1] = lut[gradient_index_f32(t4[1])];
+                    row[j + 2] = lut[gradient_index_f32(t4[2])];
+                    row[j + 3] = lut[gradient_index_f32(t4[3])];
+                }
+            }
+#endif
+            for (; j < len; ++j) {
+                const double q = dx * dx + dy * dy;
+                row[j] = lut[!(q < 1.0) ? 1023 : gradient_index(sqrt(q))];
+                dx += nia;
+                dy += nib;
+            }
+        } else if (full_opacity && cov == 256) {
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+            const float32x4_t v1f = vdupq_n_f32(1.0f);
+            const float64x2_t v1023 = vdupq_n_f64(1023.0);
+            const float64x2_t vhalf = vdupq_n_f64(0.5);
+            const float64x2_t vstep = {nia, nib};
+            float64x2_t vd = {dx, dy};
+            for (; j < vector_end; j += 4) {
+                const float64x2_t sq0 = vmulq_f64(vd, vd);
+                const double s0 = vgetq_lane_f64(sq0, 0) + vgetq_lane_f64(sq0, 1);
+                vd = vaddq_f64(vd, vstep);
+                const float64x2_t sq1 = vmulq_f64(vd, vd);
+                const double s1 = vgetq_lane_f64(sq1, 0) + vgetq_lane_f64(sq1, 1);
+                vd = vaddq_f64(vd, vstep);
+                const float64x2_t sq2 = vmulq_f64(vd, vd);
+                const double s2 = vgetq_lane_f64(sq2, 0) + vgetq_lane_f64(sq2, 1);
+                vd = vaddq_f64(vd, vstep);
+                const float64x2_t sq3 = vmulq_f64(vd, vd);
+                const double s3 = vgetq_lane_f64(sq3, 0) + vgetq_lane_f64(sq3, 1);
+                vd = vaddq_f64(vd, vstep);
+                if (s0 >= 1.0 && s1 >= 1.0 && s2 >= 1.0 && s3 >= 1.0) {
+                    gradient_store4_src_over_unscaled(
+                        row + j, c_end_raw, c_end_raw, c_end_raw, c_end_raw
+                    );
+                } else {
+                    const float32x4_t q4 = {(float)s0, (float)s1, (float)s2, (float)s3};
+                    const float32x4_t t4 = vsqrtq_f32(q4);
+                    const float32x4_t tc = vbslq_f32(vcltq_f32(t4, v1f), t4, v1f);
+                    const float64x2_t d01 = vcvt_f64_f32(vget_low_f32(tc));
+                    const float64x2_t d23 = vcvt_high_f64_f32(tc);
+                    const int64x2_t i01 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(d01, v1023), vhalf));
+                    const int64x2_t i23 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(d23, v1023), vhalf));
+                    gradient_store4_src_over_unscaled(
+                        row + j,
+                        lut[(int)vgetq_lane_s64(i01, 0)],
+                        lut[(int)vgetq_lane_s64(i01, 1)],
+                        lut[(int)vgetq_lane_s64(i23, 0)],
+                        lut[(int)vgetq_lane_s64(i23, 1)]
+                    );
+                }
+            }
+            dx = vgetq_lane_f64(vd, 0);
+            dy = vgetq_lane_f64(vd, 1);
+#else
             for (; j < vector_end; j += 4) {
                 const double s0 = dx * dx + dy * dy; dx += nia; dy += nib;
                 const double s1 = dx * dx + dy * dy; dx += nia; dy += nib;
@@ -1505,6 +1719,7 @@ static void gradient_radial_src_over(
                     );
                 }
             }
+#endif
             for (; j < len; ++j) {
                 const double q = dx * dx + dy * dy;
                 const int idx = !(q < 1.0) ? 1023 : gradient_index(sqrt(q));
@@ -1515,6 +1730,48 @@ static void gradient_radial_src_over(
         } else {
             const int has_op = !full_opacity;
             const int has_cov = (cov != 256);
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+            const float32x4_t v1f = vdupq_n_f32(1.0f);
+            const float64x2_t v1023 = vdupq_n_f64(1023.0);
+            const float64x2_t vhalf = vdupq_n_f64(0.5);
+            const float64x2_t vstep = {nia, nib};
+            float64x2_t vd = {dx, dy};
+            for (; j < vector_end; j += 4) {
+                const float64x2_t sq0 = vmulq_f64(vd, vd);
+                const double s0 = vgetq_lane_f64(sq0, 0) + vgetq_lane_f64(sq0, 1);
+                vd = vaddq_f64(vd, vstep);
+                const float64x2_t sq1 = vmulq_f64(vd, vd);
+                const double s1 = vgetq_lane_f64(sq1, 0) + vgetq_lane_f64(sq1, 1);
+                vd = vaddq_f64(vd, vstep);
+                const float64x2_t sq2 = vmulq_f64(vd, vd);
+                const double s2 = vgetq_lane_f64(sq2, 0) + vgetq_lane_f64(sq2, 1);
+                vd = vaddq_f64(vd, vstep);
+                const float64x2_t sq3 = vmulq_f64(vd, vd);
+                const double s3 = vgetq_lane_f64(sq3, 0) + vgetq_lane_f64(sq3, 1);
+                vd = vaddq_f64(vd, vstep);
+                uint32_t c0, c1, c2, c3;
+                if (s0 >= 1.0 && s1 >= 1.0 && s2 >= 1.0 && s3 >= 1.0) {
+                    c0 = c1 = c2 = c3 = c_end_raw;
+                } else {
+                    const float32x4_t q4 = {(float)s0, (float)s1, (float)s2, (float)s3};
+                    const float32x4_t t4 = vsqrtq_f32(q4);
+                    const float32x4_t tc = vbslq_f32(vcltq_f32(t4, v1f), t4, v1f);
+                    const float64x2_t d01 = vcvt_f64_f32(vget_low_f32(tc));
+                    const float64x2_t d23 = vcvt_high_f64_f32(tc);
+                    const int64x2_t i01 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(d01, v1023), vhalf));
+                    const int64x2_t i23 = vcvtq_s64_f64(vaddq_f64(vmulq_f64(d23, v1023), vhalf));
+                    c0 = lut[(int)vgetq_lane_s64(i01, 0)];
+                    c1 = lut[(int)vgetq_lane_s64(i01, 1)];
+                    c2 = lut[(int)vgetq_lane_s64(i23, 0)];
+                    c3 = lut[(int)vgetq_lane_s64(i23, 1)];
+                }
+                gradient_store4_src_over_scaled(
+                    row + j, c0, c1, c2, c3, opacity, cov, has_op, has_cov
+                );
+            }
+            dx = vgetq_lane_f64(vd, 0);
+            dy = vgetq_lane_f64(vd, 1);
+#else
             for (; j < vector_end; j += 4) {
                 const double s0 = dx * dx + dy * dy; dx += nia; dy += nib;
                 const double s1 = dx * dx + dy * dy; dx += nia; dy += nib;
@@ -1535,6 +1792,7 @@ static void gradient_radial_src_over(
                     row + j, c0, c1, c2, c3, opacity, cov, has_op, has_cov
                 );
             }
+#endif
             for (; j < len; ++j) {
                 const double q = dx * dx + dy * dy;
                 const int idx = !(q < 1.0) ? 1023 : gradient_index(sqrt(q));

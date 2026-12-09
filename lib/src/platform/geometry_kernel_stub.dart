@@ -4,6 +4,8 @@ const bool isGeometryKernelSupported = false;
 int get nativeBezierCalls => 0;
 int get nativeBezierFallbacks => 0;
 int get nativeGeometryKernelCalls => 0;
+int get nativeStrokeCalls => 0;
+void recordNativeStrokeCall() {}
 int flattenBezierNative(
   Float32List pts,
   int count,
