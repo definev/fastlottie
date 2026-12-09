@@ -313,10 +313,7 @@ class _FastLottieState extends State<FastLottie>
         ? widget.mode.asPoster()
         : widget.mode;
     final previous = _playerInstance;
-    _playerInstance = FastLottiePlayer(
-      widget.composition,
-      mode: effectiveMode,
-    );
+    _playerInstance = FastLottiePlayer(widget.composition, mode: effectiveMode);
     previous?.dispose();
   }
 

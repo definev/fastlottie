@@ -85,7 +85,10 @@ void main() {
     // and the open contour. The triangle's closing line crosses (100, 130).
     for (final startClosed in [false, true]) {
       final comp = FastLottieComposition.fromJson(closureMorph(startClosed));
-      final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       Future<List<int>> frame(int n) => render(
         (c) => player.draw(
           c,

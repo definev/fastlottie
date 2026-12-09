@@ -247,11 +247,7 @@ class _LabeledSegmentedControl<T> extends StatelessWidget {
 }
 
 class _GridTileCard extends StatelessWidget {
-  const _GridTileCard({
-    super.key,
-    required this.sample,
-    required this.mode,
-  });
+  const _GridTileCard({super.key, required this.sample, required this.mode});
 
   final SampleAnimation sample;
   final FastLottieRenderMode mode;

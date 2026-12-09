@@ -205,7 +205,10 @@ void main() {
         (FastLottieRasterCache(framesPerStrip: 3), 3, true),
       ];
       for (final (cache, configured, usesStrips) in cases) {
-        final player = FastLottiePlayer(composition, mode: FastLottieRenderMode.raster(cache: cache));
+        final player = FastLottiePlayer(
+          composition,
+          mode: FastLottieRenderMode.raster(cache: cache),
+        );
         try {
           expect(cache.framesPerStrip, configured);
           record(player, 0);

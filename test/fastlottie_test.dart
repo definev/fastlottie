@@ -202,7 +202,10 @@ void main() {
         cache: FastLottieCache(maximumFrames: 2),
       ),
     );
-    final other = FastLottiePlayer(composition, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+    final other = FastLottiePlayer(
+      composition,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     for (final p in [0.0, .25, 0.0, .5]) {
       final a = await render(
         (c) => player.draw(c, const Rect.fromLTWH(0, 0, 256, 256), p),
@@ -294,7 +297,10 @@ void main() {
     () async {
       final composition = FastLottieComposition.fromJson(fixture('icon'));
       final player = FastLottiePlayer(composition);
-      final vector = FastLottiePlayer(composition, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final vector = FastLottiePlayer(
+        composition,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       await player.prepareRaster(
         width: 64,
         height: 64,
@@ -330,7 +336,10 @@ void main() {
     () async {
       final composition = FastLottieComposition.fromJson(fixture('icon'));
       final player = FastLottiePlayer(composition);
-      final vector = FastLottiePlayer(composition, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final vector = FastLottiePlayer(
+        composition,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(player.dispose);
       addTearDown(vector.dispose);
       for (final dpr in [1.5, 2.0, 3.0]) {
@@ -361,7 +370,10 @@ void main() {
     () async {
       final composition = FastLottieComposition.fromJson(fixture('icon'));
       final player = FastLottiePlayer(composition);
-      final vector = FastLottiePlayer(composition, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final vector = FastLottiePlayer(
+        composition,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(player.dispose);
       addTearDown(vector.dispose);
       await player.prepareRaster(

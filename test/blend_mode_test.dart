@@ -124,7 +124,10 @@ void main() {
       ],
     );
     final comp = FastLottieComposition.fromJson(json);
-    final p = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+    final p = FastLottiePlayer(
+      comp,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     final pixels = await render(
       (c) => p.draw(c, const ui.Rect.fromLTWH(0, 0, 256, 256), 0),
     );
@@ -165,7 +168,10 @@ void main() {
       ],
     );
     final comp = FastLottieComposition.fromJson(json);
-    final p = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+    final p = FastLottiePlayer(
+      comp,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     final pixels = await render(
       (c) => p.draw(c, const ui.Rect.fromLTWH(0, 0, 256, 256), 0),
     );
@@ -203,7 +209,10 @@ void main() {
       ],
     );
     final comp = FastLottieComposition.fromJson(json);
-    final p = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+    final p = FastLottiePlayer(
+      comp,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     final pixels = await render(
       (c) => p.draw(c, const ui.Rect.fromLTWH(0, 0, 256, 256), 0),
     );
@@ -285,7 +294,10 @@ void main() {
             ],
           ),
         );
-        final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+        final player = FastLottiePlayer(
+          comp,
+          mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+        );
         addTearDown(player.dispose);
         final vector = await render(
           (canvas) =>
@@ -399,7 +411,10 @@ void main() {
         final file = File(path);
         final bytes = file.readAsBytesSync();
         final comp = FastLottieComposition.fromBytes(bytes);
-        final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+        final player = FastLottiePlayer(
+          comp,
+          mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+        );
         final pixels = await render(
           (canvas) =>
               player.draw(canvas, const ui.Rect.fromLTWH(0, 0, 256, 256), 0.5),
@@ -469,7 +484,10 @@ void main() {
       final comp = FastLottieComposition.fromBytes(
         File(path).readAsBytesSync(),
       );
-      final uncached = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final uncached = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       final cached = FastLottiePlayer(
         comp,
         mode: FastLottieRenderMode.vector(
@@ -561,7 +579,10 @@ void main() {
         ),
       ],
     });
-    final player = FastLottiePlayer(synthetic, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+    final player = FastLottiePlayer(
+      synthetic,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     addTearDown(player.dispose);
     final expected = await compositeTransparentOverWhite(
       (c) => player.draw(c, rect, 0, useFrameRate: false),
@@ -617,7 +638,10 @@ void main() {
         'h': 256,
         'layers': [matteLayer, blendedMaskedLayer, backdropLayer],
       });
-      final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(player.dispose);
 
       Future<List<int>> drawWhite(double progress) => render((canvas) {
@@ -672,7 +696,10 @@ void main() {
       String? label,
     }) async {
       final comp = FastLottieComposition.fromJson(doc);
-      final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(player.dispose);
       final canvasRgba = await render(
         (c) => player.draw(c, rect, 0, useFrameRate: false),
@@ -929,7 +956,10 @@ void main() {
       final comp = FastLottieComposition.fromBytes(
         File(path).readAsBytesSync(),
       );
-      final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(player.dispose);
       final canvasRgba = await render(
         (c) => player.draw(c, rect, 0, useFrameRate: false),

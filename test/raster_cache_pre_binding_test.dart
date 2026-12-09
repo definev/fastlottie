@@ -38,7 +38,10 @@ void main() {
 
     final players = <FastLottiePlayer>[];
     for (var i = 0; i < 4; i++) {
-      final player = FastLottiePlayer(comps[i], mode: FastLottieRenderMode.raster(cache: cache));
+      final player = FastLottiePlayer(
+        comps[i],
+        mode: FastLottieRenderMode.raster(cache: cache),
+      );
       players.add(player);
       final rec = ui.PictureRecorder();
       player.draw(ui.Canvas(rec), const ui.Rect.fromLTWH(0, 0, 1024, 1024), 0);
@@ -55,7 +58,10 @@ void main() {
     }
 
     // Evict one 4 MiB image to enqueue a deferred disposal.
-    final extra = FastLottiePlayer(comps[4], mode: FastLottieRenderMode.raster(cache: cache));
+    final extra = FastLottiePlayer(
+      comps[4],
+      mode: FastLottieRenderMode.raster(cache: cache),
+    );
     addTearDown(extra.dispose);
     final rec = ui.PictureRecorder();
     extra.draw(ui.Canvas(rec), const ui.Rect.fromLTWH(0, 0, 1024, 1024), 0);

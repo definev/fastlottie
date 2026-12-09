@@ -360,7 +360,10 @@ void main() {
       final file = File(path);
       final bytes = file.readAsBytesSync();
       final comp = FastLottieComposition.fromBytes(bytes);
-      final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       final pixels = await render(
         (canvas) =>
             player.draw(canvas, const ui.Rect.fromLTWH(0, 0, 256, 256), 0.5),

@@ -179,7 +179,10 @@ void main() {
         final json =
             jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
         final comp = FastLottieComposition.fromJson(json);
-        final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+        final player = FastLottiePlayer(
+          comp,
+          mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+        );
         addTearDown(player.dispose);
         final rendered = await render(
           (canvas) => player.draw(

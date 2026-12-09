@@ -131,8 +131,14 @@ void main() {
       FastLottieRenderMode.poster(cache: rasterA, resolutionScale: 0.5),
     );
     expect(
-      FastLottieRenderMode.poster(cache: rasterA, resolutionScale: 0.5).hashCode,
-      FastLottieRenderMode.poster(cache: rasterA, resolutionScale: 0.5).hashCode,
+      FastLottieRenderMode.poster(
+        cache: rasterA,
+        resolutionScale: 0.5,
+      ).hashCode,
+      FastLottieRenderMode.poster(
+        cache: rasterA,
+        resolutionScale: 0.5,
+      ).hashCode,
     );
     expect(
       FastLottieRenderMode.poster(cache: rasterA),
@@ -255,7 +261,10 @@ void main() {
         maximumDiskBytes: 0,
         framesPerStrip: 2,
       );
-      final viewPlayer = FastLottiePlayer(comp, mode: FastLottieRenderMode.raster(cache: cache));
+      final viewPlayer = FastLottiePlayer(
+        comp,
+        mode: FastLottieRenderMode.raster(cache: cache),
+      );
       addTearDown(() {
         viewPlayer.dispose();
         cache.dispose();
@@ -426,7 +435,10 @@ void main() {
       maximumDiskBytes: 0,
       framesPerStrip: 2,
     );
-    final player = FastLottiePlayer(comp, mode: FastLottieRenderMode.raster(cache: cache));
+    final player = FastLottiePlayer(
+      comp,
+      mode: FastLottieRenderMode.raster(cache: cache),
+    );
     addTearDown(() {
       player.dispose();
       cache.dispose();
@@ -533,7 +545,10 @@ void main() {
       }
 
       // 1. Vector path with BoxFit.cover at two different offsets.
-      final vecPlayer = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final vecPlayer = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(vecPlayer.dispose);
       final vec1 = await tester.runAsync(
         () => snapshot(

@@ -76,7 +76,10 @@ void main() {
     tester,
   ) async {
     final comp = FastLottieComposition.fromJson(fixture('icon'));
-    final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+    final player = FastLottiePlayer(
+      comp,
+      mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+    );
     final controller = AnimationController(
       vsync: tester,
       duration: comp.duration,

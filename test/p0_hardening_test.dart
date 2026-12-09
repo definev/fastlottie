@@ -216,7 +216,10 @@ void main() {
           pixelHeight: 256,
           preferNative: false,
         );
-        final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+        final player = FastLottiePlayer(
+          comp,
+          mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+        );
         addTearDown(() {
           native.dispose();
           dart.dispose();
@@ -293,7 +296,10 @@ void main() {
           pixelHeight: 256,
           preferNative: false,
         );
-        final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+        final player = FastLottiePlayer(
+          comp,
+          mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+        );
         addTearDown(() {
           native.dispose();
           dart.dispose();
@@ -637,7 +643,10 @@ void main() {
         // Populate 4 static 1024x1024 entries (4 MiB each = 16 MiB total).
         final players = <FastLottiePlayer>[];
         for (var i = 0; i < comps.length; i++) {
-          final p = FastLottiePlayer(comps[i], mode: FastLottieRenderMode.raster(cache: cache));
+          final p = FastLottiePlayer(
+            comps[i],
+            mode: FastLottieRenderMode.raster(cache: cache),
+          );
           players.add(p);
           final rec = ui.PictureRecorder();
           final canvas = ui.Canvas(rec);
@@ -662,8 +671,14 @@ void main() {
         // force LRU eviction of 2 large images (8 MiB > 2 MiB disposal cap).
         final extra1 = FastLottieComposition.fromJson(matteScene(1));
         final extra2 = FastLottieComposition.fromJson(matteScene(2));
-        final pExtra1 = FastLottiePlayer(extra1, mode: FastLottieRenderMode.raster(cache: cache));
-        final pExtra2 = FastLottiePlayer(extra2, mode: FastLottieRenderMode.raster(cache: cache));
+        final pExtra1 = FastLottiePlayer(
+          extra1,
+          mode: FastLottieRenderMode.raster(cache: cache),
+        );
+        final pExtra2 = FastLottiePlayer(
+          extra2,
+          mode: FastLottieRenderMode.raster(cache: cache),
+        );
         addTearDown(() {
           pExtra1.dispose();
           pExtra2.dispose();
@@ -692,7 +707,10 @@ void main() {
           await tester.pump();
         }
         final extra3 = FastLottieComposition.fromJson(matteScene(3));
-        final pExtra3 = FastLottiePlayer(extra3, mode: FastLottieRenderMode.raster(cache: cache));
+        final pExtra3 = FastLottiePlayer(
+          extra3,
+          mode: FastLottieRenderMode.raster(cache: cache),
+        );
         addTearDown(pExtra3.dispose);
         final rec = ui.PictureRecorder();
         pExtra3.draw(
@@ -722,7 +740,8 @@ void main() {
             child: FastLottie(
               composition: comp,
               mode: const FastLottieRenderMode.raster(
-                resolutionScale: 2.0, // Invalid: > 1.0 throws in FastLottiePlayer
+                resolutionScale:
+                    2.0, // Invalid: > 1.0 throws in FastLottiePlayer
               ),
             ),
           ),
@@ -780,7 +799,10 @@ void main() {
           pixelHeight: 256,
           preferNative: false,
         );
-        final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+        final player = FastLottiePlayer(
+          comp,
+          mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+        );
         addTearDown(() {
           native.dispose();
           dart.dispose();
@@ -846,7 +868,10 @@ void main() {
         ],
       );
       final precomp = FastLottieComposition.fromJson(precompDoc);
-      final prePlayer = FastLottiePlayer(precomp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final prePlayer = FastLottiePlayer(
+        precomp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(prePlayer.dispose);
       final preCanvas = await render(
         (c) => prePlayer.draw(c, const ui.Rect.fromLTWH(0, 0, 256, 256), 0),
@@ -929,8 +954,14 @@ void main() {
         pixelWidth: 256,
         pixelHeight: 256,
       );
-      final playerShort = FastLottiePlayer(compShort, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
-      final playerLong = FastLottiePlayer(compLong, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final playerShort = FastLottiePlayer(
+        compShort,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
+      final playerLong = FastLottiePlayer(
+        compLong,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(() {
         softShort.dispose();
         softLong.dispose();
@@ -1105,7 +1136,10 @@ void main() {
         final comp = FastLottieComposition.fromBytes(
           Uint8List.fromList(utf8.encode(jsonEncode(doc))),
         );
-        final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+        final player = FastLottiePlayer(
+          comp,
+          mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+        );
         addTearDown(player.dispose);
 
         final canvasRgba = await render(
@@ -1292,7 +1326,10 @@ void main() {
       final comp = FastLottieComposition.fromBytes(
         Uint8List.fromList(utf8.encode(jsonEncode(doc))),
       );
-      final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(player.dispose);
 
       final canvas = await render(

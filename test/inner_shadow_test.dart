@@ -43,7 +43,10 @@ void main() {
         pixelWidth: 256,
         pixelHeight: 256,
       );
-      final player = FastLottiePlayer(withShadow, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final player = FastLottiePlayer(
+        withShadow,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(software.dispose);
       addTearDown(player.dispose);
       final sw = software.renderFrame(0);
@@ -102,7 +105,10 @@ void main() {
         pixelHeight: 256,
         preferNative: false,
       );
-      final player = FastLottiePlayer(comp, mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none));
+      final player = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
       addTearDown(software.dispose);
       addTearDown(dart.dispose);
       addTearDown(player.dispose);
