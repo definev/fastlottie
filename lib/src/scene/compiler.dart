@@ -846,10 +846,10 @@ class _Compiler {
       _track(m['o'], path.field('o'), 1, [100]),
       x,
       y,
-      sk,
-      sa,
+      identical(sk, Track.zero) ? null : sk,
+      identical(sa, Track.zero) ? null : sa,
     );
-    return result;
+    return result.isDrawIdentity ? _Transform.identity() : result;
   }
 
   (_FillEffect?, (int, _JsonPath)?) _effects(
@@ -1028,21 +1028,36 @@ class _Compiler {
       int offset,
       int width,
     ) {
-      if (raw is List && raw.length == 1 && raw.first is Map) {
+      if (raw is List &&
+          raw.length == 1 &&
+          (raw.first is PackedBezier || raw.first is Map)) {
         raw = raw.first;
       }
-      final shape = map(raw, at);
-      check(shape, at, const {'v', 'i', 'o', 'c'});
-      final c = shape['c'];
+      final Object? c, v, incoming, outgoing;
+      if (raw is PackedBezier) {
+        c = raw.c;
+        v = raw.v;
+        incoming = raw.i;
+        outgoing = raw.o;
+      } else {
+        final shape = map(raw, at);
+        check(shape, at, const {'v', 'i', 'o', 'c'});
+        c = shape['c'];
+        v = shape['v'];
+        incoming = shape['i'];
+        outgoing = shape['o'];
+      }
       if (c is! bool) fail(at.field('c'), 'Expected closed flag');
       closed ??= c;
       varies |= c != closed;
       final key = at.parent?.segment;
       if (key is int) {
-        final flags = closures ??= Uint8List((rawKs['k'] as List).length * 2);
+        final ksList = rawKs is PackedProp
+            ? rawKs.k as List
+            : rawKs['k'] as List;
+        final flags = closures ??= Uint8List(ksList.length * 2);
         flags[key * 2 + (at.segment == 'e' ? 1 : 0)] = c ? 1 : 2;
       }
-      final v = shape['v'], incoming = shape['i'], outgoing = shape['o'];
       if (v is PackedPointList &&
           incoming is PackedPointList &&
           outgoing is PackedPointList) {
@@ -1577,19 +1592,30 @@ class _Compiler {
           ? Track.canonicalConstant(fallback)
           : Track.constant(fallback);
     }
-    final m = map(value, path);
-    check(m, path, const {'a', 'k', 'ix', 'x', 'l'});
-    if (m['a'] != null && m['a'] != 0 && m['a'] != 1) {
+    final Object? aVal, xVal, raw;
+    if (value is PackedProp) {
+      aVal = value.a;
+      xVal = value.x;
+      raw = value.k;
+    } else {
+      final m = map(value, path);
+      check(m, path, const {'a', 'k', 'ix', 'x', 'l'});
+      aVal = m['a'];
+      xVal = m['x'];
+      raw = m['k'];
+    }
+    if (aVal != null && aVal != 0 && aVal != 1) {
       fail(path.field('a'), 'Invalid animated flag');
     }
-    if (m['x'] != null && m['x'] != '') fail(path.field('x'), 'Expressions');
+    if (xVal != null && xVal != '') fail(path.field('x'), 'Expressions');
     final kPath = path.field('k');
-    final raw = m['k'];
-    if (m['a'] != 1 &&
-        !(raw is List &&
-            raw.isNotEmpty &&
-            raw.first is Map &&
-            raw.first['t'] != null)) {
+    final firstIsKeyframe =
+        raw is List &&
+        raw.isNotEmpty &&
+        ((raw.first is PackedKeyframe &&
+                (raw.first as PackedKeyframe).t != null) ||
+            (raw.first is Map && raw.first['t'] != null));
+    if (aVal != 1 && !firstIsKeyframe) {
       final decoded = _decodeSample(
         raw,
         kPath,
@@ -1680,7 +1706,16 @@ class _Compiler {
     // Size the columns from keyframe headers only. Each sample is decoded once,
     // straight into its final slot after the first sample establishes width.
     final last = raw.last;
-    if (last is Map<String, dynamic> && last['e'] != null && last['h'] != 1) {
+    if (last is PackedKeyframe) {
+      if (last.e != null && last.h != 1) {
+        fail(
+          path.index(raw.length - 1).field('e'),
+          'Missing terminal keyframe',
+        );
+      }
+    } else if (last is Map<String, dynamic> &&
+        last['e'] != null &&
+        last['h'] != 1) {
       fail(path.index(raw.length - 1).field('e'), 'Missing terminal keyframe');
     }
     final count = raw.length;
@@ -1688,11 +1723,17 @@ class _Compiler {
     final metadata = Int32List(count * 3);
     var explicitEnds = 0, easedKeys = 0;
     for (final key in raw) {
-      if (key is! Map<String, dynamic>) continue;
-      if (key['e'] != null) explicitEnds++;
-      if (key['i'] != null && key['o'] != null && key['h'] != 1) easedKeys++;
+      if (key is PackedKeyframe) {
+        if (key.e != null) explicitEnds++;
+        if (key.i != null && key.o != null && key.h != 1) easedKeys++;
+      } else if (key is Map<String, dynamic>) {
+        if (key['e'] != null) explicitEnds++;
+        if (key['i'] != null && key['o'] != null && key['h'] != 1) easedKeys++;
+      }
     }
-    final easing = Float64List(easedKeys * (separateEasing ? 8 : 4));
+    final easing = easedKeys == 0
+        ? Keyframes.emptyEasing
+        : Float64List(easedKeys * (separateEasing ? 8 : 4));
     Float32List? tangents;
     var hasNonZeroTangent = false;
     late final Float32List values;
@@ -1702,9 +1743,29 @@ class _Compiler {
     var previousValue = 0;
     for (var i = 0; i < raw.length; i++) {
       final at = path.index(i);
-      final k = map(raw[i], at);
-      check(k, at, const {'t', 's', 'e', 'h', 'i', 'o', 'to', 'ti', 'n'});
-      final to = k['to'], ti = k['ti'];
+      final rawKey = raw[i];
+      final Object? to, ti, tVal, s, e, hVal, oVal, iVal;
+      if (rawKey is PackedKeyframe) {
+        to = rawKey.to;
+        ti = rawKey.ti;
+        tVal = rawKey.t;
+        s = rawKey.s;
+        e = rawKey.e;
+        hVal = rawKey.h;
+        oVal = rawKey.o;
+        iVal = rawKey.i;
+      } else {
+        final k = map(rawKey, at);
+        check(k, at, const {'t', 's', 'e', 'h', 'i', 'o', 'to', 'ti', 'n'});
+        to = k['to'];
+        ti = k['ti'];
+        tVal = k['t'];
+        s = k['s'];
+        e = k['e'];
+        hVal = k['h'];
+        oVal = k['o'];
+        iVal = k['i'];
+      }
       if (to != null) {
         if (_writeTangent(
           to,
@@ -1733,12 +1794,11 @@ class _Compiler {
       }
       if ((to == null) != (ti == null)) fail(at, 'Incomplete spatial tangents');
 
-      final time = number(k['t'], at, 't');
+      final time = number(tVal, at, 't');
       if (i != 0 && time <= times[i - 1]) {
         fail(at, 'Keyframe times must increase');
       }
       times[i] = time;
-      final s = k['s'], e = k['e'];
       if (i == 0) {
         if (s == null) fail(at, 'Missing initial keyframe value');
         final first = _decodeSample(
@@ -1773,7 +1833,7 @@ class _Compiler {
           );
         }
       }
-      final hold = k['h'] == 1;
+      final hold = hVal == 1;
       var flags = (hold ? Keyframes.holdFlag : 0) | Keyframes.linearFlag;
       if (to != null) flags |= Keyframes.tangentFlag;
       previousValue = i * stride;
@@ -1795,10 +1855,24 @@ class _Compiler {
         metadata[count + i] = math.min(i + 1, count - 1) * stride;
       }
       metadata[2 * count + i] = easeIndex;
-      if (!hold && k['o'] != null && k['i'] != null) {
-        final out = map(k['o'], at.field('o')),
-            inc = map(k['i'], at.field('i'));
-        final ox = out['x'], oy = out['y'], ix = inc['x'], iy = inc['y'];
+      if (!hold && oVal != null && iVal != null) {
+        final Object? ox, oy, ix, iy;
+        if (oVal is PackedEase) {
+          ox = oVal.x;
+          oy = oVal.y;
+        } else {
+          final out = map(oVal, at.field('o'));
+          ox = out['x'];
+          oy = out['y'];
+        }
+        if (iVal is PackedEase) {
+          ix = iVal.x;
+          iy = iVal.y;
+        } else {
+          final inc = map(iVal, at.field('i'));
+          ix = inc['x'];
+          iy = inc['y'];
+        }
         final oxLength = _easeLength(ox, at), oyLength = _easeLength(oy, at);
         final ixLength = _easeLength(ix, at), iyLength = _easeLength(iy, at);
         final components = math.max(
@@ -1833,7 +1907,10 @@ class _Compiler {
           easing[easeIndex++] = y2;
           if (x1 != y1 || x2 != y2) flags &= ~Keyframes.linearFlag;
         }
-        if (n > 1) {
+        if ((flags & Keyframes.linearFlag) != 0) {
+          easeIndex = easeStart;
+          flags &= 0xF;
+        } else if (n > 1) {
           var same = true;
           for (var j = 1; j < n; j++) {
             final base = easeStart + j * 4;
@@ -1897,9 +1974,11 @@ class _Compiler {
         stride,
         metadata,
         values,
-        easeIndex == easing.length
-            ? easing
-            : (Float64List(easeIndex)..setRange(0, easeIndex, easing)),
+        easeIndex == 0
+            ? Keyframes.emptyEasing
+            : (easeIndex == easing.length
+                  ? easing
+                  : (Float64List(easeIndex)..setRange(0, easeIndex, easing))),
         tangents,
         options.useSimd,
       ),

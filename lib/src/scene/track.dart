@@ -124,6 +124,7 @@ class Keyframes {
   }
 
   static const holdFlag = 1, endFlag = 2, tangentFlag = 4, linearFlag = 8;
+  static final Float64List emptyEasing = Float64List(0);
 
   final Float64List times;
   final int width, stride;

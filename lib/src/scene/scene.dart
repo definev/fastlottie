@@ -56,8 +56,19 @@ class _Transform {
     this.y, [
     this.skew,
     this.skewAxis,
-  ]);
-  factory _Transform.identity() => _Transform(
+  ]) : _flags = _computeFlags(
+         anchor,
+         position,
+         scale,
+         rotation,
+         opacity,
+         x,
+         y,
+         skew,
+         skewAxis,
+       );
+
+  static final _Transform _identityInstance = _Transform(
     Track.zero2,
     Track.zero2,
     Track.hundred2,
@@ -66,9 +77,57 @@ class _Transform {
     null,
     null,
   );
+  factory _Transform.identity() => _identityInstance;
+
+  static const int _fSpatialStatic = 1 << 0;
+  static const int _fTranslationOnly = 1 << 1;
+  static const int _fAxisAligned = 1 << 2;
+  static const int _fSpatialIdentity = 1 << 3;
+  static const int _fStatic = 1 << 4;
+  static const int _fFullyOpaque = 1 << 5;
+
+  static int _computeFlags(
+    Track anchor,
+    Track position,
+    Track scale,
+    Track rotation,
+    Track opacity,
+    Track? x,
+    Track? y,
+    Track? skew,
+    Track? skewAxis,
+  ) {
+    final spatialStatic =
+        anchor.isStatic &&
+        position.isStatic &&
+        scale.isStatic &&
+        rotation.isStatic &&
+        (skew?.isStatic ?? true) &&
+        (skewAxis?.isStatic ?? true) &&
+        (x?.isStatic ?? true) &&
+        (y?.isStatic ?? true);
+    final axisAligned = _isConst1(rotation, 0) && _isConst1(skew, 0);
+    final translationOnly = axisAligned && _isConst2(scale, 100, 100);
+    final spatialIdentity =
+        translationOnly &&
+        _isConst2(anchor, 0, 0) &&
+        (x == null && y == null
+            ? _isConst2(position, 0, 0)
+            : (_isConst1(x, 0) && _isConst1(y, 0)));
+    final isSt = spatialStatic && opacity.isStatic;
+    final opaque = _isConst1(opacity, 100);
+    return (spatialStatic ? _fSpatialStatic : 0) |
+        (translationOnly ? _fTranslationOnly : 0) |
+        (axisAligned ? _fAxisAligned : 0) |
+        (spatialIdentity ? _fSpatialIdentity : 0) |
+        (isSt ? _fStatic : 0) |
+        (opaque ? _fFullyOpaque : 0);
+  }
+
   final Track anchor, position, scale, rotation, opacity;
   final Track? x, y;
   final Track? skew, skewAxis;
+  final int _flags;
   Float64List? _matrixData;
   Float64List get _matrix => _matrixData ??= (Float64List(16)
     ..[10] = 1
@@ -81,29 +140,15 @@ class _Transform {
   static bool _isConst1(Track? t, double v) =>
       t == null || (t.isStatic && t.constant![0] == v);
 
-  late final bool isSpatialStatic =
-      anchor.isStatic &&
-      position.isStatic &&
-      scale.isStatic &&
-      rotation.isStatic &&
-      (skew?.isStatic ?? true) &&
-      (skewAxis?.isStatic ?? true) &&
-      (x?.isStatic ?? true) &&
-      (y?.isStatic ?? true);
-  late final bool isTranslationOnly =
-      _isConst2(scale, 100, 100) &&
-      _isConst1(rotation, 0) &&
-      _isConst1(skew, 0);
-  late final bool isAxisAligned = _isConst1(rotation, 0) && _isConst1(skew, 0);
-  late final bool isSpatialIdentity =
-      isTranslationOnly &&
-      _isConst2(anchor, 0, 0) &&
-      (x == null && y == null
-          ? _isConst2(position, 0, 0)
-          : (_isConst1(x, 0) && _isConst1(y, 0)));
-  late final bool isStatic = isSpatialStatic && opacity.isStatic;
-  late final bool isFullyOpaque = _isConst1(opacity, 100);
-  bool get isDrawIdentity => isSpatialIdentity && isFullyOpaque;
+  bool get isSpatialStatic => (_flags & _fSpatialStatic) != 0;
+  bool get isTranslationOnly => (_flags & _fTranslationOnly) != 0;
+  bool get isAxisAligned => (_flags & _fAxisAligned) != 0;
+  bool get isSpatialIdentity => (_flags & _fSpatialIdentity) != 0;
+  bool get isStatic => (_flags & _fStatic) != 0;
+  bool get isFullyOpaque => (_flags & _fFullyOpaque) != 0;
+  bool get isDrawIdentity =>
+      (_flags & (_fSpatialIdentity | _fFullyOpaque)) ==
+      (_fSpatialIdentity | _fFullyOpaque);
 
   void _evalTranslation(double frame) {
     if (_lastFrame == frame || (isSpatialStatic && !_lastFrame.isNaN)) return;

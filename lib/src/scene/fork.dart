@@ -24,20 +24,22 @@ class _Fork {
     return _copy(value, () => Track.fork(value));
   }
 
-  _Transform transform(_Transform v) => _copy(
-    v,
-    () => _Transform(
-      track(v.anchor),
-      track(v.position),
-      track(v.scale),
-      track(v.rotation),
-      track(v.opacity),
-      v.x == null ? null : track(v.x!),
-      v.y == null ? null : track(v.y!),
-      v.skew == null ? null : track(v.skew!),
-      v.skewAxis == null ? null : track(v.skewAxis!),
-    ),
-  );
+  _Transform transform(_Transform v) => v.isDrawIdentity
+      ? _Transform.identity()
+      : _copy(
+          v,
+          () => _Transform(
+            track(v.anchor),
+            track(v.position),
+            track(v.scale),
+            track(v.rotation),
+            track(v.opacity),
+            v.x == null ? null : track(v.x!),
+            v.y == null ? null : track(v.y!),
+            v.skew == null ? null : track(v.skew!),
+            v.skewAxis == null ? null : track(v.skewAxis!),
+          ),
+        );
   _PathSource source(_PathSource v) {
     if (v is _Group) return group(v);
     if (v is _Shape) return _copy(v, () => _Shape(source(v.content)));
