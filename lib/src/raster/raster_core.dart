@@ -25,6 +25,7 @@ part '../scene/fork.dart';
 part '../scene/gradient.dart';
 part '../scene/path_ops.dart';
 part 'raster_workspace.dart';
+part 'raster_profiler.dart';
 part 'software_scene.dart';
 part 'path_flattening.dart';
 part 'polygon_boolean.dart';

@@ -160,6 +160,9 @@ external int _stroke(
 const nativeStrokePointLimit = 1024, nativeStrokeContourLimit = 128;
 const nativeStrokeOutputLimit = 8192;
 int nativeStrokeCalls = 0;
+void recordNativeStrokeCall() {
+  nativeStrokeCalls++;
+}
 
 /// Returns packed contour and vertex counts, -1 for growth, or -2 for Dart.
 /// All input, output and scratch arrays must be disjoint. Ignore partial

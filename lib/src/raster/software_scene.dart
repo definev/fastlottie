@@ -32,15 +32,85 @@ void _renderSceneSoftware(
   if (allocated > outBgra8888.typedList.length) {
     throw ArgumentError('Raster output is too small');
   }
-  if (ws.preferNative) {
-    simdClearPixels(outBgra8888, allocated);
-  } else {
-    SwarBlender.clearPixels(outBgra8888.typedList, allocated);
+  final prof = fastlottieProfileEnabled ? ws.profiler : null;
+  final profFrameStart =
+      fastlottieProfileEnabled && prof != null && prof.measureTiming
+      ? prof.nowTicks()
+      : 0;
+  if (fastlottieProfileEnabled && prof != null) {
+    prof.beginFrame(ws, outBgra8888, pixelWidth, pixelHeight, stride);
+  }
+  var tileStarted = false;
+  if (ws.temporalTiles &&
+      ws.preferNative &&
+      pixelWidth > 0 &&
+      pixelHeight > 0 &&
+      pixelWidth <= 4096 &&
+      pixelHeight <= 4096 &&
+      scene.width > 0 &&
+      scene.height > 0) {
+    final tile = ws._tile;
+    if (tile != null) {
+      final sameScene =
+          identical(scene, ws._lastTileScene) &&
+          pixelWidth == ws._lastTileW &&
+          pixelHeight == ws._lastTileH;
+      final sameTarget =
+          identical(outBgra8888, ws._lastTileDst) &&
+          stride == ws._lastTileStride;
+      if (!sameScene || (ws.temporalReuseDst && !sameTarget)) {
+        tile.invalidateTemporal();
+      }
+      ws._lastTileScene = scene;
+      ws._lastTileW = pixelWidth;
+      ws._lastTileH = pixelHeight;
+      ws._lastTileDst = outBgra8888;
+      ws._lastTileStride = stride;
+      if (tile.beginFrame(
+        pixelWidth,
+        pixelHeight,
+        temporalMode: true,
+        dstHasPrev: ws.temporalReuseDst,
+      )) {
+        tileStarted = true;
+        ws._tileActive = true;
+        ws._tileDst = outBgra8888;
+        ws._tileStride = stride;
+        ws._tileW = pixelWidth;
+        ws._tileH = pixelHeight;
+        ws._tileHasBackdrop = false;
+        ws._tileDirtyMid = false;
+      }
+    }
+  }
+  if (!tileStarted) {
+    final tClear0 =
+        fastlottieProfileEnabled && prof != null && prof.measureTiming
+        ? prof.nowTicks()
+        : 0;
+    if (ws.preferNative) {
+      simdClearPixels(outBgra8888, allocated);
+    } else {
+      SwarBlender.clearPixels(outBgra8888.typedList, allocated);
+    }
+    if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+      prof.clearTicks += prof.nowTicks() - tClear0;
+    }
   }
   if (pixelWidth <= 0 ||
       pixelHeight <= 0 ||
       scene.width <= 0 ||
       scene.height <= 0) {
+    if (fastlottieProfileEnabled && prof != null) {
+      prof.endFrame(
+        ws,
+        outBgra8888,
+        pixelWidth,
+        pixelHeight,
+        stride,
+        prof.measureTiming ? prof.nowTicks() - profFrameStart : 0,
+      );
+    }
     return;
   }
   final sx = pixelWidth / scene.width;
@@ -73,8 +143,25 @@ void _renderSceneSoftware(
       true,
       ws.preferNative,
     );
+    if (ws._tileActive) {
+      ws._flushTilesFinal();
+    }
+    if (fastlottieProfileEnabled && prof != null) {
+      prof.endFrame(
+        ws,
+        outBgra8888,
+        pixelWidth,
+        pixelHeight,
+        stride,
+        prof.measureTiming ? prof.nowTicks() - profFrameStart : 0,
+      );
+    }
     ws.maybeTrimAfterFrame(total);
   } finally {
+    if (ws._tileActive) {
+      ws._tileActive = false;
+      ws._tileDst = null;
+    }
     ws._renderingScene = previousScene;
     if (previousScene == null) {
       ws._drainRetiredCoverageSpans();
@@ -536,6 +623,9 @@ void _renderComplexLayerInto(
   bool useNative,
 ) {
   if (!layer.visible(frame)) return;
+  if (ws._tileActive && identical(dst, ws._tileDst)) {
+    ws._flushTilesMidFrame();
+  }
   final layerAlpha = layer.effectiveAlpha(frame, alpha);
   if (layerAlpha == 0) return;
 
@@ -637,11 +727,24 @@ void _renderComplexLayerInto(
             );
             return;
           }
+          final prof = fastlottieProfileEnabled ? ws.profiler : null;
+          if (fastlottieProfileEnabled &&
+              prof != null &&
+              prof.analyzeStructure) {
+            prof.complexBlendLayers++;
+          }
+          final tBlendClear0 =
+              fastlottieProfileEnabled && prof != null && prof.measureTiming
+              ? prof.nowTicks()
+              : 0;
           final layerBufPlane = ws._acquireScratch(depth * 3 + 2, bw * bh);
           if (useNative) {
             simdClearPixels(layerBufPlane, bw * bh);
           } else {
             SwarBlender.clearPixels(layerBufPlane.typedList, bw * bh);
+          }
+          if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+            prof.complexCompositeTicks += prof.nowTicks() - tBlendClear0;
           }
 
           _renderLayerInto(
@@ -672,6 +775,10 @@ void _renderComplexLayerInto(
             true,
           );
 
+          final tBlendComp0 =
+              fastlottieProfileEnabled && prof != null && prof.measureTiming
+              ? prof.nowTicks()
+              : 0;
           final nativeComposited =
               nativeDst != null &&
               nativeBlendRect(
@@ -696,6 +803,21 @@ void _renderComplexLayerInto(
               bw,
               bh,
               bm,
+            );
+          }
+          if (fastlottieProfileEnabled && prof != null) {
+            if (prof.measureTiming) {
+              prof.complexCompositeTicks += prof.nowTicks() - tBlendComp0;
+            }
+            prof._recordRootComposite(
+              dst,
+              dstOriginX,
+              dstOriginY,
+              dstStride,
+              bx0,
+              by0,
+              bx1,
+              by1,
             );
           }
         }
@@ -782,11 +904,22 @@ void _renderComplexLayerInto(
   final bh = by1 - by0;
   final boxPixels = bw * bh;
 
+  final prof = fastlottieProfileEnabled ? ws.profiler : null;
+  if (fastlottieProfileEnabled && prof != null && prof.analyzeStructure) {
+    prof.complexMatteLayers++;
+  }
+  final tMatteClear0 =
+      fastlottieProfileEnabled && prof != null && prof.measureTiming
+      ? prof.nowTicks()
+      : 0;
   final layerBufPlane = ws._acquireScratch(depth * 3, boxPixels);
   if (useNative) {
     simdClearPixels(layerBufPlane, boxPixels);
   } else {
     SwarBlender.clearPixels(layerBufPlane.typedList, boxPixels);
+  }
+  if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+    prof.complexCompositeTicks += prof.nowTicks() - tMatteClear0;
   }
   _renderLayerInto(
     layer,
@@ -816,11 +949,18 @@ void _renderComplexLayerInto(
     true,
   );
 
+  final tMatteClear1 =
+      fastlottieProfileEnabled && prof != null && prof.measureTiming
+      ? prof.nowTicks()
+      : 0;
   final matteBufPlane = ws._acquireScratch(depth * 3 + 1, boxPixels);
   if (useNative) {
     simdClearPixels(matteBufPlane, boxPixels);
   } else {
     SwarBlender.clearPixels(matteBufPlane.typedList, boxPixels);
+  }
+  if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+    prof.complexCompositeTicks += prof.nowTicks() - tMatteClear1;
   }
   if (overlap) {
     _renderLayerInto(
@@ -854,6 +994,10 @@ void _renderComplexLayerInto(
   }
 
   // Composite matte into layerBuf, and blend layerBuf onto dst.
+  final tMatteComp0 =
+      fastlottieProfileEnabled && prof != null && prof.measureTiming
+      ? prof.nowTicks()
+      : 0;
   if (clipMask != null) {
     _compositeMatteWithClipMaskDart(
       dst.typedList,
@@ -871,9 +1015,7 @@ void _renderComplexLayerInto(
       bm,
       clipMask,
     );
-    return;
-  }
-  if (bm == 0 &&
+  } else if (bm == 0 &&
       useNative &&
       nativeCompositeMatte(
         dst,
@@ -890,23 +1032,38 @@ void _renderComplexLayerInto(
         isLuma,
       )) {
     if (fastlottieTelemetryEnabled) ws.nativeMatteComposites++;
-    return;
+  } else {
+    _compositeMatteDart(
+      dst.typedList,
+      dstOriginX,
+      dstOriginY,
+      dstStride,
+      layerBufPlane.typedList,
+      matteBufPlane.typedList,
+      bw,
+      bh,
+      bx0,
+      by0,
+      isDstOut,
+      isLuma,
+      bm,
+    );
   }
-  _compositeMatteDart(
-    dst.typedList,
-    dstOriginX,
-    dstOriginY,
-    dstStride,
-    layerBufPlane.typedList,
-    matteBufPlane.typedList,
-    bw,
-    bh,
-    bx0,
-    by0,
-    isDstOut,
-    isLuma,
-    bm,
-  );
+  if (fastlottieProfileEnabled && prof != null) {
+    if (prof.measureTiming) {
+      prof.complexCompositeTicks += prof.nowTicks() - tMatteComp0;
+    }
+    prof._recordRootComposite(
+      dst,
+      dstOriginX,
+      dstOriginY,
+      dstStride,
+      bx0,
+      by0,
+      bx1,
+      by1,
+    );
+  }
 }
 
 void _compositeMatteWithClipMaskDart(
@@ -2754,12 +2911,38 @@ void _renderStyleInto(
   bool useNative = true,
   int blendMode = 0,
 ]) {
+  final prof = fastlottieProfileEnabled ? ws.profiler : null;
+  if (fastlottieProfileEnabled && prof != null && prof.analyzeStructure) {
+    prof.stylesVisited++;
+  }
   final a = (alpha * _clampOpacityPercent(style.opacity.scalar(frame)) / 100)
       .round()
       .clamp(0, 255);
-  if (a == 0) return;
+  if (a == 0) {
+    if (fastlottieProfileEnabled && prof != null && prof.analyzeStructure) {
+      prof.stylesCulledOpacity++;
+    }
+    return;
+  }
+  final canFuseSolid =
+      clipMask == null && style.gradient == null && blendMode == 0;
+  final tileEligible =
+      ws._tileActive &&
+      canFuseSolid &&
+      useNative &&
+      !ws.retainLoopCoverage &&
+      identical(dst, ws._tileDst) &&
+      dstOriginX == 0 &&
+      dstOriginY == 0 &&
+      clipX0 == 0 &&
+      clipY0 == 0 &&
+      clipX1 == ws._tileW &&
+      clipY1 == ws._tileH;
   final retainStyle =
-      ws.retainCoverage && stableTransform && style.hasStaticCoverage;
+      ws.retainCoverage &&
+      !tileEligible &&
+      stableTransform &&
+      style.hasStaticCoverage;
   final retainLoop = ws.retainLoopCoverage && !retainStyle;
   final loopFrameKey = style.hasStaticCoverage ? 0.0 : frame;
   var spans = retainStyle
@@ -2796,6 +2979,9 @@ void _renderStyleInto(
   final captureAny = retainStyle || captureLoop;
   if (spans == null) {
     if (!style.stroke && style.hasBooleanFill) {
+      if (ws._tileActive && identical(dst, ws._tileDst)) {
+        ws._flushTilesMidFrame();
+      }
       final bounds4 = ws._bounds4;
       if (!style.writeDrawBounds(frame, bounds4, ws._tmpBounds4)) return;
       final bx0 = _clampFloor(
@@ -2822,8 +3008,20 @@ void _renderStyleInto(
         clipY1,
         2,
       );
-      if (bx0 >= bx1 || by0 >= by1) return;
+      if (bx0 >= bx1 || by0 >= by1) {
+        if (fastlottieProfileEnabled && prof != null && prof.analyzeStructure) {
+          prof.stylesCulledBounds++;
+        }
+        return;
+      }
+      if (fastlottieProfileEnabled && prof != null && prof.analyzeStructure) {
+        prof.pathBooleanFill++;
+      }
       spans = ws._spans;
+      final tBool0 =
+          fastlottieProfileEnabled && prof != null && prof.measureTiming
+          ? prof.nowTicks()
+          : 0;
       _rasterBooleanSources(
         style.sources,
         0,
@@ -2836,9 +3034,14 @@ void _renderStyleInto(
         ws,
         0,
       );
+      if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+        prof.geoPrepTicks += prof.nowTicks() - tBool0;
+      }
     } else {
-      final canFuseSolid =
-          clipMask == null && style.gradient == null && blendMode == 0;
+      final useTile = tileEligible && !captureAny;
+      if (ws._tileActive && !useTile && identical(dst, ws._tileDst)) {
+        ws._flushTilesMidFrame();
+      }
       if (canFuseSolid && useNative && !captureAny) {
         final staticLeaf = style.staticFillLeaf;
         if (staticLeaf != null) {
@@ -2868,31 +3071,96 @@ void _renderStyleInto(
             clipY1,
             2,
           );
-          if (x0 >= x1 || y0 >= y1) return;
-          final cached = ws._staticPolyline(staticLeaf, frame);
-          if (cached.contourCount == 0) return;
-          final color = _stylePremul(style, frame, a);
-          if (ws._rasterizeSolidTransformed(
-            cached,
-            ma,
-            mb,
-            mc,
-            md,
-            mtx,
-            mty,
-            style.evenOdd,
-            x0,
-            y0,
-            x1,
-            y1,
-            dst,
-            dstOriginX,
-            dstOriginY,
-            dstStride,
-            color,
-          )) {
+          if (x0 >= x1 || y0 >= y1) {
+            if (fastlottieProfileEnabled &&
+                prof != null &&
+                prof.analyzeStructure) {
+              prof.stylesCulledBounds++;
+            }
             return;
           }
+          final tStaticPoly0 =
+              fastlottieProfileEnabled && prof != null && prof.measureTiming
+              ? prof.nowTicks()
+              : 0;
+          final cached = ws._staticPolyline(staticLeaf, frame);
+          if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+            prof.geoPrepTicks += prof.nowTicks() - tStaticPoly0;
+          }
+          if (cached.contourCount == 0) return;
+          final color = _stylePremul(style, frame, a);
+          final tXformFfi0 =
+              fastlottieProfileEnabled && prof != null && prof.measureTiming
+              ? prof.nowTicks()
+              : 0;
+          final okXform = useTile
+              ? ws._tilePushPolyXform(
+                  cached,
+                  ma,
+                  mb,
+                  mc,
+                  md,
+                  mtx,
+                  mty,
+                  style.evenOdd,
+                  x0,
+                  y0,
+                  x1,
+                  y1,
+                  color,
+                )
+              : ws._rasterizeSolidTransformed(
+                  cached,
+                  ma,
+                  mb,
+                  mc,
+                  md,
+                  mtx,
+                  mty,
+                  style.evenOdd,
+                  x0,
+                  y0,
+                  x1,
+                  y1,
+                  dst,
+                  dstOriginX,
+                  dstOriginY,
+                  dstStride,
+                  color,
+                );
+          if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+            prof.ffiSolidXformTicks += prof.nowTicks() - tXformFfi0;
+          }
+          if (okXform) {
+            if (fastlottieProfileEnabled && prof != null) {
+              if (prof.analyzeStructure) prof.pathStaticXformFused++;
+              prof._recordStyleDrawn(
+                style,
+                frame,
+                a,
+                ma,
+                mb,
+                mc,
+                md,
+                mtx,
+                mty,
+                dst,
+                dstOriginX,
+                dstOriginY,
+                dstStride,
+                x0,
+                y0,
+                x1,
+                y1,
+                isOpaqueSolid: (color >>> 24) == 255,
+                solidColor: color,
+                blendMode: 0,
+                hasClipMask: false,
+              );
+            }
+            return;
+          }
+          if (useTile) ws._flushTilesMidFrame();
         }
       }
       final source = style.dynamicBezierFillLeaf;
@@ -2932,7 +3200,14 @@ void _renderStyleInto(
               clipY1,
               2,
             );
-            if (x0 >= x1 || y0 >= y1) return;
+            if (x0 >= x1 || y0 >= y1) {
+              if (fastlottieProfileEnabled &&
+                  prof != null &&
+                  prof.analyzeStructure) {
+                prof.stylesCulledBounds++;
+              }
+              return;
+            }
             var closingCurve = source.closed;
             if (source.closures.isNotEmpty) {
               final times = source.track.keyframes!.times;
@@ -2947,34 +3222,268 @@ void _renderStyleInto(
               }
             }
             final color = _stylePremul(style, frame, a);
-            if (ws._bezierFillSolid(
-              pts,
-              count,
-              closingCurve,
+            final tBezFfi0 =
+                fastlottieProfileEnabled && prof != null && prof.measureTiming
+                ? prof.nowTicks()
+                : 0;
+            final okBez = useTile
+                ? ws._tilePushBezier(
+                    pts,
+                    count,
+                    closingCurve,
+                    ma,
+                    mb,
+                    mc,
+                    md,
+                    mtx,
+                    mty,
+                    0.0625,
+                    style.evenOdd,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    color,
+                  )
+                : ws._bezierFillSolid(
+                    pts,
+                    count,
+                    closingCurve,
+                    ma,
+                    mb,
+                    mc,
+                    md,
+                    mtx,
+                    mty,
+                    0.0625,
+                    style.evenOdd,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    dst,
+                    dstOriginX,
+                    dstOriginY,
+                    dstStride,
+                    color,
+                  );
+            if (fastlottieProfileEnabled &&
+                prof != null &&
+                prof.measureTiming) {
+              prof.ffiBezierSolidTicks += prof.nowTicks() - tBezFfi0;
+            }
+            if (okBez) {
+              if (fastlottieProfileEnabled && prof != null) {
+                if (prof.analyzeStructure) prof.pathDynBezierFused++;
+                prof._recordStyleDrawn(
+                  style,
+                  frame,
+                  a,
+                  ma,
+                  mb,
+                  mc,
+                  md,
+                  mtx,
+                  mty,
+                  dst,
+                  dstOriginX,
+                  dstOriginY,
+                  dstStride,
+                  x0,
+                  y0,
+                  x1,
+                  y1,
+                  isOpaqueSolid: (color >>> 24) == 255,
+                  solidColor: color,
+                  blendMode: 0,
+                  hasClipMask: false,
+                );
+              }
+              return;
+            }
+            if (useTile) ws._flushTilesMidFrame();
+          }
+        }
+      }
+      if (style.stroke &&
+          canFuseSolid &&
+          useNative &&
+          !captureAny &&
+          ws._nativeStroke) {
+        final strokeWidth = style.width.scalar(frame);
+        if (strokeWidth <= 0) return;
+        final localBounds = ws._bounds4;
+        if (!style.writeDrawBounds(frame, localBounds, ws._tmpBounds4)) return;
+        final x0 = _clampFloor(
+          _transformedMinX4(localBounds, ma, mc, mtx),
+          clipX0,
+          clipX1,
+          -2,
+        );
+        final y0 = _clampFloor(
+          _transformedMinY4(localBounds, mb, md, mty),
+          clipY0,
+          clipY1,
+          -2,
+        );
+        final x1 = _clampCeil(
+          _transformedMaxX4(localBounds, ma, mc, mtx),
+          clipX0,
+          clipX1,
+          2,
+        );
+        final y1 = _clampCeil(
+          _transformedMaxY4(localBounds, mb, md, mty),
+          clipY0,
+          clipY1,
+          2,
+        );
+        if (x0 >= x1 || y0 >= y1) {
+          if (fastlottieProfileEnabled &&
+              prof != null &&
+              prof.analyzeStructure) {
+            prof.stylesCulledBounds++;
+          }
+          return;
+        }
+        final scaleX = math.sqrt(ma * ma + mb * mb);
+        final scaleY = math.sqrt(mc * mc + md * md);
+        final maxScale = math.max(scaleX, scaleY);
+        final localFlatness = maxScale <= 1e-6
+            ? 0.25
+            : (0.25 / maxScale).clamp(0.005, 1.5);
+        final flatnessSq = localFlatness * localFlatness;
+        final tStrokePrep0 =
+            fastlottieProfileEnabled && prof != null && prof.measureTiming
+            ? prof.nowTicks()
+            : 0;
+        final targetPoly = ws._polyPath..clear();
+        final sources = style.sources;
+        for (var i = sources.length - 1; i >= 0; i--) {
+          _appendSourceLocal(
+            sources[i],
+            frame,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            flatnessSq,
+            targetPoly,
+            ws,
+          );
+        }
+        if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+          final dt = prof.nowTicks() - tStrokePrep0;
+          prof.geoFlattenTicks += dt;
+          prof.geoPrepTicks += dt;
+        }
+        if (targetPoly.contourCount == 0) return;
+        PolyPath finalLocalPoly = targetPoly;
+        final dash = style.dash;
+        if (dash != null) {
+          final tDash0 =
+              fastlottieProfileEnabled && prof != null && prof.measureTiming
+              ? prof.nowTicks()
+              : 0;
+          final dashed = ws._workPolyA..clear();
+          _applyDash(targetPoly, dash, frame, dashed, ws._cumLengths);
+          if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+            final dt = prof.nowTicks() - tDash0;
+            prof.geoDashTicks += dt;
+            prof.geoPrepTicks += dt;
+          }
+          finalLocalPoly = dashed;
+          if (finalLocalPoly.contourCount == 0) return;
+        }
+        final color = _stylePremul(style, frame, a);
+        final tStrokeFfi0 =
+            fastlottieProfileEnabled && prof != null && prof.measureTiming
+            ? prof.nowTicks()
+            : 0;
+        final okStroke = useTile
+            ? ws._tilePushStroke(
+                finalLocalPoly,
+                strokeWidth * 0.5,
+                style.cap,
+                style.join,
+                style.miter,
+                localFlatness,
+                ma,
+                mb,
+                mc,
+                md,
+                mtx,
+                mty,
+                x0,
+                y0,
+                x1,
+                y1,
+                color,
+              )
+            : ws._strokeFillSolid(
+                finalLocalPoly,
+                strokeWidth * 0.5,
+                style.cap,
+                style.join,
+                style.miter,
+                localFlatness,
+                ma,
+                mb,
+                mc,
+                md,
+                mtx,
+                mty,
+                x0,
+                y0,
+                x1,
+                y1,
+                dst,
+                dstOriginX,
+                dstOriginY,
+                dstStride,
+                color,
+              );
+        if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+          prof.ffiSolidTicks += prof.nowTicks() - tStrokeFfi0;
+        }
+        if (okStroke) {
+          if (fastlottieProfileEnabled && prof != null) {
+            if (prof.analyzeStructure) prof.pathSolidFused++;
+            prof._recordStyleDrawn(
+              style,
+              frame,
+              a,
               ma,
               mb,
               mc,
               md,
               mtx,
               mty,
-              0.0625,
-              style.evenOdd,
-              x0,
-              y0,
-              x1,
-              y1,
               dst,
               dstOriginX,
               dstOriginY,
               dstStride,
-              color,
-            )) {
-              return;
-            }
+              x0,
+              y0,
+              x1,
+              y1,
+              isOpaqueSolid: (color >>> 24) == 255,
+              solidColor: color,
+              blendMode: 0,
+              hasClipMask: false,
+            );
           }
+          return;
         }
+        if (useTile) ws._flushTilesMidFrame();
       }
-      if (!_prepareStylePolygon(
+      final tPrep0 =
+          fastlottieProfileEnabled && prof != null && prof.measureTiming
+          ? prof.nowTicks()
+          : 0;
+      final prepared = _prepareStylePolygon(
         style,
         frame,
         clipX0,
@@ -2988,27 +3497,67 @@ void _renderStyleInto(
         mtx,
         mty,
         ws,
-      )) {
+      );
+      if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+        prof.geoPrepTicks += prof.nowTicks() - tPrep0;
+      }
+      if (!prepared) {
         return;
       }
       final x0 = ws._clipX0, y0 = ws._clipY0, x1 = ws._clipX1, y1 = ws._clipY1;
       final useEvenOdd = !style.stroke && style.evenOdd;
       if (canFuseSolid && useNative) {
         final color = _stylePremul(style, frame, a);
-        if (ws._rasterizeSolid(
-          ws._workPolyB,
-          useEvenOdd,
-          captureAny ? ws._spans : null,
-          x0,
-          y0,
-          x1,
-          y1,
-          dst,
-          dstOriginX,
-          dstOriginY,
-          dstStride,
-          color,
-        )) {
+        final tSolidFfi0 =
+            fastlottieProfileEnabled && prof != null && prof.measureTiming
+            ? prof.nowTicks()
+            : 0;
+        final okSolid = useTile
+            ? ws._tilePushPoly(ws._workPolyB, useEvenOdd, x0, y0, x1, y1, color)
+            : ws._rasterizeSolid(
+                ws._workPolyB,
+                useEvenOdd,
+                captureAny ? ws._spans : null,
+                x0,
+                y0,
+                x1,
+                y1,
+                dst,
+                dstOriginX,
+                dstOriginY,
+                dstStride,
+                color,
+              );
+        if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+          prof.ffiSolidTicks += prof.nowTicks() - tSolidFfi0;
+        }
+        if (okSolid) {
+          if (fastlottieProfileEnabled && prof != null) {
+            if (prof.analyzeStructure) prof.pathSolidFused++;
+            prof._recordStyleDrawn(
+              style,
+              frame,
+              a,
+              ma,
+              mb,
+              mc,
+              md,
+              mtx,
+              mty,
+              dst,
+              dstOriginX,
+              dstOriginY,
+              dstStride,
+              x0,
+              y0,
+              x1,
+              y1,
+              isOpaqueSolid: (color >>> 24) == 255,
+              solidColor: color,
+              blendMode: 0,
+              hasClipMask: false,
+            );
+          }
           if (retainStyle && ws._spans.spanCount > 0) {
             ws._retain(
               style,
@@ -3043,9 +3592,14 @@ void _renderStyleInto(
           }
           return;
         }
+        if (useTile) ws._flushTilesMidFrame();
       } else if (canFuseSolid && !useNative && !captureAny) {
         final color = _stylePremul(style, frame, a);
-        if (ws._rasterizeSolidDart(
+        final tDartSolid0 =
+            fastlottieProfileEnabled && prof != null && prof.measureTiming
+            ? prof.nowTicks()
+            : 0;
+        final okDartSolid = ws._rasterizeSolidDart(
           ws._workPolyB,
           useEvenOdd,
           x0,
@@ -3057,11 +3611,48 @@ void _renderStyleInto(
           dstOriginY,
           dstStride,
           color,
-        )) {
+        );
+        if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+          prof.dartSolidTicks += prof.nowTicks() - tDartSolid0;
+        }
+        if (okDartSolid) {
+          if (fastlottieProfileEnabled && prof != null) {
+            if (prof.analyzeStructure) prof.pathSolidFused++;
+            prof._recordStyleDrawn(
+              style,
+              frame,
+              a,
+              ma,
+              mb,
+              mc,
+              md,
+              mtx,
+              mty,
+              dst,
+              dstOriginX,
+              dstOriginY,
+              dstStride,
+              x0,
+              y0,
+              x1,
+              y1,
+              isOpaqueSolid: (color >>> 24) == 255,
+              solidColor: color,
+              blendMode: 0,
+              hasClipMask: false,
+            );
+          }
           return;
         }
       }
+      final tRaster0 =
+          fastlottieProfileEnabled && prof != null && prof.measureTiming
+          ? prof.nowTicks()
+          : 0;
       ws._rasterize(ws._workPolyB, useEvenOdd, ws._spans, x0, y0, x1, y1);
+      if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+        prof.rasterSpansTicks += prof.nowTicks() - tRaster0;
+      }
       spans = ws._spans;
     }
     if (retainStyle && spans.spanCount > 0) {
@@ -3098,10 +3689,20 @@ void _renderStyleInto(
     }
   }
   if (clipMask != null) {
+    final tInter0 =
+        fastlottieProfileEnabled && prof != null && prof.measureTiming
+        ? prof.nowTicks()
+        : 0;
     RleSpans.intersect(spans, clipMask, ws._intersectSpans);
+    if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+      prof.rleIntersectTicks += prof.nowTicks() - tInter0;
+    }
     spans = ws._intersectSpans;
   }
   if (spans.spanCount == 0) return;
+  if (ws._tileActive && identical(dst, ws._tileDst)) {
+    ws._flushTilesMidFrame();
+  }
 
   // Rasterizing or allocating a gradient may grow the Wasm heap. Acquire a
   // fresh view only after that work and use it in allocation-free pixel loops.
@@ -3109,6 +3710,10 @@ void _renderStyleInto(
   final grad = style.gradient;
   if (grad == null) {
     final color = _stylePremul(style, frame, a);
+    final tBlend0 =
+        fastlottieProfileEnabled && prof != null && prof.measureTiming
+        ? prof.nowTicks()
+        : 0;
     if (blendMode == 0) {
       SwarBlender.fillSolidSpans(
         dst.typedList,
@@ -3131,6 +3736,35 @@ void _renderStyleInto(
         nativeDst,
       );
     }
+    if (fastlottieProfileEnabled && prof != null) {
+      if (prof.measureTiming) {
+        prof.solidBlendTicks += prof.nowTicks() - tBlend0;
+      }
+      if (prof.analyzeStructure) prof.pathSolidSpans++;
+      prof._recordStyleDrawn(
+        style,
+        frame,
+        a,
+        ma,
+        mb,
+        mc,
+        md,
+        mtx,
+        mty,
+        dst,
+        dstOriginX,
+        dstOriginY,
+        dstStride,
+        spans.minX,
+        spans.minY,
+        spans.maxX,
+        spans.maxY,
+        isOpaqueSolid: blendMode == 0 && (color >>> 24) == 255,
+        solidColor: color,
+        blendMode: blendMode,
+        hasClipMask: clipMask != null,
+      );
+    }
   } else {
     final det = ma * md - mb * mc;
     if (det.abs() <= 1e-12) return;
@@ -3141,13 +3775,26 @@ void _renderStyleInto(
     final id = ma * invDet;
     final itx = (mc * mty - md * mtx) * invDet;
     final ity = (mb * mtx - ma * mty) * invDet;
+    final tLut0 = fastlottieProfileEnabled && prof != null && prof.measureTiming
+        ? prof.nowTicks()
+        : 0;
     final lut = _evalGradientLut(grad, frame, ws);
+    if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+      prof.gradLutTicks += prof.nowTicks() - tLut0;
+    }
     final s = grad.start.at(frame);
     final e = grad.end.at(frame);
+    final tGrad0 =
+        fastlottieProfileEnabled && prof != null && prof.measureTiming
+        ? prof.nowTicks()
+        : 0;
+    var isFocal = false;
+    var handled = false;
     if (grad.hasFocalPoint) {
       final fx = e[0] - s[0], fy = e[1] - s[1];
       final focus = grad.focalOffset(frame, fx, fy);
       if (focus != null) {
+        isFocal = true;
         _fillFocalGradientSpans(
           dst.typedList,
           dstOriginX,
@@ -3163,10 +3810,11 @@ void _renderStyleInto(
           math.max(.001, _hypot(fx, fy)),
           focus,
         );
-        return;
+        handled = true;
       }
     }
-    if (nativeDst != null &&
+    if (!handled &&
+        nativeDst != null &&
         isNativeGradientSupported &&
         nativeGradientSpans(
           nativeDst,
@@ -3190,47 +3838,86 @@ void _renderStyleInto(
           e[0],
           e[1],
         )) {
-      return;
+      handled = true;
     }
-    if (grad.radial) {
-      SwarBlender.fillRadialGradientSpans(
-        dst.typedList,
+    if (!handled) {
+      if (grad.radial) {
+        SwarBlender.fillRadialGradientSpans(
+          dst.typedList,
+          dstOriginX,
+          dstOriginY,
+          dstStride,
+          spans,
+          lut.typedList,
+          a,
+          ia,
+          ib,
+          ic,
+          id,
+          itx,
+          ity,
+          s[0],
+          s[1],
+          e[0],
+          e[1],
+        );
+      } else {
+        SwarBlender.fillLinearGradientSpans(
+          dst.typedList,
+          dstOriginX,
+          dstOriginY,
+          dstStride,
+          spans,
+          lut.typedList,
+          a,
+          ia,
+          ib,
+          ic,
+          id,
+          itx,
+          ity,
+          s[0],
+          s[1],
+          e[0],
+          e[1],
+        );
+      }
+    }
+    if (fastlottieProfileEnabled && prof != null) {
+      if (prof.measureTiming) {
+        prof.gradBlendTicks += prof.nowTicks() - tGrad0;
+      }
+      if (prof.analyzeStructure) {
+        if (isFocal) {
+          prof.pathGradFocal++;
+        } else if (grad.radial) {
+          prof.pathGradRadial++;
+        } else {
+          prof.pathGradLinear++;
+        }
+      }
+      prof._recordStyleDrawn(
+        style,
+        frame,
+        a,
+        ma,
+        mb,
+        mc,
+        md,
+        mtx,
+        mty,
+        dst,
         dstOriginX,
         dstOriginY,
         dstStride,
-        spans,
-        lut.typedList,
-        a,
-        ia,
-        ib,
-        ic,
-        id,
-        itx,
-        ity,
-        s[0],
-        s[1],
-        e[0],
-        e[1],
-      );
-    } else {
-      SwarBlender.fillLinearGradientSpans(
-        dst.typedList,
-        dstOriginX,
-        dstOriginY,
-        dstStride,
-        spans,
-        lut.typedList,
-        a,
-        ia,
-        ib,
-        ic,
-        id,
-        itx,
-        ity,
-        s[0],
-        s[1],
-        e[0],
-        e[1],
+        spans.minX,
+        spans.minY,
+        spans.maxX,
+        spans.maxY,
+        isOpaqueSolid: false,
+        solidColor: 0,
+        blendMode: blendMode,
+        hasClipMask: clipMask != null,
       );
     }
   }
@@ -3544,7 +4231,15 @@ bool _prepareStylePolygon(
     clipY1,
     2,
   );
-  if (effClipX0 >= effClipX1 || effClipY0 >= effClipY1) return false;
+  if (effClipX0 >= effClipX1 || effClipY0 >= effClipY1) {
+    if (fastlottieProfileEnabled) {
+      final prof = ws.profiler;
+      if (prof != null && prof.analyzeStructure) prof.stylesCulledBounds++;
+    }
+    return false;
+  }
+
+  final prof = fastlottieProfileEnabled ? ws.profiler : null;
 
   // Static leaves can be placed directly in device space, even when their
   // parent animates. Fill has no local-space dash or stroke expansion step.
@@ -3552,6 +4247,10 @@ bool _prepareStylePolygon(
   if (leaf != null) {
     final cached = ws._staticPolyline(leaf, frame);
     if (cached.contourCount == 0) return false;
+    final tXform0 =
+        fastlottieProfileEnabled && prof != null && prof.measureTiming
+        ? prof.nowTicks()
+        : 0;
     (ws._workPolyB..clear()).appendTransformed(
       cached,
       ma,
@@ -3561,6 +4260,9 @@ bool _prepareStylePolygon(
       mtx,
       mty,
     );
+    if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+      prof.geoXformCopyTicks += prof.nowTicks() - tXform0;
+    }
     ws._clipX0 = effClipX0;
     ws._clipY0 = effClipY0;
     ws._clipX1 = effClipX1;
@@ -3581,6 +4283,10 @@ bool _prepareStylePolygon(
     }
     if (source is _BezierGeometry && !source.isPathStatic) {
       final device = ws._workPolyB..clear();
+      final tFlat0 =
+          fastlottieProfileEnabled && prof != null && prof.measureTiming
+          ? prof.nowTicks()
+          : 0;
       _flattenBezier(
         source,
         frame,
@@ -3588,6 +4294,9 @@ bool _prepareStylePolygon(
         device,
         transform: (ma, mb, mc, md, mtx, mty),
       );
+      if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+        prof.geoFlattenTicks += prof.nowTicks() - tFlat0;
+      }
       if (fastlottieTelemetryEnabled) ws.fusedFillDraws++;
       if (device.contourCount == 0) return false;
       ws._clipX0 = effClipX0;
@@ -3610,6 +4319,9 @@ bool _prepareStylePolygon(
   // Build local polyline path (or transformed polyline path).
   final targetPoly = ws._polyPath..clear();
   final sources = style.sources;
+  final tFlat1 = fastlottieProfileEnabled && prof != null && prof.measureTiming
+      ? prof.nowTicks()
+      : 0;
   for (var i = sources.length - 1; i >= 0; i--) {
     _appendSourceLocal(
       sources[i],
@@ -3625,19 +4337,33 @@ bool _prepareStylePolygon(
       ws,
     );
   }
+  if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+    prof.geoFlattenTicks += prof.nowTicks() - tFlat1;
+  }
   if (targetPoly.contourCount == 0) return false;
 
   PolyPath finalLocalPoly = targetPoly;
   final dash = style.dash;
   if (dash != null) {
     final dashed = ws._workPolyA..clear();
+    final tDash0 =
+        fastlottieProfileEnabled && prof != null && prof.measureTiming
+        ? prof.nowTicks()
+        : 0;
     _applyDash(targetPoly, dash, frame, dashed, ws._cumLengths);
+    if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+      prof.geoDashTicks += prof.nowTicks() - tDash0;
+    }
     finalLocalPoly = dashed;
     if (finalLocalPoly.contourCount == 0) return false;
   }
 
   if (style.stroke) {
     final expanded = ws._strokePoly..clear();
+    final tStroke0 =
+        fastlottieProfileEnabled && prof != null && prof.measureTiming
+        ? prof.nowTicks()
+        : 0;
     _expandStroke(
       finalLocalPoly,
       strokeWidth * 0.5,
@@ -3648,13 +4374,22 @@ bool _prepareStylePolygon(
       expanded,
       ws._strokeScratch,
     );
+    if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+      prof.geoStrokeTicks += prof.nowTicks() - tStroke0;
+    }
     finalLocalPoly = expanded;
     if (finalLocalPoly.contourCount == 0) return false;
   }
 
   // Transform final local contour to device pixel coordinates and rasterize.
   final devicePoly = ws._workPolyB..clear();
+  final tXform1 = fastlottieProfileEnabled && prof != null && prof.measureTiming
+      ? prof.nowTicks()
+      : 0;
   devicePoly.appendTransformed(finalLocalPoly, ma, mb, mc, md, mtx, mty);
+  if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
+    prof.geoXformCopyTicks += prof.nowTicks() - tXform1;
+  }
 
   ws._clipX0 = effClipX0;
   ws._clipY0 = effClipY0;

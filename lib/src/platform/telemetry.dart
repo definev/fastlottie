@@ -8,3 +8,12 @@
 const bool fastlottieTelemetryEnabled =
     !bool.fromEnvironment('dart.vm.product') ||
     bool.fromEnvironment('FASTLOTTIE_TELEMETRY');
+
+/// Compile-time toggle for fine-grained stage-by-stage software rasterizer
+/// profiling (timers, structural/primitive counters, overdraw, and temporal
+/// coherence analysis). Always `false` unless explicitly compiled with
+/// `-DFASTLOTTIE_PROFILE=true` so production and standard benchmarks compile out
+/// every profiling hook with zero overhead.
+const bool fastlottieProfileEnabled = bool.fromEnvironment(
+  'FASTLOTTIE_PROFILE',
+);

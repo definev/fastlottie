@@ -729,6 +729,44 @@ class NativeCoverageWorkspace {
   int _points = 0, _contours = 0, _peakCells = 0;
   int get borrowedDraws => 0;
   int copiedDraws = 0;
+  Int64List? enableProfile({bool timing = false, bool stats = false}) => null;
+  void disableProfile() {}
+  int strokeFillSolid(
+    Float32List sx,
+    Float32List sy,
+    int vertices,
+    Int32List starts,
+    Int32List ends,
+    Uint8List closed,
+    int contours,
+    double hw,
+    int cap,
+    int join,
+    double miter,
+    double flatness,
+    Float64List scratch,
+    Float32List outX,
+    Float32List outY,
+    int vertexCapacity,
+    Int32List outStarts,
+    Int32List outEnds,
+    int contourCapacity,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    NativePixelBuffer dst,
+    int originX,
+    int originY,
+    int stride,
+    int color,
+  ) => -2;
   bool get hasOversizedScratch =>
       _peakCells > 256 * 256 || _points > 8192 || _contours > 512;
 
@@ -1107,4 +1145,111 @@ class NativeCoverageWorkspace {
       _ptsCap = 0;
     }
   }
+}
+
+abstract class NativeTileEngine {
+  static NativeTileEngine? tryCreate([NativeCoverageWorkspace? coverage]) =>
+      null;
+  void attachProfileFrom(NativeCoverageWorkspace? coverage) {}
+  void detachProfile() {}
+  void invalidateTemporal() {}
+  bool beginFrame(
+    int width,
+    int height, {
+    required bool temporalMode,
+    required bool dstHasPrev,
+  }) => false;
+  int pushPolyXform(
+    Float32List vx,
+    Float32List vy,
+    Int32List s,
+    Int32List e,
+    int nv,
+    int nc,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    bool odd,
+    int color,
+  ) => -2;
+  int pushPoly(
+    Float32List vx,
+    Float32List vy,
+    Int32List s,
+    Int32List e,
+    int nv,
+    int nc,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    bool odd,
+    int color,
+  ) => -2;
+  int pushBezier(
+    Float32List pts,
+    int count,
+    bool closingCurve,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    double flatnessSq,
+    bool odd,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int color,
+  ) => -2;
+  int pushStroke(
+    Float32List sx,
+    Float32List sy,
+    int vertices,
+    Int32List starts,
+    Int32List ends,
+    Uint8List closed,
+    int contours,
+    double hw,
+    int cap,
+    int join,
+    double miter,
+    double flatness,
+    Float64List scratch,
+    Float32List outX,
+    Float32List outY,
+    int vertexCapacity,
+    Int32List outStarts,
+    Int32List outEnds,
+    int contourCapacity,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int color,
+  ) => -2;
+  void flush(
+    NativePixelBuffer dst,
+    int originX,
+    int originY,
+    int stride, {
+    required bool loadBackdrop,
+    required bool isFinal,
+  }) {}
+  void dispose() {}
 }
