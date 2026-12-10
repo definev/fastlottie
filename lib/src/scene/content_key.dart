@@ -75,20 +75,21 @@ final class _ContentKeyHasher {
     final data = t.keyframes!;
     _mixInt(data.count);
     final values = data.values;
+    final vOff = data.valuesOffset;
     final controls = data.easing;
     final w = data.width;
     _mixInt(w);
     for (var key = 0; key < data.count; key++) {
-      _mixDouble(data.times[key]);
+      _mixDouble(data.timeAt(key));
       _mixInt(
         (data.isHold(key) ? 1 : 0) |
             (data.hasEnd(key) ? 2 : 0) |
             (data.hasTangents(key) ? 4 : 0) |
-            ((data.metadata[key] & Keyframes.linearFlag) != 0 ? 8 : 0),
+            ((data.flagsAt(key) & Keyframes.linearFlag) != 0 ? 8 : 0),
       );
-      _mixFloatRange(values, key * data.stride, w);
+      _mixFloatRange(values, vOff + key * data.stride, w);
       if (data.hasEnd(key)) {
-        _mixFloatRange(values, data.endOffset(key), w);
+        _mixFloatRange(values, vOff + data.endOffset(key), w);
       }
       final easeCount = data.easeCount(key);
       _mixInt(easeCount);
@@ -97,7 +98,7 @@ final class _ContentKeyHasher {
         _mixDouble(controls[i]);
       }
       if (data.hasTangents(key)) {
-        _mixFloatRange(data.tangents!, key * 4, 4);
+        _mixFloatRange(data.tangents!, data.tangentsOffset + key * 4, 4);
       }
     }
   }

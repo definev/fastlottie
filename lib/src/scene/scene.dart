@@ -887,118 +887,258 @@ BlendMode? _resolveBlendMode(int bm) => switch (bm) {
   _ => null,
 };
 
+final class _GroupCanvasState {
+  Path? cachedPath;
+  Path? ownedPath;
+  double lastFrame = double.nan;
+  Rect? cachedPathBounds;
+  Rect? cachedDrawBounds;
+  double lastPathBoundsFrame = double.nan;
+  double lastDrawBoundsFrame = double.nan;
+}
+
 class _Group implements _PathSource, _Draw {
-  _Group(this.sources, this.draws, this.transform);
-  final List<_PathSource> sources;
-  final List<_Draw> draws;
+  _Group(List<_PathSource> sources, List<_Draw> draws, this.transform)
+    : _sources = _packSources(sources),
+      _draws = _packDraws(draws);
+
+  static Object _packSources(List<_PathSource> list) => list.length == 1
+      ? list[0]
+      : (list.isEmpty
+            ? const <_PathSource>[]
+            : List<_PathSource>.of(list, growable: false));
+
+  static Object _packDraws(List<_Draw> list) => list.length == 1
+      ? list[0]
+      : (list.isEmpty
+            ? const <_Draw>[]
+            : List<_Draw>.of(list, growable: false));
+
+  Object _sources;
+  final Object _draws;
   final _Transform transform;
-  late final bool hasPathContent = sources.any(
-    (s) => s is! _Group || s.hasPathContent,
-  );
+  int _flags = 0;
+  List<_Draw>? _softwareDraws;
+  _Style? _singlePaint;
+  _GroupCanvasState? _canvas;
+
+  @pragma('vm:prefer-inline')
+  int get sourceCount => _sources is List ? (_sources as List).length : 1;
+
+  @pragma('vm:prefer-inline')
+  _PathSource sourceAt(int i) => _sources is List
+      ? (_sources as List<_PathSource>)[i]
+      : _sources as _PathSource;
+
+  List<_PathSource> get sources => _sources is List
+      ? _sources as List<_PathSource>
+      : <_PathSource>[_sources as _PathSource];
+
+  @pragma('vm:prefer-inline')
+  int get drawCount => _draws is List ? _draws.length : 1;
+
+  @pragma('vm:prefer-inline')
+  _Draw drawAt(int i) =>
+      _draws is List ? (_draws as List<_Draw>)[i] : _draws as _Draw;
+
+  List<_Draw> get draws =>
+      _draws is List ? _draws as List<_Draw> : <_Draw>[_draws as _Draw];
+
+  void unwrapSources(void Function(_PathSource) visitSource) {
+    final raw = _sources;
+    if (raw is List) {
+      final list = raw as List<_PathSource>;
+      for (var i = 0; i < list.length; i++) {
+        var s = list[i];
+        if (s is _Shape) {
+          var next = s.content;
+          while (next is _Shape) {
+            next = next.content;
+          }
+          s = list[i] = next;
+        }
+        visitSource(s);
+      }
+    } else {
+      var s = raw as _PathSource;
+      if (s is _Shape) {
+        var next = s.content;
+        while (next is _Shape) {
+          next = next.content;
+        }
+        s = _sources = next;
+      }
+      visitSource(s);
+    }
+  }
+
+  static const int _fFlagsInit = 1 << 0;
+  static const int _fHasPathContent = 1 << 1;
+  static const int _fHasBooleanPath = 1 << 2;
+  static const int _fIsStatic = 1 << 3;
+  static const int _fIsPathStatic = 1 << 4;
+  static const int _fSinglePaintInit = 1 << 5;
+
+  void _initFlags() {
+    var f = _fFlagsInit;
+    var hasPath = false;
+    var hasBool = false;
+    var srcStatic = true;
+    var srcPathStatic = true;
+    final sn = sourceCount;
+    for (var i = 0; i < sn; i++) {
+      final s = sourceAt(i);
+      if (!hasPath && (s is! _Group || s.hasPathContent)) hasPath = true;
+      if (!hasBool && _hasBooleanPath(s)) hasBool = true;
+      if (srcStatic && !s.isStatic) srcStatic = false;
+      if (srcPathStatic && !s.isPathStatic) srcPathStatic = false;
+    }
+    var drawStatic = srcStatic && transform.isStatic;
+    if (drawStatic) {
+      final dn = drawCount;
+      for (var i = 0; i < dn; i++) {
+        if (!drawAt(i).isStatic) {
+          drawStatic = false;
+          break;
+        }
+      }
+    }
+    if (hasPath) f |= _fHasPathContent;
+    if (hasBool) f |= _fHasBooleanPath;
+    if (drawStatic) f |= _fIsStatic;
+    if (srcPathStatic && transform.isSpatialStatic) f |= _fIsPathStatic;
+    _flags |= f;
+  }
+
+  bool get hasPathContent {
+    if ((_flags & _fFlagsInit) == 0) _initFlags();
+    return (_flags & _fHasPathContent) != 0;
+  }
+
+  bool get hasBooleanPath {
+    if ((_flags & _fFlagsInit) == 0) _initFlags();
+    return (_flags & _fHasBooleanPath) != 0;
+  }
+
+  @override
+  bool get isStatic {
+    if ((_flags & _fFlagsInit) == 0) _initFlags();
+    return (_flags & _fIsStatic) != 0;
+  }
+
+  @override
+  bool get isPathStatic {
+    if ((_flags & _fFlagsInit) == 0) _initFlags();
+    return (_flags & _fIsPathStatic) != 0;
+  }
+
   // Software traversal can bypass groups that cannot change their children's
   // drawing. Keep the original tree for paths, bounds and content keys.
-  late final List<_Draw> softwareDraws = _flattenIdentityDraws();
+  List<_Draw> get softwareDraws => _softwareDraws ??= _flattenIdentityDraws();
 
   List<_Draw> _flattenIdentityDraws() {
-    if (draws.length == 1) {
-      final child = draws.single;
+    final dn = drawCount;
+    if (dn == 0) return const <_Draw>[];
+    if (dn == 1) {
+      final child = drawAt(0);
       return child is _Group && child.transform.isDrawIdentity
           ? child.softwareDraws
           : draws;
     }
+    final list = _draws as List<_Draw>;
     List<_Draw>? flat;
-    for (var i = 0; i < draws.length; i++) {
-      final draw = draws[i];
+    for (var i = 0; i < dn; i++) {
+      final draw = list[i];
       if (draw is _Group && draw.transform.isDrawIdentity) {
-        flat ??= draws.sublist(0, i);
+        flat ??= list.sublist(0, i);
         flat.addAll(draw.softwareDraws);
       } else {
         flat?.add(draw);
       }
     }
-    return flat ?? draws;
+    return flat ?? list;
   }
 
   // Multiple paint commands must first composite together using source-over.
-  late final _Style? singlePaint = softwareDraws.length != 1
-      ? null
-      : switch (softwareDraws.single) {
-          _Style style => style,
-          _Group group => group.singlePaint,
-          _ => null,
-        };
-  late final bool hasBooleanPath = sources.any(_hasBooleanPath);
-  Path? _cachedPath;
-  Path? _ownedPath;
-  double _lastFrame = double.nan;
-  Rect? _cachedPathBounds, _cachedDrawBounds;
-  double _lastPathBoundsFrame = double.nan, _lastDrawBoundsFrame = double.nan;
+  _Style? get singlePaint {
+    if ((_flags & _fSinglePaintInit) != 0) return _singlePaint;
+    _flags |= _fSinglePaintInit;
+    final sw = softwareDraws;
+    if (sw.length != 1) return _singlePaint = null;
+    final only = sw.single;
+    return _singlePaint = switch (only) {
+      _Style style => style,
+      _Group group => group.singlePaint,
+      _ => null,
+    };
+  }
 
-  @override
-  late final bool isStatic =
-      transform.isStatic &&
-      sources.every((s) => s.isStatic) &&
-      draws.every((d) => d.isStatic);
-  @override
-  late final bool isPathStatic =
-      transform.isSpatialStatic && sources.every((s) => s.isPathStatic);
+  _GroupCanvasState _ensureCanvas() => _canvas ??= _GroupCanvasState();
 
   @override
   Path path(double frame) {
-    if (_cachedPath != null && (isPathStatic || _lastFrame == frame)) {
-      return _cachedPath!;
+    final ui = _ensureCanvas();
+    if (ui.cachedPath != null && (isPathStatic || ui.lastFrame == frame)) {
+      return ui.cachedPath!;
     }
-    _lastFrame = frame;
-    if (transform.isSpatialIdentity && sources.length == 1) {
-      return _cachedPath = sources[0].path(frame);
+    ui.lastFrame = frame;
+    final sn = sourceCount;
+    if (transform.isSpatialIdentity && sn == 1) {
+      return ui.cachedPath = sourceAt(0).path(frame);
     }
-    final path = (_ownedPath ??= Path())..reset();
+    final path = (ui.ownedPath ??= Path())..reset();
     if (transform.isSpatialIdentity) {
-      for (final source in sources.reversed) {
-        path.addPath(source.path(frame), Offset.zero);
+      for (var i = sn - 1; i >= 0; i--) {
+        path.addPath(sourceAt(i).path(frame), Offset.zero);
       }
     } else if (transform.isTranslationOnly) {
       transform._evalTranslation(frame);
       final offset = Offset(transform._dx, transform._dy);
-      for (final source in sources.reversed) {
-        path.addPath(source.path(frame), offset);
+      for (var i = sn - 1; i >= 0; i--) {
+        path.addPath(sourceAt(i).path(frame), offset);
       }
     } else {
       final matrix = transform.matrix(frame);
-      for (final source in sources.reversed) {
-        path.addPath(source.path(frame), Offset.zero, matrix4: matrix);
+      for (var i = sn - 1; i >= 0; i--) {
+        path.addPath(sourceAt(i).path(frame), Offset.zero, matrix4: matrix);
       }
     }
-    return _cachedPath = path;
+    return ui.cachedPath = path;
   }
 
   @override
   Rect? pathBounds(double frame) {
-    if (isPathStatic && !_lastPathBoundsFrame.isNaN) return _cachedPathBounds;
-    if (_lastPathBoundsFrame == frame) return _cachedPathBounds;
-    _lastPathBoundsFrame = frame;
-    Rect? acc;
-    for (final s in sources) {
-      acc = _unionRect(acc, s.pathBounds(frame));
+    final ui = _ensureCanvas();
+    if (isPathStatic && !ui.lastPathBoundsFrame.isNaN) {
+      return ui.cachedPathBounds;
     }
-    if (acc == null) return _cachedPathBounds = null;
-    return _cachedPathBounds = transform.transformRect(acc, frame);
+    if (ui.lastPathBoundsFrame == frame) return ui.cachedPathBounds;
+    ui.lastPathBoundsFrame = frame;
+    Rect? acc;
+    final sn = sourceCount;
+    for (var i = 0; i < sn; i++) {
+      acc = _unionRect(acc, sourceAt(i).pathBounds(frame));
+    }
+    if (acc == null) return ui.cachedPathBounds = null;
+    return ui.cachedPathBounds = transform.transformRect(acc, frame);
   }
 
   @override
   Rect? drawBounds(double frame) {
-    if (isStatic && !_lastDrawBoundsFrame.isNaN) return _cachedDrawBounds;
-    if (_lastDrawBoundsFrame == frame) return _cachedDrawBounds;
-    _lastDrawBoundsFrame = frame;
+    final ui = _ensureCanvas();
+    if (isStatic && !ui.lastDrawBoundsFrame.isNaN) return ui.cachedDrawBounds;
+    if (ui.lastDrawBoundsFrame == frame) return ui.cachedDrawBounds;
+    ui.lastDrawBoundsFrame = frame;
     if (_clampOpacityPercent(transform.opacity.scalar(frame)) <= 0) {
-      return _cachedDrawBounds = null;
+      return ui.cachedDrawBounds = null;
     }
     Rect? acc;
-    for (final d in draws) {
-      acc = _unionRect(acc, d.drawBounds(frame));
+    final dn = drawCount;
+    for (var i = 0; i < dn; i++) {
+      acc = _unionRect(acc, drawAt(i).drawBounds(frame));
     }
-    if (acc == null) return _cachedDrawBounds = null;
-    return _cachedDrawBounds = transform.transformRect(acc, frame);
+    if (acc == null) return ui.cachedDrawBounds = null;
+    return ui.cachedDrawBounds = transform.transformRect(acc, frame);
   }
 
   @override
@@ -1008,32 +1148,33 @@ class _Group implements _PathSource, _Draw {
             .round()
             .clamp(0, 255);
     if (alpha == 0) return;
+    final dn = drawCount;
     if (transform.isSpatialIdentity) {
-      for (final d in draws.reversed) {
-        d.draw(canvas, frame, alpha);
+      for (var i = dn - 1; i >= 0; i--) {
+        drawAt(i).draw(canvas, frame, alpha);
       }
       return;
     }
     if (transform.isTranslationOnly) {
       transform._evalTranslation(frame);
       if (transform._dx == 0 && transform._dy == 0) {
-        for (final d in draws.reversed) {
-          d.draw(canvas, frame, alpha);
+        for (var i = dn - 1; i >= 0; i--) {
+          drawAt(i).draw(canvas, frame, alpha);
         }
         return;
       }
       canvas.save();
       canvas.translate(transform._dx, transform._dy);
-      for (final d in draws.reversed) {
-        d.draw(canvas, frame, alpha);
+      for (var i = dn - 1; i >= 0; i--) {
+        drawAt(i).draw(canvas, frame, alpha);
       }
       canvas.restore();
       return;
     }
     canvas.save();
     canvas.transform(transform.matrix(frame));
-    for (final d in draws.reversed) {
-      d.draw(canvas, frame, alpha);
+    for (var i = dn - 1; i >= 0; i--) {
+      drawAt(i).draw(canvas, frame, alpha);
     }
     canvas.restore();
   }
@@ -1128,43 +1269,54 @@ class _MergePathSource implements _PathSource {
   }
 }
 
+final class _GeometryCanvasState {
+  Path? cached;
+  double last = double.nan;
+  Rect? cachedBounds;
+  double lastBoundsFrame = double.nan;
+}
+
 abstract class _Geometry implements _PathSource {
   @override
   bool get isPathStatic => isStatic;
-  Path? _cached;
-  double _last = double.nan;
-  Rect? _cachedBounds;
-  double _lastBoundsFrame = double.nan;
+  _GeometryCanvasState? _canvas;
+  _GeometryCanvasState _ensureCanvas() => _canvas ??= _GeometryCanvasState();
   Path build(double frame);
   Rect computeBounds(double frame);
   bool computeBoundsInto(double frame, Float64List out4);
 
   bool writeBounds(double frame, Float64List out4) {
-    final cb = _cachedBounds;
-    if (cb != null &&
-        ((isStatic && !_lastBoundsFrame.isNaN) || _lastBoundsFrame == frame)) {
-      out4[0] = cb.left;
-      out4[1] = cb.top;
-      out4[2] = cb.right;
-      out4[3] = cb.bottom;
-      return true;
+    final ui = _canvas;
+    if (ui != null) {
+      final cb = ui.cachedBounds;
+      if (cb != null &&
+          ((isStatic && !ui.lastBoundsFrame.isNaN) ||
+              ui.lastBoundsFrame == frame)) {
+        out4[0] = cb.left;
+        out4[1] = cb.top;
+        out4[2] = cb.right;
+        out4[3] = cb.bottom;
+        return true;
+      }
     }
     return computeBoundsInto(frame, out4);
   }
 
   @override
   Path path(double frame) {
-    if (_cached != null && (isStatic || frame == _last)) return _cached!;
-    _last = frame;
-    return _cached = build(frame);
+    final ui = _ensureCanvas();
+    if (ui.cached != null && (isStatic || frame == ui.last)) return ui.cached!;
+    ui.last = frame;
+    return ui.cached = build(frame);
   }
 
   @override
   Rect? pathBounds(double frame) {
-    if (isStatic && !_lastBoundsFrame.isNaN) return _cachedBounds;
-    if (_lastBoundsFrame == frame) return _cachedBounds;
-    _lastBoundsFrame = frame;
-    return _cachedBounds = computeBounds(frame);
+    final ui = _ensureCanvas();
+    if (isStatic && !ui.lastBoundsFrame.isNaN) return ui.cachedBounds;
+    if (ui.lastBoundsFrame == frame) return ui.cachedBounds;
+    ui.lastBoundsFrame = frame;
+    return ui.cachedBounds = computeBounds(frame);
   }
 }
 
@@ -1291,12 +1443,13 @@ class _BezierGeometry extends _Geometry {
 
   @override
   Path build(double frame) {
-    final target = _cached ??= Path();
+    final ui = _ensureCanvas();
+    final target = ui.cached ??= Path();
     final points = track.at(frame);
     if (closures.isEmpty) {
       return _contour(points, closed, target: target, reverse: reverse);
     }
-    if (frame <= track.keyframes!.times.first) {
+    if (frame <= track.keyframes!.firstTime) {
       return _contour(
         points,
         closures.first.$1,
@@ -1304,7 +1457,7 @@ class _BezierGeometry extends _Geometry {
         reverse: reverse,
       );
     }
-    if (frame >= track.keyframes!.times.last) {
+    if (frame >= track.keyframes!.lastTime) {
       return _contour(
         points,
         closures.last.$1,
@@ -1353,7 +1506,8 @@ class _Primitive extends _Geometry {
 
   @override
   Path build(double frame) {
-    final path = (_cached ??= Path())..reset();
+    final ui = _ensureCanvas();
+    final path = (ui.cached ??= Path())..reset();
     final p = position.at(frame), s = size.at(frame);
     final x = p[0], y = p[1], w = s[0] * 0.5, h = s[1] * 0.5;
     const k = .5522847498307936;
@@ -1501,7 +1655,8 @@ class _PolyStarGeometry extends _Geometry {
 
   @override
   Path build(double frame) {
-    final path = (_cached ??= Path())..reset();
+    final ui = _ensureCanvas();
+    final path = (ui.cached ??= Path())..reset();
     _generatePolyStar(
       frame,
       path.moveTo,
@@ -1830,72 +1985,180 @@ class _StyleCanvasState {
 
 class _Style implements _Draw {
   _Style(
-    this.sources,
+    List<_PathSource> sources,
     this.color,
     this.opacity,
     this.width,
-    this.stroke,
-    this.evenOdd,
-    this.cap,
-    this.join,
+    bool stroke,
+    bool evenOdd,
+    int cap,
+    int join,
     this.miter, {
     this.gradient,
     this.dash,
-  });
-  final List<_PathSource> sources;
+  }) : _sources = _packSources(sources),
+       _flags =
+           (stroke ? _fStroke : 0) |
+           (evenOdd ? _fEvenOdd : 0) |
+           ((cap & 3) << _sCap) |
+           ((join & 3) << _sJoin);
+
+  static Object _packSources(List<_PathSource> list) => list.length == 1
+      ? list[0]
+      : (list.isEmpty
+            ? const <_PathSource>[]
+            : List<_PathSource>.of(list, growable: false));
+
+  static const int _fStroke = 1 << 0;
+  static const int _fEvenOdd = 1 << 1;
+  static const int _sCap = 2;
+  static const int _sJoin = 4;
+  static const int _fMetaInit = 1 << 6;
+  static const int _fStaticPath = 1 << 7;
+  static const int _fHasBooleanFill = 1 << 8;
+  static const int _fHasStaticCoverage = 1 << 9;
+  static const int _fStaticBoundsInit = 1 << 10;
+  static const int _fFastLeafInit = 1 << 11;
+
+  Object _sources;
   final Track color, opacity, width;
-  final bool stroke, evenOdd;
-  final int cap, join;
+  int _flags;
   final double miter;
   final _GradientSpec? gradient;
   final _Dash? dash;
   _StyleCanvasState? _canvas;
-  _StyleCanvasState _ensureCanvas() =>
-      _canvas ??= _StyleCanvasState(stroke, cap, join, miter);
-  late final bool _staticPath = sources.every((s) => s.isPathStatic);
-  late final bool hasBooleanFill = sources.any(_hasBooleanPath);
-  late final Rect? _staticGeometryBounds = _geometryBounds(0);
-  late final _PathSource? staticFillLeaf = _resolveStaticFillLeaf();
-  late final _BezierGeometry? dynamicBezierFillLeaf =
-      _resolveDynamicBezierFillLeaf();
+  Rect? _staticGeometryBoundsCache;
+  _PathSource? _fastLeaf;
 
-  _BezierGeometry? _resolveDynamicBezierFillLeaf() {
-    if (stroke || dash != null || sources.length != 1) return null;
-    var source = sources.single;
-    while (source is _Shape) {
-      source = source.content;
+  @pragma('vm:prefer-inline')
+  bool get stroke => (_flags & _fStroke) != 0;
+  @pragma('vm:prefer-inline')
+  bool get evenOdd => (_flags & _fEvenOdd) != 0;
+  @pragma('vm:prefer-inline')
+  int get cap => (_flags >>> _sCap) & 3;
+  @pragma('vm:prefer-inline')
+  int get join => (_flags >>> _sJoin) & 3;
+
+  @pragma('vm:prefer-inline')
+  int get sourceCount => _sources is List ? (_sources as List).length : 1;
+
+  @pragma('vm:prefer-inline')
+  _PathSource sourceAt(int i) => _sources is List
+      ? (_sources as List<_PathSource>)[i]
+      : _sources as _PathSource;
+
+  List<_PathSource> get sources => _sources is List
+      ? _sources as List<_PathSource>
+      : <_PathSource>[_sources as _PathSource];
+
+  void unwrapSources(void Function(_PathSource) visitSource) {
+    final raw = _sources;
+    if (raw is List) {
+      final list = raw as List<_PathSource>;
+      for (var i = 0; i < list.length; i++) {
+        var s = list[i];
+        if (s is _Shape) {
+          var next = s.content;
+          while (next is _Shape) {
+            next = next.content;
+          }
+          s = list[i] = next;
+        }
+        visitSource(s);
+      }
+    } else {
+      var s = raw as _PathSource;
+      if (s is _Shape) {
+        var next = s.content;
+        while (next is _Shape) {
+          next = next.content;
+        }
+        s = _sources = next;
+      }
+      visitSource(s);
     }
-    if (source is _BezierGeometry && !source.isPathStatic && !source.reverse) {
-      return source;
-    }
-    return null;
   }
 
-  _PathSource? _resolveStaticFillLeaf() {
-    if (stroke || dash != null || sources.length != 1) return null;
-    var source = sources.single;
+  _StyleCanvasState _ensureCanvas() =>
+      _canvas ??= _StyleCanvasState(stroke, cap, join, miter);
+
+  void _initMeta() {
+    var f = _fMetaInit;
+    var staticPath = true;
+    var hasBool = false;
+    final n = sourceCount;
+    for (var i = 0; i < n; i++) {
+      final s = sourceAt(i);
+      if (staticPath && !s.isPathStatic) staticPath = false;
+      if (!hasBool && _hasBooleanPath(s)) hasBool = true;
+    }
+    if (staticPath) f |= _fStaticPath;
+    if (hasBool) f |= _fHasBooleanFill;
+    if (staticPath && (!stroke || width.isStatic) && (dash?.isStatic ?? true)) {
+      f |= _fHasStaticCoverage;
+    }
+    _flags |= f;
+  }
+
+  bool get _staticPath {
+    if ((_flags & _fMetaInit) == 0) _initMeta();
+    return (_flags & _fStaticPath) != 0;
+  }
+
+  bool get hasBooleanFill {
+    if ((_flags & _fMetaInit) == 0) _initMeta();
+    return (_flags & _fHasBooleanFill) != 0;
+  }
+
+  bool get hasStaticCoverage {
+    if ((_flags & _fMetaInit) == 0) _initMeta();
+    return (_flags & _fHasStaticCoverage) != 0;
+  }
+
+  Rect? get _staticGeometryBounds {
+    if ((_flags & _fStaticBoundsInit) != 0) return _staticGeometryBoundsCache;
+    _flags |= _fStaticBoundsInit;
+    return _staticGeometryBoundsCache = _geometryBounds(0);
+  }
+
+  void _initFastLeaf() {
+    _flags |= _fFastLeafInit;
+    if (stroke || dash != null || sourceCount != 1) return;
+    var source = sourceAt(0);
     while (source is _Shape) {
       source = source.content;
     }
-    if ((source is _Primitive ||
-            source is _BezierGeometry ||
-            source is _PolyStarGeometry) &&
+    if (source is _BezierGeometry) {
+      if (source.isPathStatic || !source.reverse) {
+        _fastLeaf = source;
+      }
+    } else if ((source is _Primitive || source is _PolyStarGeometry) &&
         source.isPathStatic) {
-      return source;
+      _fastLeaf = source;
     }
-    return null;
+  }
+
+  _PathSource? get staticFillLeaf {
+    if ((_flags & _fFastLeafInit) == 0) _initFastLeaf();
+    final leaf = _fastLeaf;
+    return leaf != null && leaf.isPathStatic ? leaf : null;
+  }
+
+  _BezierGeometry? get dynamicBezierFillLeaf {
+    if ((_flags & _fFastLeafInit) == 0) _initFastLeaf();
+    final leaf = _fastLeaf;
+    return leaf is _BezierGeometry && !leaf.isPathStatic ? leaf : null;
   }
 
   Rect? _geometryBounds(double frame) {
     Rect? bounds;
-    for (final source in sources) {
-      bounds = _unionRect(bounds, source.pathBounds(frame));
+    final n = sourceCount;
+    for (var i = 0; i < n; i++) {
+      bounds = _unionRect(bounds, sourceAt(i).pathBounds(frame));
     }
     return bounds;
   }
 
-  late final bool hasStaticCoverage =
-      _staticPath && (!stroke || width.isStatic) && (dash?.isStatic ?? true);
   @override
   bool get isStatic =>
       _staticPath &&
@@ -1938,8 +2201,9 @@ class _Style implements _Draw {
       out4[3] = staticBounds.bottom + pad;
       return true;
     }
-    if (sources.length == 1) {
-      if (!_writeSourceBounds(sources[0], frame, out4, tmp4)) return false;
+    final n = sourceCount;
+    if (n == 1) {
+      if (!_writeSourceBounds(sourceAt(0), frame, out4, tmp4)) return false;
       if (pad != 0.0) {
         out4[0] -= pad;
         out4[1] -= pad;
@@ -1950,8 +2214,8 @@ class _Style implements _Draw {
     }
     var has = false;
     var l = 0.0, t = 0.0, r = 0.0, b = 0.0;
-    for (var i = 0; i < sources.length; i++) {
-      if (!_writeSourceBounds(sources[i], frame, out4, tmp4)) continue;
+    for (var i = 0; i < n; i++) {
+      if (!_writeSourceBounds(sourceAt(i), frame, out4, tmp4)) continue;
       final sl = out4[0], st = out4[1], sr = out4[2], sb = out4[3];
       if (!has) {
         l = sl;
@@ -1977,8 +2241,8 @@ class _Style implements _Draw {
   _Primitive? _resolvePrimitive(_StyleCanvasState ui) {
     if (ui.checkedPrimitive) return ui.singlePrimitive;
     ui.checkedPrimitive = true;
-    if (dash == null && sources.length == 1) {
-      var s = sources[0];
+    if (dash == null && sourceCount == 1) {
+      var s = sourceAt(0);
       while (s is _Shape) {
         s = s.content;
       }
@@ -2047,8 +2311,8 @@ class _Style implements _Draw {
     }
     late Path path;
     var pathChanged = false;
-    if (sources.length == 1 && (stroke || !evenOdd)) {
-      path = sources[0].path(frame);
+    if (sourceCount == 1 && (stroke || !evenOdd)) {
+      path = sourceAt(0).path(frame);
       if (!ui.hasPath || (!_staticPath && frame != ui.last)) {
         ui.hasPath = true;
         ui.last = frame;
@@ -2062,8 +2326,8 @@ class _Style implements _Draw {
         final p = (ui.path ??= Path())
           ..reset()
           ..fillType = evenOdd ? PathFillType.evenOdd : PathFillType.nonZero;
-        for (final source in sources.reversed) {
-          p.addPath(source.path(frame), Offset.zero);
+        for (var i = sourceCount - 1; i >= 0; i--) {
+          p.addPath(sourceAt(i).path(frame), Offset.zero);
         }
       }
       path = ui.path!;

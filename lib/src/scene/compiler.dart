@@ -142,6 +142,179 @@ final class _EasingPool {
   }
 }
 
+final class _KeyframeSlabPool {
+  _KeyframeSlabPool(EasingTable easingTable)
+    : slab = KeyframeSlab(
+        times: KeyframeSlab.emptyF64,
+        values: KeyframeSlab.emptyF32,
+        metadata: KeyframeSlab.emptyI32,
+        tangents: KeyframeSlab.emptyF32,
+        easingTable: easingTable,
+      );
+
+  static const int _f64Chunk = 512; // 4 KB
+  static const int _f32Chunk = 2048; // 8 KB
+  static const int _i32Chunk = 1024; // 4 KB
+
+  final KeyframeSlab slab;
+  final List<Float64List> _timesChunks = <Float64List>[];
+  final List<Float32List> _valuesChunks = <Float32List>[];
+  final List<Int32List> _metaChunks = <Int32List>[];
+  final List<Float32List> _tangentsChunks = <Float32List>[];
+  int _timesLen = 0;
+  int _valuesLen = 0;
+  int _metaLen = 0;
+  int _tangentsLen = 0;
+
+  int appendTimes(Float64List src, int count) {
+    final off = _timesLen;
+    var rem = count;
+    var srcOff = 0;
+    while (rem > 0) {
+      final chunkIdx = _timesLen ~/ _f64Chunk;
+      final inChunk = _timesLen - chunkIdx * _f64Chunk;
+      if (chunkIdx == _timesChunks.length) {
+        _timesChunks.add(Float64List(_f64Chunk));
+      }
+      final take = math.min(rem, _f64Chunk - inChunk);
+      _timesChunks[chunkIdx].setRange(inChunk, inChunk + take, src, srcOff);
+      _timesLen += take;
+      srcOff += take;
+      rem -= take;
+    }
+    return off;
+  }
+
+  int appendValues(Float32List src, int count, {bool align4 = false}) {
+    if (align4) {
+      final pad = ((_valuesLen + 3) & ~3) - _valuesLen;
+      if (pad > 0) {
+        _valuesLen += pad;
+        while ((_valuesLen + _f32Chunk - 1) ~/ _f32Chunk >
+            _valuesChunks.length) {
+          _valuesChunks.add(Float32List(_f32Chunk));
+        }
+      }
+    }
+    final off = _valuesLen;
+    var rem = count;
+    var srcOff = 0;
+    while (rem > 0) {
+      final chunkIdx = _valuesLen ~/ _f32Chunk;
+      final inChunk = _valuesLen - chunkIdx * _f32Chunk;
+      if (chunkIdx == _valuesChunks.length) {
+        _valuesChunks.add(Float32List(_f32Chunk));
+      }
+      final take = math.min(rem, _f32Chunk - inChunk);
+      _valuesChunks[chunkIdx].setRange(inChunk, inChunk + take, src, srcOff);
+      _valuesLen += take;
+      srcOff += take;
+      rem -= take;
+    }
+    return off;
+  }
+
+  int appendMetadata(Int32List src, int count) {
+    final off = _metaLen;
+    var rem = count;
+    var srcOff = 0;
+    while (rem > 0) {
+      final chunkIdx = _metaLen ~/ _i32Chunk;
+      final inChunk = _metaLen - chunkIdx * _i32Chunk;
+      if (chunkIdx == _metaChunks.length) {
+        _metaChunks.add(Int32List(_i32Chunk));
+      }
+      final take = math.min(rem, _i32Chunk - inChunk);
+      _metaChunks[chunkIdx].setRange(inChunk, inChunk + take, src, srcOff);
+      _metaLen += take;
+      srcOff += take;
+      rem -= take;
+    }
+    return off;
+  }
+
+  int appendTangents(Float32List src, int count) {
+    final off = _tangentsLen;
+    var rem = count;
+    var srcOff = 0;
+    while (rem > 0) {
+      final chunkIdx = _tangentsLen ~/ _f32Chunk;
+      final inChunk = _tangentsLen - chunkIdx * _f32Chunk;
+      if (chunkIdx == _tangentsChunks.length) {
+        _tangentsChunks.add(Float32List(_f32Chunk));
+      }
+      final take = math.min(rem, _f32Chunk - inChunk);
+      _tangentsChunks[chunkIdx].setRange(inChunk, inChunk + take, src, srcOff);
+      _tangentsLen += take;
+      srcOff += take;
+      rem -= take;
+    }
+    return off;
+  }
+
+  double valueAt(int index) {
+    final chunkIdx = index ~/ _f32Chunk;
+    return _valuesChunks[chunkIdx][index - chunkIdx * _f32Chunk];
+  }
+
+  int metaAt(int index) {
+    final chunkIdx = index ~/ _i32Chunk;
+    return _metaChunks[chunkIdx][index - chunkIdx * _i32Chunk];
+  }
+
+  void finalize(EasingTable easingTable) {
+    slab.easingTable = easingTable;
+    if (_timesLen > 0) {
+      final out = Float64List(_timesLen);
+      var dst = 0;
+      for (var i = 0; i < _timesChunks.length && dst < _timesLen; i++) {
+        final take = math.min(_f64Chunk, _timesLen - dst);
+        out.setRange(dst, dst + take, _timesChunks[i]);
+        dst += take;
+      }
+      slab.times = out;
+    }
+    _timesChunks.clear();
+
+    if (_valuesLen > 0) {
+      final out = Float32List(_valuesLen);
+      var dst = 0;
+      for (var i = 0; i < _valuesChunks.length && dst < _valuesLen; i++) {
+        final take = math.min(_f32Chunk, _valuesLen - dst);
+        out.setRange(dst, dst + take, _valuesChunks[i]);
+        dst += take;
+      }
+      slab.values = out;
+    }
+    _valuesChunks.clear();
+    slab.invalidateSimdView();
+
+    if (_metaLen > 0) {
+      final out = Int32List(_metaLen);
+      var dst = 0;
+      for (var i = 0; i < _metaChunks.length && dst < _metaLen; i++) {
+        final take = math.min(_i32Chunk, _metaLen - dst);
+        out.setRange(dst, dst + take, _metaChunks[i]);
+        dst += take;
+      }
+      slab.metadata = out;
+    }
+    _metaChunks.clear();
+
+    if (_tangentsLen > 0) {
+      final out = Float32List(_tangentsLen);
+      var dst = 0;
+      for (var i = 0; i < _tangentsChunks.length && dst < _tangentsLen; i++) {
+        final take = math.min(_f32Chunk, _tangentsLen - dst);
+        out.setRange(dst, dst + take, _tangentsChunks[i]);
+        dst += take;
+      }
+      slab.tangents = out;
+    }
+    _tangentsChunks.clear();
+  }
+}
+
 final class _StaticTrackPool {
   final Map<int, Object> _map = <int, Object>{};
   final Float32List _f32 = Float32List(1);
@@ -295,14 +468,26 @@ class _Compiler {
   List<int>? _commandBudget;
   Map<String, String>? _warnings;
   _EasingPool? _easingPool;
+  _KeyframeSlabPool? _keyframeSlabPool;
   _StaticTrackPool? _staticTrackPool;
   Float64List? _easeScratch;
+  Float64List? _timesScratch;
+  Int32List? _metaScratch;
+  Float32List? _valuesScratch;
+  Float32List? _tangentsScratch;
 
   void _finalizeCompilePools() {
     _easingPool?.finalize();
+    final easingTable = _easingPool?.table ?? EasingTable.empty;
+    _keyframeSlabPool?.finalize(easingTable);
     _easingPool = null;
+    _keyframeSlabPool = null;
     _staticTrackPool = null;
     _easeScratch = null;
+    _timesScratch = null;
+    _metaScratch = null;
+    _valuesScratch = null;
+    _tangentsScratch = null;
     _commandBudget = null;
   }
 
@@ -746,7 +931,7 @@ class _Compiler {
         hasStroke |= child.hasStroke;
       }
       final timeRemap = m['tm'] != null
-          ? _track(m['tm'], path.field('tm'), 1, [0])
+          ? _track(m['tm'], path.field('tm'), 1, const [0.0])
           : null;
       final layer = _Layer(
         transform,
@@ -809,10 +994,10 @@ class _Compiler {
       }
       final geometry = _parseBezierTrack(mask['pt'], maskPath.field('pt'));
       final opacity = mask['o'] != null
-          ? _track(mask['o'], maskPath.field('o'), 1, [100])
+          ? _track(mask['o'], maskPath.field('o'), 1, const [100.0])
           : Track.hundred;
       final expand = mask['x'] != null
-          ? _track(mask['x'], maskPath.field('x'), 1, [0])
+          ? _track(mask['x'], maskPath.field('x'), 1, const [0.0])
           : null;
       masks.add(_Mask(geometry, mode, opacity, inverted, expand: expand));
     }
@@ -1052,34 +1237,84 @@ class _Compiler {
       'rz',
       'or',
     });
-    for (final key in ['rx', 'ry', 'rz', 'or']) {
-      if (m[key] != null) fail(path.field(key), '3D transform');
-    }
-    final sk = _track(m['sk'], path.field('sk'), 1, [0]);
-    final sa = _track(m['sa'], path.field('sa'), 1, [0]);
+    if (m['rx'] != null) fail(path.field('rx'), '3D transform');
+    if (m['ry'] != null) fail(path.field('ry'), '3D transform');
+    if (m['rz'] != null) fail(path.field('rz'), '3D transform');
+    if (m['or'] != null) fail(path.field('or'), '3D transform');
+    final rawSk = m['sk'];
+    final sk = rawSk == null
+        ? Track.zero
+        : _track(rawSk, path.field('sk'), 1, const [0.0]);
+    final rawSa = m['sa'];
+    final sa = rawSa == null
+        ? Track.zero
+        : _track(rawSa, path.field('sa'), 1, const [0.0]);
     Track? x, y;
     dynamic position = m['p'];
     if (position is Map && position['s'] == true) {
-      final p = map(position, path.field('p'));
-      check(p, path.field('p'), const {'s', 'x', 'y', 'ix'});
-      x = _track(p['x'], path.field('p').field('x'), 1, [0]);
-      y = _track(p['y'], path.field('p').field('y'), 1, [0]);
+      final pPath = path.field('p');
+      final p = map(position, pPath);
+      check(p, pPath, const {'s', 'x', 'y', 'ix'});
+      x = p['x'] == null
+          ? Track.zero
+          : _track(p['x'], pPath.field('x'), 1, const [0.0]);
+      y = p['y'] == null
+          ? Track.zero
+          : _track(p['y'], pPath.field('y'), 1, const [0.0]);
       position = null;
     }
+    final rawA = m['a'];
+    final anchor = rawA == null
+        ? Track.zero2
+        : _track(rawA, path.field('a'), 2, const [
+            0.0,
+            0.0,
+          ], separateEasing: true);
+    final pos = position == null
+        ? Track.zero2
+        : _track(position, path.field('p'), 2, const [
+            0.0,
+            0.0,
+          ], separateEasing: true);
+    final rawS = m['s'];
+    // Keep scale easing unified (separateEasing: false): matches
+    // package:lottie 3.8.2 AnimatableValueParser.parseScale
+    // (multiDimensional: false), avoiding divergences on TGS scale arrays
+    // and halving per-frame scale Bezier evaluations/easing storage.
+    final scale = rawS == null
+        ? Track.hundred2
+        : _track(rawS, path.field('s'), 2, const [100.0, 100.0], z: 100);
+    final rawR = m['r'];
+    final rot = rawR == null
+        ? Track.zero
+        : _track(rawR, path.field('r'), 1, const [0.0]);
+    final rawO = m['o'];
+    final opacity = rawO == null
+        ? Track.hundred
+        : _track(rawO, path.field('o'), 1, const [100.0]);
+    final skTrack = identical(sk, Track.zero) ? null : sk;
+    final saTrack = identical(sa, Track.zero) ? null : sa;
+    if (identical(anchor, Track.zero2) &&
+        identical(pos, Track.zero2) &&
+        identical(scale, Track.hundred2) &&
+        identical(rot, Track.zero) &&
+        identical(opacity, Track.hundred) &&
+        x == null &&
+        y == null &&
+        skTrack == null &&
+        saTrack == null) {
+      return _Transform.identity();
+    }
     final result = _Transform(
-      _track(m['a'], path.field('a'), 2, [0, 0], separateEasing: true),
-      _track(position, path.field('p'), 2, [0, 0], separateEasing: true),
-      // Keep scale easing unified (separateEasing: false): matches
-      // package:lottie 3.8.2 AnimatableValueParser.parseScale
-      // (multiDimensional: false), avoiding divergences on TGS scale arrays
-      // and halving per-frame scale Bezier evaluations/easing storage.
-      _track(m['s'], path.field('s'), 2, [100, 100], z: 100),
-      _track(m['r'], path.field('r'), 1, [0]),
-      _track(m['o'], path.field('o'), 1, [100]),
+      anchor,
+      pos,
+      scale,
+      rot,
+      opacity,
       x,
       y,
-      identical(sk, Track.zero) ? null : sk,
-      identical(sa, Track.zero) ? null : sa,
+      skTrack,
+      saTrack,
     );
     return result.isDrawIdentity ? _Transform.identity() : result;
   }
@@ -1184,11 +1419,25 @@ class _Compiler {
         1,
         [0],
       );
-      final values = track.constant ?? track.keyframes!.values;
-      for (final id in values) {
-        if (id != id.roundToDouble() ||
-            (id != 0 && !layers.any((l) => l['ind'] == id))) {
-          fail(at, 'Missing layer control target');
+      final c = track.constant;
+      if (c != null) {
+        for (final id in c) {
+          if (id != id.roundToDouble() ||
+              (id != 0 && !layers.any((l) => l['ind'] == id))) {
+            fail(at, 'Missing layer control target');
+          }
+        }
+      } else {
+        final kf = track.keyframes!;
+        final pool = _keyframeSlabPool!;
+        final start = kf.valuesOffset;
+        final end = start + kf.valuesLength;
+        for (var idx = start; idx < end; idx++) {
+          final id = pool.valueAt(idx);
+          if (id != id.roundToDouble() ||
+              (id != 0 && !layers.any((l) => l['ind'] == id))) {
+            fail(at, 'Missing layer control target');
+          }
         }
       }
     }
@@ -1281,14 +1530,52 @@ class _Compiler {
       }
       if (c is! bool) fail(at.field('c'), 'Expected closed flag');
       closed ??= c;
-      varies |= c != closed;
+      if (c != closed) varies = true;
       final key = at.parent?.segment;
-      if (key is int) {
+      if (key is int && (varies || closures != null)) {
         final ksList = rawKs is PackedProp
             ? rawKs.k as List
             : rawKs['k'] as List;
-        final flags = closures ??= Uint8List(ksList.length * 2);
+        var flags = closures;
+        if (flags == null) {
+          flags = closures = Uint8List(ksList.length * 2);
+          final initCode = closed! ? 1 : 2;
+          for (var k = 0; k < key; k++) {
+            flags[k * 2] = initCode;
+          }
+          if (at.segment == 'e') {
+            flags[key * 2] = initCode;
+          }
+        }
         flags[key * 2 + (at.segment == 'e' ? 1 : 0)] = c ? 1 : 2;
+      }
+      if (raw is PackedBezier && raw.pointCount >= 0) {
+        final count = raw.pointCount;
+        final data = _trackValues(at, output, count * 6, width);
+        final vxy = raw.vxy!, ixy = raw.ixy!, oxy = raw.oxy!;
+        final vOff = raw.vOff, iOff = raw.iOff, oOff = raw.oOff;
+        for (var n = 0; n < count; n++) {
+          final p = n * 2;
+          final index = offset + n * 6;
+          final vx = vxy[vOff + p], vy = vxy[vOff + p + 1];
+          final ix = ixy[iOff + p], iy = ixy[iOff + p + 1];
+          final ox = oxy[oOff + p], oy = oxy[oOff + p + 1];
+          if (!vx.isFinite ||
+              !vy.isFinite ||
+              !ix.isFinite ||
+              !iy.isFinite ||
+              !ox.isFinite ||
+              !oy.isFinite) {
+            fail(at, 'Number exceeds float32 range');
+          }
+          data[index] = vx;
+          data[index + 1] = vy;
+          data[index + 2] = ix;
+          data[index + 3] = iy;
+          data[index + 4] = ox;
+          data[index + 5] = oy;
+        }
+        return data;
       }
       if (v is PackedPointList &&
           incoming is PackedPointList &&
@@ -1299,12 +1586,13 @@ class _Compiler {
         }
         final data = _trackValues(at, output, count * 6, width);
         final vxy = v.xy, ixy = incoming.xy, oxy = outgoing.xy;
+        final vOff = v.offset, iOff = incoming.offset, oOff = outgoing.offset;
         for (var n = 0; n < count; n++) {
           final p = n * 2;
           final index = offset + n * 6;
-          final vx = vxy[p], vy = vxy[p + 1];
-          final ix = ixy[p], iy = ixy[p + 1];
-          final ox = oxy[p], oy = oxy[p + 1];
+          final vx = vxy[vOff + p], vy = vxy[vOff + p + 1];
+          final ix = ixy[iOff + p], iy = ixy[iOff + p + 1];
+          final ox = oxy[oOff + p], oy = oxy[oOff + p + 1];
           if (!vx.isFinite ||
               !vy.isFinite ||
               !ix.isFinite ||
@@ -1368,11 +1656,15 @@ class _Compiler {
         starts[n] = start == 0 ? previous : start == 1;
         previous = end == 0 ? starts[n] : end == 1;
       }
+      final metaPool = _keyframeSlabPool!;
       for (var n = 0; n < starts.length; n++) {
         final end = n * 2 < flags.length ? flags[n * 2 + 1] : 0;
+        final isHold =
+            (metaPool.metaAt(keyframes.metaOffset + n) & Keyframes.holdFlag) !=
+            0;
         closureKeys.add((
           starts[n],
-          keyframes.isHold(n)
+          isHold
               ? starts[n]
               : end != 0
               ? end == 1
@@ -1635,17 +1927,27 @@ class _Compiler {
               join > 3) {
             fail(p, 'Stroke cap/join');
           }
-          final color = _track(m['c'], p.field('c'), 3, [0, 0, 0], gamma: true);
-          final opacity = _track(m['o'], p.field('o'), 1, [100]);
+          final color = m['c'] == null
+              ? Track.zero3Gamma
+              : _track(m['c'], p.field('c'), 3, const [
+                  0.0,
+                  0.0,
+                  0.0,
+                ], gamma: true);
+          final opacity = m['o'] == null
+              ? Track.hundred
+              : _track(m['o'], p.field('o'), 1, const [100.0]);
           final width = !stroke && m['w'] == null
               ? Track.one
-              : _track(m['w'], p.field('w'), 1, [1]);
+              : (m['w'] == null
+                    ? Track.one
+                    : _track(m['w'], p.field('w'), 1, const [1.0]));
           if (!hidden) {
             // Account for the copied source-reference list before allocating it.
             _chargeCommands(sources.length + 2, p);
             draws.add(
               _Style(
-                List.of(sources),
+                sources,
                 color,
                 opacity,
                 width,
@@ -1717,10 +2019,11 @@ class _Compiler {
       if (!visited.add(s)) return;
       switch (s) {
         case _Group g:
-          unwrapList(g.sources);
-          for (final d in g.draws) {
+          g.unwrapSources(visitSource);
+          for (var i = 0; i < g.drawCount; i++) {
+            final d = g.drawAt(i);
             if (d is _Style) {
-              unwrapList(d.sources);
+              d.unwrapSources(visitSource);
             } else if (d is _Group) {
               visitSource(d);
             }
@@ -2005,8 +2308,15 @@ class _Compiler {
       fail(path.index(raw.length - 1).field('e'), 'Missing terminal keyframe');
     }
     final count = raw.length;
-    final times = Float64List(count);
-    final metadata = Int32List(count * 3);
+    var times = _timesScratch;
+    if (times == null || times.length < count) {
+      times = _timesScratch = Float64List(math.max(16, count));
+    }
+    var metadata = _metaScratch;
+    final metaCap = count * 3;
+    if (metadata == null || metadata.length < metaCap) {
+      metadata = _metaScratch = Int32List(math.max(48, metaCap));
+    }
     var explicitEnds = 0;
     for (final key in raw) {
       if (key is PackedKeyframe) {
@@ -2018,6 +2328,7 @@ class _Compiler {
     Float32List? tangents;
     var hasNonZeroTangent = false;
     late final Float32List values;
+    late final int valLen;
     late final Float32List firstSample;
     late final int width, stride;
     var endIndex = count;
@@ -2026,6 +2337,17 @@ class _Compiler {
     var easingSafe = true;
     var maxEaseCount = 0;
     var maxEaseOffset = 0;
+    Float32List ensureTangents() {
+      var t = _tangentsScratch;
+      final needed = count * 4;
+      if (t == null || t.length < needed) {
+        t = _tangentsScratch = Float32List(math.max(64, needed));
+      } else {
+        t.fillRange(0, needed, 0.0);
+      }
+      return tangents = t;
+    }
+
     for (var i = 0; i < raw.length; i++) {
       final at = path.index(i);
       final rawKey = raw[i];
@@ -2059,7 +2381,7 @@ class _Compiler {
           at,
           tangents,
           i * 4,
-          () => tangents ??= Float32List(count * 4),
+          ensureTangents,
         )) {
           hasNonZeroTangent = true;
         }
@@ -2072,7 +2394,7 @@ class _Compiler {
           at,
           tangents,
           i * 4 + 2,
-          () => tangents ??= Float32List(count * 4),
+          ensureTangents,
         )) {
           hasNonZeroTangent = true;
         }
@@ -2099,8 +2421,16 @@ class _Compiler {
         firstSample = first;
         width = first.length;
         stride = options.useSimd && width >= 32 ? (width + 3) & ~3 : width;
-        values = Float32List((count + explicitEnds) * stride);
+        valLen = (count + explicitEnds) * stride;
+        var vBuf = _valuesScratch;
+        if (vBuf == null || vBuf.length < valLen) {
+          vBuf = _valuesScratch = Float32List(math.max(256, valLen));
+        }
+        values = vBuf;
         values.setRange(0, width, first);
+        if (stride > width) {
+          values.fillRange(width, stride, 0.0);
+        }
       } else {
         final offset = i * stride;
         if (s == null) {
@@ -2116,6 +2446,9 @@ class _Compiler {
             offset,
             width,
           );
+        }
+        if (stride > width) {
+          values.fillRange(offset + width, offset + stride, 0.0);
         }
       }
       final hold = hVal == 1;
@@ -2134,6 +2467,9 @@ class _Compiler {
           offset,
           width,
         );
+        if (stride > width) {
+          values.fillRange(offset + width, offset + stride, 0.0);
+        }
         metadata[count + i] = previousValue = offset;
         flags |= Keyframes.endFlag;
       } else {
@@ -2277,27 +2613,43 @@ class _Compiler {
         explicitEnds == 0 &&
         maxEaseCount < 16 &&
         (maxEaseOffset >> 2) < 0x800000;
-    final Int32List finalMeta;
+    final int metaLen;
     if (compactMeta) {
-      finalMeta = Int32List(count);
+      metaLen = count;
       for (var i = 0; i < count; i++) {
-        finalMeta[i] =
+        metadata[i] =
             (metadata[i] & 0xFF) | ((metadata[2 * count + i] >> 2) << 8);
       }
     } else {
-      finalMeta = metadata;
+      metaLen = count * 3;
     }
+    final easingTable = hasAnyEase ? _easingPool!.table : EasingTable.empty;
+    final slabPool = _keyframeSlabPool ??= _KeyframeSlabPool(easingTable);
+    final timesOff = slabPool.appendTimes(times, count);
+    final valuesOff = slabPool.appendValues(
+      values,
+      valLen,
+      align4: options.useSimd && width >= 32,
+    );
+    final metaOff = slabPool.appendMetadata(metadata, metaLen);
+    final tangentsOff = tangents != null
+        ? slabPool.appendTangents(tangents!, count * 4)
+        : -1;
+    final valuesSafe = Keyframes.valuesRangeSimdSafe(values, 0, valLen);
     return Track.animated(
-      Keyframes(
-        times,
-        width,
-        stride,
-        finalMeta,
-        values,
-        hasAnyEase ? _easingPool!.table : EasingTable.empty,
-        tangents,
-        options.useSimd,
+      Keyframes.slab(
+        slabPool.slab,
+        count: count,
+        width: width,
+        stride: stride,
+        timesOffset: timesOff,
+        valuesOffset: valuesOff,
+        valuesLength: valLen,
+        metaOffset: metaOff,
+        tangentsOffset: tangentsOff,
+        simd: options.useSimd,
         compactMeta: compactMeta,
+        valuesSafe: valuesSafe,
         easingSafe: easingSafe,
       ),
       options.useSimd,
@@ -3096,6 +3448,8 @@ void _markTrackDiffs(
   if (kf == null) return;
   final cnt = kf.count;
   final times = kf.times;
+  final tOff = kf.timesOffset;
+  final vOff = kf.valuesOffset;
   final loBound = math.max(1, actStart);
   final hiBound = math.min(totalFrames, actEnd);
   if (loBound >= hiBound) return;
@@ -3113,19 +3467,19 @@ void _markTrackDiffs(
   }
 
   if (closuresVary && cnt > 0) {
-    markThreshold(times[0]);
+    markThreshold(times[tOff]);
   }
 
-  final tangent = kf.tangents;
+  final hasTangents = kf.hasAnyTangents;
   for (var m = 0; m < cnt - 1; m++) {
-    final t0 = times[m], t1 = times[m + 1];
+    final t0 = times[tOff + m], t1 = times[tOff + m + 1];
     if (m > 0) markThreshold(t0);
     markThreshold(t1);
     if (kf.isHold(m)) continue;
-    var differs = tangent != null;
+    var differs = hasTangents;
     if (!differs) {
-      final a = m * kf.stride;
-      final b = kf.endOffset(m);
+      final a = vOff + m * kf.stride;
+      final b = vOff + kf.endOffset(m);
       final w = kf.width;
       for (var d = 0; d < w; d++) {
         if (kf.values[a + d] != kf.values[b + d]) {

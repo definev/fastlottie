@@ -185,9 +185,9 @@ void _flattenBezier(
   var closed = src.closed;
   var closingCurve = src.closed;
   if (src.closures.isNotEmpty) {
-    if (frame <= src.track.keyframes!.times.first) {
+    if (frame <= src.track.keyframes!.firstTime) {
       closed = closingCurve = src.closures.first.$1;
-    } else if (frame >= src.track.keyframes!.times.last) {
+    } else if (frame >= src.track.keyframes!.lastTime) {
       closed = closingCurve = src.closures.last.$1;
     } else {
       final (startClosed, endClosed) = src.closures[src.track.segmentIndex];
