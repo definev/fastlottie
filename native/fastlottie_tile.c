@@ -1841,6 +1841,102 @@ static int32_t fl_tile_submit_batch_impl(void *tile_state, uint32_t bytes,
         fl_h128_bytes(&h, hash_p, total_bytes);
         e->cur_sigs[idx] = (FLCmdSig){h.h0, h.h1, x0, y0, x1, y1};
       }
+    } else if (kind == FL_CMD_GRADIENT) {
+      if (FL_TILE_UNLIKELY(p + 120 > end)) return -2;
+      int32_t x0, y0, x1, y1, vertices, contours;
+      uint64_t lut_addr;
+      double g[10];
+      memcpy(&x0, p + 8, 4);
+      memcpy(&y0, p + 12, 4);
+      memcpy(&x1, p + 16, 4);
+      memcpy(&y1, p + 20, 4);
+      memcpy(&vertices, p + 24, 4);
+      memcpy(&contours, p + 28, 4);
+      memcpy(&lut_addr, p + 32, 8);
+      memcpy(g, p + 40, 80);
+      const uint8_t *pay = p + 120;
+      if (FL_TILE_UNLIKELY(vertices < 2 || contours < 1 || lut_addr == 0)) return -2;
+      const size_t total_bytes = (size_t)vertices * 8u + (size_t)contours * 8u;
+      const size_t rec_bytes = 120u + ((total_bytes + 7u) & ~(size_t)7u);
+      if (FL_TILE_UNLIKELY(p + rec_bytes > end)) return -2;
+      p += rec_bytes;
+
+      const uint32_t opacity = color;
+      if (opacity == 0 || !fl_clip_bbox(e, &x0, &y0, &x1, &y1)) continue;
+      const uint32_t *lut = (const uint32_t *)(uintptr_t)lut_addr;
+      const uint8_t odd = (uint8_t)((w0 >> 8) & 1u);
+      const uint8_t radial = (uint8_t)((w0 >> 16) & 1u);
+
+      uint64_t lut_h0 = 0, lut_h1 = 0;
+      uint8_t lut_opaque = 0;
+      int cached_idx = -1;
+      for (uint32_t i = 0; i < e->static_lut_count; ++i) {
+        if (e->static_lut_ptrs[i] == lut) {
+          cached_idx = (int)i;
+          break;
+        }
+      }
+      if (cached_idx >= 0) {
+        lut_h0 = e->static_lut_h0[cached_idx];
+        lut_h1 = e->static_lut_h1[cached_idx];
+        lut_opaque = e->static_lut_opaque[cached_idx];
+      } else {
+        fl_tile_hash_and_check_lut(lut, &lut_h0, &lut_h1, &lut_opaque);
+        if (e->static_lut_count < 64) {
+          const uint32_t s = e->static_lut_count++;
+          e->static_lut_ptrs[s] = lut;
+          e->static_lut_h0[s] = lut_h0;
+          e->static_lut_h1[s] = lut_h1;
+          e->static_lut_opaque[s] = lut_opaque;
+        }
+      }
+
+      if (!fl_tile_ensure_cmds(e, 1)) return -2;
+      if (do_hash && !fl_tile_ensure_sigs(e, 1)) return -2;
+      const size_t arena_bytes = sizeof(FLGradPayload) + total_bytes;
+      const uint32_t off = fl_tile_arena_alloc(e, arena_bytes);
+      if (off == UINT32_MAX) return -2;
+
+      FLGradPayload gp;
+      gp.ia = g[0]; gp.ib = g[1]; gp.ic = g[2];
+      gp.id = g[3]; gp.itx = g[4]; gp.ity = g[5];
+      gp.sx = g[6]; gp.sy = g[7]; gp.ex = g[8]; gp.ey = g[9];
+      gp.borrowed_lut = lut;
+      gp.lut_idx = 0;
+      gp.opacity = opacity;
+      gp.radial = radial;
+      gp.lut_opaque = (uint8_t)(lut_opaque && opacity >= 255);
+      memset(gp._pad, 0, sizeof(gp._pad));
+
+      uint8_t *dst_p = e->arena + off;
+      memcpy(dst_p, &gp, sizeof(FLGradPayload));
+      uint8_t *poly_p = dst_p + sizeof(FLGradPayload);
+      memcpy(poly_p, pay, total_bytes);
+
+      const uint32_t idx = e->cmd_count++;
+      FLStreamCmd *c = e->cmds + idx;
+      c->kind = FL_CMD_GRADIENT;
+      c->odd = odd;
+      c->closing = 0;
+      c->cap_join = 0;
+      c->color = opacity;
+      c->x0 = x0; c->y0 = y0; c->x1 = x1; c->y1 = y1;
+      c->vertices = vertices;
+      c->contours = contours;
+      c->data_off = off;
+
+      if (do_hash) {
+        FLHash128 h = fl_h128_init(((uint64_t)opacity << 32) | ((uint64_t)radial << 16) |
+                                   ((uint64_t)odd << 8) | FL_CMD_GRADIENT);
+        fl_h128_u64(&h, ((uint64_t)(uint32_t)x0 << 32) | (uint32_t)y0);
+        fl_h128_u64(&h, ((uint64_t)(uint32_t)x1 << 32) | (uint32_t)y1);
+        fl_h128_u64(&h, ((uint64_t)(uint32_t)vertices << 32) | (uint32_t)contours);
+        fl_h128_u64(&h, lut_h0);
+        fl_h128_u64(&h, lut_h1);
+        for (int k = 0; k < 10; ++k) fl_h128_dbl(&h, g[k]);
+        fl_h128_bytes(&h, poly_p, total_bytes);
+        e->cur_sigs[idx] = (FLCmdSig){h.h0, h.h1, x0, y0, x1, y1};
+      }
     } else {
       return -2;
     }

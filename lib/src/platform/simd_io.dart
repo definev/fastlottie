@@ -2821,6 +2821,48 @@ class NativeTileEngine {
         lut.typedList.length < 1024) {
       return -2;
     }
+    if (lutIsStatic) {
+      final payloadBytes = nv * 8 + nc * 8;
+      final recBytes = 120 + ((payloadBytes + 7) & ~7);
+      if (_ensureBatchSpace(recBytes)) {
+        final pos = _batchPos;
+        final w = pos >> 2;
+        final d = pos >> 3;
+        final u = _batchU32!;
+        final i = _batchI32!;
+        final f32 = _batchF32!;
+        final f64 = _batchF64!;
+        u[w] = 4 | (odd ? 0x100 : 0) | (radial ? 0x10000 : 0);
+        u[w + 1] = opacity;
+        i[w + 2] = x0;
+        i[w + 3] = y0;
+        i[w + 4] = x1;
+        i[w + 5] = y1;
+        i[w + 6] = nv;
+        i[w + 7] = nc;
+        _batchU64![d + 4] = lutPtr.address;
+        f64[d + 5] = ia;
+        f64[d + 6] = ib;
+        f64[d + 7] = ic;
+        f64[d + 8] = id;
+        f64[d + 9] = itx;
+        f64[d + 10] = ity;
+        f64[d + 11] = sx;
+        f64[d + 12] = sy;
+        f64[d + 13] = ex;
+        f64[d + 14] = ey;
+        var fOff = (pos + 120) >> 2;
+        f32.setRange(fOff, fOff + nv, vx);
+        fOff += nv;
+        f32.setRange(fOff, fOff + nv, vy);
+        fOff += nv;
+        i.setRange(fOff, fOff + nc, s);
+        fOff += nc;
+        i.setRange(fOff, fOff + nc, e);
+        _batchPos = pos + recBytes;
+        return 0;
+      }
+    }
     _flushBatchOnly();
     final res = _tilePushGradient(
       _state,
