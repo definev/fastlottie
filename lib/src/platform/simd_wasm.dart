@@ -1178,8 +1178,9 @@ abstract class NativeTileEngine {
     int x1,
     int y1,
     bool odd,
-    int color,
-  ) => -2;
+    int color, [
+    int geomId = 0,
+  ]) => -2;
   int pushPoly(
     Float32List vx,
     Float32List vy,
