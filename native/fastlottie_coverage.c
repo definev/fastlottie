@@ -1341,6 +1341,83 @@ static void fl_dense_sweep_solid_direct(
 #elif defined(__wasm_simd128__)
     const v128_t val4 = wasm_i32x4_splat((int32_t)color);
 #endif
+    const int rw = r->words;
+    if (rw == 1) {
+      for (int cy = r->ymin; cy <= r->ymax; ++cy) {
+        const size_t j = (size_t)(cy - y0);
+        uint64_t word = r->used[j];
+        if (!word) continue;
+        r->used[j] = 0;
+        int col = x0;
+        int64_t cover = 0;
+        FLCell *row = r->cells + j * r->w;
+        uint32_t *const dst_row = dst + (int64_t)(cy - origin_y) * stride - origin_x;
+        do {
+          const int ix = fl_ctz(word), cx = x0 + ix;
+          word &= word - 1;
+          if (cx > col && cover) {
+            int64_t cov = cover < 0 ? -cover : cover;
+            if (cov >= 256) {
+              fl_store_opaque_neon(dst_row + col, cx - col, color
+#if defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(__SSE2__) || defined(_M_X64) || defined(__wasm_simd128__)
+                  , val4
+#endif
+              );
+            } else if (cov > 0) {
+              const uint32_t f = (uint32_t)cov;
+              const uint32_t rb = (((c_rb * f) + 0x00800080u) >> 8) & 0x00FF00FFu;
+              const uint32_t ag = ((c_ag * f) + 0x00800080u) & 0xFF00FF00u;
+              fl_blend_solid_row(dst_row + col, cx - col, rb | ag);
+            }
+          }
+          const int32_t cc = row[ix].cover, ca = row[ix].area;
+          row[ix].cover = 0;
+          row[ix].area = 0;
+          cover += cc;
+          {
+            int64_t cov = (cover * 512 - ca) >> 9;
+            if (cov < 0) cov = -cov;
+            if (cov >= 256) {
+              dst_row[cx] = color;
+            } else if (cov > 0) {
+              const uint32_t f = (uint32_t)cov;
+              const uint32_t rb = (((c_rb * f) + 0x00800080u) >> 8) & 0x00FF00FFu;
+              const uint32_t ag = ((c_ag * f) + 0x00800080u) & 0xFF00FF00u;
+              const uint32_t src = rb | ag;
+              const uint32_t d = dst_row[cx];
+              if (!d) {
+                dst_row[cx] = src;
+              } else {
+                const uint32_t inv = 255u - (src >> 24);
+                uint32_t drb0 = (d & 0x00FF00FFu) * inv + 0x00800080u;
+                uint32_t drb = ((drb0 + ((drb0 >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu;
+                uint32_t dag0 = ((d >> 8) & 0x00FF00FFu) * inv + 0x00800080u;
+                uint32_t dag = (dag0 + ((dag0 >> 8) & 0x00FF00FFu)) & 0xFF00FF00u;
+                dst_row[cx] = src + (drb | dag);
+              }
+            }
+          }
+          col = cx + 1;
+        } while (word);
+        if (cover && col < x1) {
+          int64_t cov = cover < 0 ? -cover : cover;
+          if (cov >= 256) {
+            fl_store_opaque_neon(dst_row + col, x1 - col, color
+#if defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(__SSE2__) || defined(_M_X64) || defined(__wasm_simd128__)
+                , val4
+#endif
+            );
+          } else if (cov > 0) {
+            const uint32_t f = (uint32_t)cov;
+            const uint32_t rb = (((c_rb * f) + 0x00800080u) >> 8) & 0x00FF00FFu;
+            const uint32_t ag = ((c_ag * f) + 0x00800080u) & 0xFF00FF00u;
+            fl_blend_solid_row(dst_row + col, x1 - col, rb | ag);
+          }
+        }
+      }
+      r->used_dirty = 0;
+      return;
+    }
     for (int cy = r->ymin; cy <= r->ymax; ++cy) {
       int col = x0;
       int64_t cover = 0;
@@ -1420,6 +1497,15 @@ static void fl_dense_sweep_solid_direct(
   }
 
   if (!odd && fast_bounds) {
+    const uint32_t sa = color >> 24;
+    const uint32_t ia = 255u - sa;
+    const uint32_t c_rb = color & 0x00FF00FFu;
+    const uint32_t c_ag = (color >> 8) & 0x00FF00FFu;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const uint8x16_t s16 = vreinterpretq_u8_u32(vdupq_n_u32(color));
+    const uint8x8_t ia8 = vdup_n_u8((uint8_t)ia);
+    const uint16x8_t c128 = vdupq_n_u16(128);
+#endif
     for (int cy = r->ymin; cy <= r->ymax; ++cy) {
       int col = x0;
       int64_t cover = 0;
@@ -1434,10 +1520,52 @@ static void fl_dense_sweep_solid_direct(
           const int ix = w * 64 + fl_ctz(word), cx = x0 + ix;
           word &= word - 1;
           if (cx > col && cover) {
-            int64_t cov = cover;
-            if (cov < 0) cov = -cov;
-            if (cov > 0) {
-              const uint32_t src = cov >= 256 ? color : fl_scale_premul(color, (uint32_t)cov);
+            int64_t cov = cover < 0 ? -cover : cover;
+            if (cov >= 256) {
+              uint32_t *const p_dst = dst_row + col;
+              const int32_t len = cx - col;
+              int32_t p = 0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+              for (; p <= len - 8; p += 8) {
+                uint8x16_t d0 = vld1q_u8((const uint8_t *)(p_dst + p));
+                uint8x16_t d1 = vld1q_u8((const uint8_t *)(p_dst + p + 4));
+                uint16x8_t p0lo = vmlal_u8(c128, vget_low_u8(d0), ia8);
+                uint16x8_t p0hi = vmlal_u8(c128, vget_high_u8(d0), ia8);
+                uint16x8_t p1lo = vmlal_u8(c128, vget_low_u8(d1), ia8);
+                uint16x8_t p1hi = vmlal_u8(c128, vget_high_u8(d1), ia8);
+                uint8x8_t r0lo = vshrn_n_u16(vaddq_u16(p0lo, vshrq_n_u16(p0lo, 8)), 8);
+                uint8x8_t r0hi = vshrn_n_u16(vaddq_u16(p0hi, vshrq_n_u16(p0hi, 8)), 8);
+                uint8x8_t r1lo = vshrn_n_u16(vaddq_u16(p1lo, vshrq_n_u16(p1lo, 8)), 8);
+                uint8x8_t r1hi = vshrn_n_u16(vaddq_u16(p1hi, vshrq_n_u16(p1hi, 8)), 8);
+                vst1q_u8((uint8_t *)(p_dst + p), vaddq_u8(s16, vcombine_u8(r0lo, r0hi)));
+                vst1q_u8((uint8_t *)(p_dst + p + 4), vaddq_u8(s16, vcombine_u8(r1lo, r1hi)));
+              }
+              for (; p <= len - 4; p += 4) {
+                uint8x16_t d16 = vld1q_u8((const uint8_t *)(p_dst + p));
+                uint16x8_t prod_lo = vmlal_u8(c128, vget_low_u8(d16), ia8);
+                uint16x8_t prod_hi = vmlal_u8(c128, vget_high_u8(d16), ia8);
+                uint8x8_t res_lo = vshrn_n_u16(vaddq_u16(prod_lo, vshrq_n_u16(prod_lo, 8)), 8);
+                uint8x8_t res_hi = vshrn_n_u16(vaddq_u16(prod_hi, vshrq_n_u16(prod_hi, 8)), 8);
+                vst1q_u8((uint8_t *)(p_dst + p), vaddq_u8(s16, vcombine_u8(res_lo, res_hi)));
+              }
+#endif
+              for (; p < len; ++p) {
+                const uint32_t d = p_dst[p];
+                if (!d) {
+                  p_dst[p] = color;
+                } else {
+                  uint32_t rb0 = (d & 0x00FF00FFu) * ia + 0x00800080u;
+                  uint32_t rb = ((rb0 + ((rb0 >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu;
+                  uint32_t ag0 = ((d >> 8) & 0x00FF00FFu) * ia + 0x00800080u;
+                  uint32_t ag = (ag0 + ((ag0 >> 8) & 0x00FF00FFu)) & 0xFF00FF00u;
+                  p_dst[p] = color + (rb | ag);
+                }
+              }
+            } else if (cov > 0) {
+              const uint32_t f = (uint32_t)cov;
+              const uint32_t rb = (((c_rb * f) + 0x00800080u) >> 8) & 0x00FF00FFu;
+              const uint32_t ag = ((c_ag * f) + 0x00800080u) & 0xFF00FF00u;
+              const uint32_t src = rb | ag;
               if (src) fl_blend_solid_row(dst_row + col, cx - col, src);
             }
           }
@@ -1449,16 +1577,34 @@ static void fl_dense_sweep_solid_direct(
             int64_t cov = (cover * 512 - ca) >> 9;
             if (cov < 0) cov = -cov;
             if (cov > 0) {
-              const uint32_t src = cov >= 256 ? color : fl_scale_premul(color, (uint32_t)cov);
-              if (src) dst_row[cx] = fl_src_over(src, dst_row[cx]);
+              uint32_t src;
+              if (cov >= 256) {
+                src = color;
+              } else {
+                const uint32_t f = (uint32_t)cov;
+                src = ((((c_rb * f) + 0x00800080u) >> 8) & 0x00FF00FFu) |
+                      (((c_ag * f) + 0x00800080u) & 0xFF00FF00u);
+              }
+              if (src) {
+                const uint32_t d = dst_row[cx];
+                if (!d) {
+                  dst_row[cx] = src;
+                } else {
+                  const uint32_t inv = 255u - (src >> 24);
+                  uint32_t drb0 = (d & 0x00FF00FFu) * inv + 0x00800080u;
+                  uint32_t drb = ((drb0 + ((drb0 >> 8) & 0x00FF00FFu)) >> 8) & 0x00FF00FFu;
+                  uint32_t dag0 = ((d >> 8) & 0x00FF00FFu) * inv + 0x00800080u;
+                  uint32_t dag = (dag0 + ((dag0 >> 8) & 0x00FF00FFu)) & 0xFF00FF00u;
+                  dst_row[cx] = src + (drb | dag);
+                }
+              }
             }
           }
           col = cx + 1;
         }
       }
       if (cover && col < x1) {
-        int64_t cov = cover;
-        if (cov < 0) cov = -cov;
+        int64_t cov = cover < 0 ? -cover : cover;
         if (cov > 0) {
           const uint32_t src = cov >= 256 ? color : fl_scale_premul(color, (uint32_t)cov);
           if (src) fl_blend_solid_row(dst_row + col, x1 - col, src);

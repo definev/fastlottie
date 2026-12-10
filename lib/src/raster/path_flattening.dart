@@ -1051,7 +1051,7 @@ void _strokeNormalArc(
     mx *= invLen;
     my *= invLen;
     final sagitta = hw * (1.0 - (nx0 * mx + ny0 * my));
-    if (depth < 2 || sagitta > sagittaTol) {
+    if (sagitta > sagittaTol) {
       _strokeNormalArc(
         dst,
         hw,

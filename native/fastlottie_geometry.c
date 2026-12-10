@@ -265,7 +265,7 @@ static int stroke_arc(FLStroke *out, double cx, double cy, double nx0,
       mx *= inv_len;
       my *= inv_len;
       const double sagitta = hw * (1.0 - (nx0 * mx + ny0 * my));
-      if (depth < 2 || sagitta > min_sagitta) {
+      if (sagitta > min_sagitta) {
         stk[sp++] = (FLArcItem){mx, my, nx1, ny1, depth + 1};
         nx1 = mx;
         ny1 = my;
