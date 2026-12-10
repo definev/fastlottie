@@ -121,7 +121,29 @@ FL_EXPORT void fl_dense_set_profile(void *s, int64_t *counters) {
   if (r) r->prof = counters;
 }
 
-FL_EXPORT void *fl_dense_new(void) { return calloc(1, sizeof(FLDense)); }
+static uint32_t fl_rcp512[512];
+static int fl_rcp512_ready = 0;
+
+static void fl_init_rcp512(void) {
+  if (FL_LIKELY(fl_rcp512_ready)) return;
+  fl_rcp512[0] = 0;
+  for (uint32_t d = 1; d < 512; ++d) {
+    fl_rcp512[d] = (uint32_t)(((UINT64_C(1) << 31) + d - 1) / d);
+  }
+  fl_rcp512_ready = 1;
+}
+
+// 100% bit-exact signed truncation toward zero for |num| <= 65536, 1 <= d <= 511.
+static inline int fl_div_rcp512(int num, int d) {
+  const uint32_t rcp = fl_rcp512[d];
+  if (num >= 0) return (int)(((uint64_t)(uint32_t)num * rcp) >> 31);
+  return -(int)(((uint64_t)(uint32_t)(-num) * rcp) >> 31);
+}
+
+FL_EXPORT void *fl_dense_new(void) {
+  fl_init_rcp512();
+  return calloc(1, sizeof(FLDense));
+}
 FL_EXPORT void fl_dense_free(void *s) {
   FLDense *r = s;
   if (r) {
@@ -205,6 +227,12 @@ static inline FLStep fl_step(uint64_t first, uint64_t step, uint32_t divisor) {
 }
 
 static inline FLStep fl_step32(uint32_t first, uint32_t step, uint32_t divisor) {
+  if (divisor < 512u && first <= 65536u && step <= 65536u) {
+    const uint32_t rcp = fl_rcp512[divisor];
+    const uint32_t q0 = (uint32_t)(((uint64_t)first * rcp) >> 31);
+    const uint32_t q1 = (uint32_t)(((uint64_t)step * rcp) >> 31);
+    return (FLStep){(int)q0, (int)q1, first - q0 * divisor, step - q1 * divisor, divisor};
+  }
   return (FLStep){(int)(first / divisor), (int)(step / divisor),
                   first % divisor, step % divisor, divisor};
 }
@@ -359,10 +387,10 @@ static inline void fl_row_ptr(FLDense *r, uint64_t *row_used, FLCell *row_cells,
     }
     return;
   }
-  // Inline 2-cell fast paths (~75% of multi-column scanline segments).
+  // Inline 2-cell fast paths (~75% of multi-column scanline segments, zero sdiv).
   if (ex2 == ex1 + 1 && ex1 >= r->x0 && ex2 < r->x1) {
     const int bx = (ex1 + 1) << 8;
-    const int ny = y1 + ((bx - x1) * delta) / (x2 - x1);
+    const int ny = y1 + fl_div_rcp512((bx - x1) * delta, x2 - x1);
     const int idx = ex1 - r->x0;
     fl_mark_unchecked(row_used, row_cells, idx, (x1 - (ex1 << 8)) + 256, ny - y1);
     fl_mark_unchecked(row_used, row_cells, idx + 1, x2 - bx, y2 - ny);
@@ -370,7 +398,7 @@ static inline void fl_row_ptr(FLDense *r, uint64_t *row_used, FLCell *row_cells,
   }
   if (ex2 == ex1 - 1 && ex2 >= r->x0 && ex1 < r->x1) {
     const int bx = ex1 << 8;
-    const int ny = y1 + ((bx - x1) * delta) / (x2 - x1);
+    const int ny = y1 + fl_div_rcp512((x1 - bx) * delta, x1 - x2);
     const int idx = ex1 - r->x0;
     fl_mark_unchecked(row_used, row_cells, idx, x1 - bx, ny - y1);
     fl_mark_unchecked(row_used, row_cells, idx - 1, 256 + (x2 - (ex2 << 8)), y2 - ny);
@@ -1899,12 +1927,24 @@ static inline int fl_bezier_emit(FLBezierEdgeSink *s, double dx, double dy) {
   return 0;
 }
 
-static inline void fl_bezier_emit_fixed(FLBezierEdgeSink *s, int32_t ix, int32_t iy) {
-  if (ix != s->cur_ix || iy != s->cur_iy) {
-    fl_edge(s->r, s->cur_ix, s->cur_iy, ix, iy);
-    s->cur_ix = ix;
-    s->cur_iy = iy;
+static inline void fl_bezier_emit_fast(FLBezierEdgeSink *s, double dx, double dy) {
+  if (s->has_last &&
+      fl_fabs(dx - (double)s->last_fx) + fl_fabs(dy - (double)s->last_fy) < 1e-7) {
+    return;
   }
+  const float fx = (float)dx, fy = (float)dy;
+  const int ix = fl_fixed_finite((double)fx), iy = fl_fixed_finite((double)fy);
+  s->last_fx = fx;
+  s->last_fy = fy;
+  if (!s->has_last) {
+    s->has_last = 1;
+    s->start_ix = s->cur_ix = ix;
+    s->start_iy = s->cur_iy = iy;
+    return;
+  }
+  fl_edge(s->r, s->cur_ix, s->cur_iy, ix, iy);
+  s->cur_ix = ix;
+  s->cur_iy = iy;
 }
 
 // Wang's formula + NEON f32x4 cubic evaluator with convex-hull clip rejection.
@@ -1974,10 +2014,8 @@ static int fl_bezier_cubic_to_edge(
       for (; k + 1 < n; k += 2) {
         const float64x2_t px = vaddq_f64(vmulq_f64(vaddq_f64(vmulq_f64(vaddq_f64(vmulq_f64(vax, vt), vbx), vt), vcx), vt), vdx);
         const float64x2_t py = vaddq_f64(vmulq_f64(vaddq_f64(vmulq_f64(vaddq_f64(vmulq_f64(vay, vt), vby), vt), vcy), vt), vdy);
-        const int res0 = fl_bezier_emit(s, vgetq_lane_f64(px, 0), vgetq_lane_f64(py, 0));
-        if (FL_UNLIKELY(res0)) return res0;
-        const int res1 = fl_bezier_emit(s, vgetq_lane_f64(px, 1), vgetq_lane_f64(py, 1));
-        if (FL_UNLIKELY(res1)) return res1;
+        fl_bezier_emit_fast(s, vgetq_lane_f64(px, 0), vgetq_lane_f64(py, 0));
+        fl_bezier_emit_fast(s, vgetq_lane_f64(px, 1), vgetq_lane_f64(py, 1));
         vt = vaddq_f64(vt, vstep);
       }
 #endif
@@ -1985,8 +2023,7 @@ static int fl_bezier_cubic_to_edge(
         const double t = (double)k * inv_n;
         const double px = ((ax * t + bx) * t + cx) * t + x0;
         const double py = ((ay * t + by) * t + cy) * t + y0;
-        const int res = fl_bezier_emit(s, px, py);
-        if (FL_UNLIKELY(res)) return res;
+        fl_bezier_emit_fast(s, px, py);
       }
       return fl_bezier_emit(s, x3, y3);
     }

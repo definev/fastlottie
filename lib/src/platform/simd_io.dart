@@ -2783,6 +2783,64 @@ class NativeTileEngine {
     return res;
   }
 
+  int pushBezierStroke(
+    Float32List pts,
+    int count,
+    bool closingCurve,
+    double hw,
+    int cap,
+    int join,
+    double miter,
+    double flatness,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int color,
+  ) {
+    if (count <= 0 || count > 128 || count > pts.length ~/ 6) return -2;
+    final ptFloats = count * 6;
+    final payloadBytes = ptFloats * 4;
+    final recBytes = 104 + ((payloadBytes + 7) & ~7);
+    if (_ensureBatchSpace(recBytes)) {
+      final pos = _batchPos;
+      final w = pos >> 2;
+      final d = pos >> 3;
+      final u = _batchU32!;
+      final i = _batchI32!;
+      final f64 = _batchF64!;
+      final capJoin = (cap & 0xF) | ((join & 0xF) << 4);
+      u[w] = 6 | (capJoin << 8) | (closingCurve ? 0x10000 : 0);
+      u[w + 1] = color;
+      i[w + 2] = x0;
+      i[w + 3] = y0;
+      i[w + 4] = x1;
+      i[w + 5] = y1;
+      i[w + 6] = count;
+      i[w + 7] = 0;
+      f64[d + 4] = ma;
+      f64[d + 5] = mb;
+      f64[d + 6] = mc;
+      f64[d + 7] = md;
+      f64[d + 8] = mtx;
+      f64[d + 9] = mty;
+      f64[d + 10] = hw;
+      f64[d + 11] = miter;
+      f64[d + 12] = flatness;
+      final fOff = (pos + 104) >> 2;
+      _batchF32!.setRange(fOff, fOff + ptFloats, pts);
+      _batchPos = pos + recBytes;
+      return 0;
+    }
+    return -2;
+  }
+
   int pushGradient(
     Float32List vx,
     Float32List vy,

@@ -2123,10 +2123,18 @@ class _Style implements _Draw {
 
   void _initFastLeaf() {
     _flags |= _fFastLeafInit;
-    if (stroke || dash != null || sourceCount != 1) return;
+    if (dash != null || sourceCount != 1) return;
     var source = sourceAt(0);
     while (source is _Shape) {
       source = source.content;
+    }
+    if (stroke) {
+      if (source is _BezierGeometry &&
+          !source.isPathStatic &&
+          !source.reverse) {
+        _fastLeaf = source;
+      }
+      return;
     }
     if (source is _BezierGeometry) {
       if (source.isPathStatic || !source.reverse) {
@@ -2139,15 +2147,24 @@ class _Style implements _Draw {
   }
 
   _PathSource? get staticFillLeaf {
+    if (stroke) return null;
     if ((_flags & _fFastLeafInit) == 0) _initFastLeaf();
     final leaf = _fastLeaf;
     return leaf != null && leaf.isPathStatic ? leaf : null;
   }
 
   _BezierGeometry? get dynamicBezierFillLeaf {
+    if (stroke) return null;
     if ((_flags & _fFastLeafInit) == 0) _initFastLeaf();
     final leaf = _fastLeaf;
     return leaf is _BezierGeometry && !leaf.isPathStatic ? leaf : null;
+  }
+
+  _BezierGeometry? get bezierStrokeLeaf {
+    if (!stroke) return null;
+    if ((_flags & _fFastLeafInit) == 0) _initFastLeaf();
+    final leaf = _fastLeaf;
+    return leaf is _BezierGeometry ? leaf : null;
   }
 
   Rect? _geometryBounds(double frame) {
