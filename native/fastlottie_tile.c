@@ -67,6 +67,12 @@ extern int32_t fl_dense_exec_poly_gradient(
     int32_t **span_buf_io, int32_t *span_cap_io,
     int64_t *out_edge_ns, int64_t *out_sweep_ns, int do_time);
 
+extern int32_t fl_flatten_bezier(
+    const float *pts, int32_t count, int32_t closing_curve,
+    float *x, float *y, int32_t start, int32_t capacity,
+    double flatness_sq, int32_t transform,
+    double a, double b, double c, double d, double tx, double ty);
+
 extern int64_t fl_expand_stroke(
     const float *sx, const float *sy, int32_t vertices, const int32_t *starts,
     const int32_t *ends, const uint8_t *closed, int32_t contours, double hw,
@@ -210,6 +216,8 @@ FL_EXPORT void fl_tile_free(void *state) {
   free(e->cur_sigs);
   free(e->prev_sigs);
   free(e->prev_fb);
+  free(e->stroke_in_x);
+  free(e->stroke_in_y);
   free(e->stroke_scratch);
   free(e->stroke_out_x);
   free(e->stroke_out_y);
@@ -256,11 +264,15 @@ FL_EXPORT void fl_tile_trim(void *state, int32_t max_pixels, int32_t aggressive)
     free(e->dirty_bits);
     e->dirty_bits = NULL;
     e->bits_cap = 0;
+    free(e->stroke_in_x);
+    free(e->stroke_in_y);
     free(e->stroke_scratch);
     free(e->stroke_out_x);
     free(e->stroke_out_y);
     free(e->stroke_out_s);
     free(e->stroke_out_e);
+    e->stroke_in_x = NULL;
+    e->stroke_in_y = NULL;
     e->stroke_scratch = NULL;
     e->stroke_scratch_cap = 0;
     e->stroke_out_x = NULL;
@@ -1336,6 +1348,47 @@ static inline void fl_exec_cmd(
         ax0, ay0, ax1, ay1, 0, c->color,
         dst, dst_len, origin_x, origin_y, stride, dirty_bits, dirty_words,
         edge_ns, sweep_ns, do_time);
+  } else if (kind == FL_CMD_BEZIER_STROKE) {
+    if (!e->stroke_in_x) {
+      e->stroke_in_x = (float *)malloc(1024 * sizeof(float));
+      e->stroke_in_y = (float *)malloc(1024 * sizeof(float));
+      if (!e->stroke_in_x || !e->stroke_in_y) return;
+    }
+    const int64_t ts0 = do_time ? fl_tile_now_ns() : 0;
+    const float *pts = (const float *)base;
+    const double flatness = c->param2;
+    const int32_t nv = fl_flatten_bezier(
+        pts, c->vertices, c->closing,
+        e->stroke_in_x, e->stroke_in_y, 0, 1024,
+        flatness * flatness, 0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    if (nv < 1 || nv > 1024) {
+      if (do_time) *edge_ns += (fl_tile_now_ns() - ts0);
+      return;
+    }
+    if (!fl_tile_ensure_stroke_scratch(e, nv)) {
+      if (do_time) *edge_ns += (fl_tile_now_ns() - ts0);
+      return;
+    }
+    const int32_t s0 = 0;
+    const int32_t e0 = nv;
+    const uint8_t cl0 = c->closing;
+    const int64_t packed = fl_expand_stroke(
+        e->stroke_in_x, e->stroke_in_y, nv, &s0, &e0, &cl0, 1,
+        c->param0, c->cap_join & 0xF, (c->cap_join >> 4) & 0xF,
+        c->param1, flatness, e->stroke_scratch,
+        e->stroke_out_x, e->stroke_out_y, e->stroke_out_vcap,
+        e->stroke_out_s, e->stroke_out_e, e->stroke_out_ccap);
+    if (do_time) *edge_ns += (fl_tile_now_ns() - ts0);
+    if (packed <= 0) return;
+    const int32_t out_contours = (int32_t)(packed >> 32);
+    if (out_contours <= 0) return;
+    fl_dense_exec_poly_xform(
+        dense_state, e->stroke_out_x, e->stroke_out_y,
+        e->stroke_out_s, e->stroke_out_e, out_contours,
+        c->ma, c->mb, c->mc, c->md, c->mtx, c->mty,
+        ax0, ay0, ax1, ay1, 0, c->color,
+        dst, dst_len, origin_x, origin_y, stride, dirty_bits, dirty_words,
+        edge_ns, sweep_ns, do_time);
   } else if (kind == FL_CMD_GRADIENT) {
     FLGradPayload gp;
     memcpy(&gp, base, sizeof(FLGradPayload));
@@ -1935,6 +1988,77 @@ static int32_t fl_tile_submit_batch_impl(void *tile_state, uint32_t bytes,
         fl_h128_u64(&h, lut_h1);
         for (int k = 0; k < 10; ++k) fl_h128_dbl(&h, g[k]);
         fl_h128_bytes(&h, poly_p, total_bytes);
+        e->cur_sigs[idx] = (FLCmdSig){h.h0, h.h1, x0, y0, x1, y1};
+      }
+    } else if (kind == FL_CMD_BEZIER_STROKE) {
+      if (FL_TILE_UNLIKELY(p + 104 > end)) return -2;
+      int32_t x0, y0, x1, y1, count;
+      double m[9];
+      memcpy(&x0, p + 8, 4);
+      memcpy(&y0, p + 12, 4);
+      memcpy(&x1, p + 16, 4);
+      memcpy(&y1, p + 20, 4);
+      memcpy(&count, p + 24, 4);
+      memcpy(m, p + 32, 72);
+      const uint8_t *pts_p = p + 104;
+      if (FL_TILE_UNLIKELY(count < 1 || count > 128)) return -2;
+      const size_t total_bytes = (size_t)count * 6u * sizeof(float);
+      const size_t rec_bytes = 104u + ((total_bytes + 7u) & ~(size_t)7u);
+      if (FL_TILE_UNLIKELY(p + rec_bytes > end)) return -2;
+      p += rec_bytes;
+
+      if (!color || !fl_clip_bbox(e, &x0, &y0, &x1, &y1)) continue;
+      if (FL_TILE_UNLIKELY(!fl_tile_f32_all_finite((const float *)pts_p, count * 6))) {
+        return -2;
+      }
+      if (FL_TILE_UNLIKELY(e->prof != NULL)) {
+        e->prof[FL_TPROF_CALLS_SOLID_BORROWED]++;
+        if ((color >> 24) == 255) e->prof[FL_TPROF_OPAQUE_SWEEP_CALLS]++;
+        else e->prof[FL_TPROF_TRANSLUCENT_SWEEP_CALLS]++;
+      }
+      if (!fl_tile_ensure_cmds(e, 1)) return -2;
+      if (do_hash && !fl_tile_ensure_sigs(e, 1)) return -2;
+      uint32_t off;
+      const uint8_t *hash_p;
+      uint8_t cmd_kind;
+      if (zero_copy) {
+        off = (uint32_t)(pts_p - e->batch_buf);
+        hash_p = pts_p;
+        cmd_kind = (uint8_t)(FL_CMD_BEZIER_STROKE | 0x80u);
+      } else {
+        off = fl_tile_arena_alloc(e, total_bytes);
+        if (off == UINT32_MAX) return -2;
+        uint8_t *dst_p = e->arena + off;
+        memcpy(dst_p, pts_p, total_bytes);
+        hash_p = dst_p;
+        cmd_kind = FL_CMD_BEZIER_STROKE;
+      }
+
+      const uint8_t cap_join = (uint8_t)((w0 >> 8) & 0xFFu);
+      const uint8_t closing = (uint8_t)((w0 >> 16) & 1u);
+      const uint32_t idx = e->cmd_count++;
+      FLStreamCmd *c = e->cmds + idx;
+      c->kind = cmd_kind;
+      c->odd = 0;
+      c->closing = closing;
+      c->cap_join = cap_join;
+      c->color = color;
+      c->x0 = x0; c->y0 = y0; c->x1 = x1; c->y1 = y1;
+      c->vertices = count;
+      c->contours = 0;
+      c->data_off = off;
+      c->ma = m[0]; c->mb = m[1]; c->mc = m[2];
+      c->md = m[3]; c->mtx = m[4]; c->mty = m[5];
+      c->param0 = m[6]; c->param1 = m[7]; c->param2 = m[8];
+
+      if (do_hash) {
+        FLHash128 h = fl_h128_init(((uint64_t)color << 32) | ((uint64_t)closing << 16) |
+                                   ((uint64_t)cap_join << 8) | FL_CMD_BEZIER_STROKE);
+        fl_h128_u64(&h, ((uint64_t)(uint32_t)x0 << 32) | (uint32_t)y0);
+        fl_h128_u64(&h, ((uint64_t)(uint32_t)x1 << 32) | (uint32_t)y1);
+        fl_h128_u64(&h, (uint64_t)(uint32_t)count);
+        for (int k = 0; k < 9; ++k) fl_h128_dbl(&h, m[k]);
+        fl_h128_bytes(&h, hash_p, total_bytes);
         e->cur_sigs[idx] = (FLCmdSig){h.h0, h.h1, x0, y0, x1, y1};
       }
     } else {

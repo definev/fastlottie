@@ -458,6 +458,62 @@ class RasterWorkspace {
     return true;
   }
 
+  bool _tilePushBezierStroke(
+    Float32List pts,
+    int count,
+    bool closingCurve,
+    double hw,
+    int cap,
+    int join,
+    double miter,
+    double flatness,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int color,
+  ) {
+    final tile = _tileEngine;
+    if (tile == null || color == 0) return false;
+    final res = tile.pushBezierStroke(
+      pts,
+      count,
+      closingCurve,
+      hw,
+      cap,
+      join,
+      miter,
+      flatness,
+      ma,
+      mb,
+      mc,
+      md,
+      mtx,
+      mty,
+      x0,
+      y0,
+      x1,
+      y1,
+      color,
+    );
+    if (res < 0) return false;
+    if (fastlottieTelemetryEnabled) {
+      if ((x1 - x0) <= 384 && (y1 - y0) <= 384) {
+        borrowedCoverageDraws++;
+      } else {
+        copiedCoverageDraws++;
+      }
+      fusedNativeSolidDraws++;
+    }
+    return true;
+  }
+
   bool _tilePushPoly(
     PolyPath path,
     bool evenOdd,

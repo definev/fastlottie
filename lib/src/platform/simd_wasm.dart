@@ -1245,6 +1245,27 @@ abstract class NativeTileEngine {
     int y1,
     int color,
   ) => -2;
+  int pushBezierStroke(
+    Float32List pts,
+    int count,
+    bool closingCurve,
+    double hw,
+    int cap,
+    int join,
+    double miter,
+    double flatness,
+    double ma,
+    double mb,
+    double mc,
+    double md,
+    double mtx,
+    double mty,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    int color,
+  ) => -2;
   int pushGradient(
     Float32List vx,
     Float32List vy,

@@ -31,7 +31,8 @@ enum {
   FL_CMD_BEZIER = 2,
   FL_CMD_STROKE = 3,
   FL_CMD_GRADIENT = 4,
-  FL_CMD_POLY_XFORM_STATIC = 5
+  FL_CMD_POLY_XFORM_STATIC = 5,
+  FL_CMD_BEZIER_STROKE = 6
 };
 
 #define FL_STATIC_GEOM_SLOTS 512
@@ -108,6 +109,8 @@ typedef struct {
   int32_t prev_fb_cap;
 
   // Reusable native scratch buffers for deferred stroke expansion.
+  float *stroke_in_x;
+  float *stroke_in_y;
   double *stroke_scratch;
   int32_t stroke_scratch_cap;
   float *stroke_out_x;

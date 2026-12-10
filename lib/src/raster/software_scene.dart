@@ -3358,6 +3358,86 @@ void _renderStyleInto(
         final localFlatness = maxScale <= 1e-6
             ? 0.25
             : (0.25 / maxScale).clamp(0.005, 1.5);
+        final bezStroke = style.bezierStrokeLeaf;
+        if (useTile && bezStroke != null) {
+          final pts = bezStroke.track.at(frame);
+          final count = pts.length ~/ 6;
+          if (count >= 1 && count <= 128) {
+            var closingCurve = bezStroke.closed;
+            if (bezStroke.closures.isNotEmpty) {
+              final kf = bezStroke.track.keyframes!;
+              if (frame <= kf.firstTime) {
+                closingCurve = bezStroke.closures.first.$1;
+              } else if (frame >= kf.lastTime) {
+                closingCurve = bezStroke.closures.last.$1;
+              } else {
+                final (startClosed, endClosed) =
+                    bezStroke.closures[bezStroke.track.segmentIndex];
+                closingCurve = startClosed && endClosed;
+              }
+            }
+            final color = _stylePremul(style, frame, a);
+            final tStrokeFfi0 =
+                fastlottieProfileEnabled && prof != null && prof.measureTiming
+                ? prof.nowTicks()
+                : 0;
+            final okBezStroke = ws._tilePushBezierStroke(
+              pts,
+              count,
+              closingCurve,
+              strokeWidth * 0.5,
+              style.cap,
+              style.join,
+              style.miter,
+              localFlatness,
+              ma,
+              mb,
+              mc,
+              md,
+              mtx,
+              mty,
+              x0,
+              y0,
+              x1,
+              y1,
+              color,
+            );
+            if (fastlottieProfileEnabled &&
+                prof != null &&
+                prof.measureTiming) {
+              prof.ffiSolidTicks += prof.nowTicks() - tStrokeFfi0;
+            }
+            if (okBezStroke) {
+              if (fastlottieProfileEnabled && prof != null) {
+                if (prof.analyzeStructure) prof.pathSolidFused++;
+                prof._recordStyleDrawn(
+                  style,
+                  frame,
+                  a,
+                  ma,
+                  mb,
+                  mc,
+                  md,
+                  mtx,
+                  mty,
+                  dst,
+                  dstOriginX,
+                  dstOriginY,
+                  dstStride,
+                  x0,
+                  y0,
+                  x1,
+                  y1,
+                  isOpaqueSolid: (color >>> 24) == 255,
+                  solidColor: color,
+                  blendMode: 0,
+                  hasClipMask: false,
+                );
+              }
+              return;
+            }
+          }
+        }
         final flatnessSq = localFlatness * localFlatness;
         final tStrokePrep0 =
             fastlottieProfileEnabled && prof != null && prof.measureTiming
