@@ -6,9 +6,10 @@ const _isWeb = bool.fromEnvironment('dart.library.js_interop');
 /// Compact unboxed storage for Lottie Bezier vertex/tangent arrays (`[[x,y], ...]`).
 /// Replaces `N + 1` boxed `List`s and `2N` boxed `double`s with a single `Float32List`.
 final class PackedPointList {
-  PackedPointList(this.xy, this.length);
+  PackedPointList(this.xy, this.offset, this.length);
 
   final Float32List xy;
+  final int offset;
   final int length;
 }
 
@@ -31,12 +32,31 @@ final class PackedEase {
 
 /// Compact zero-Map representation for Lottie Bezier shape objects `{c, v, i, o}`.
 final class PackedBezier {
-  PackedBezier(this.c, this.v, this.i, this.o);
+  PackedBezier(
+    this.c,
+    this.v,
+    this.i,
+    this.o, {
+    this.vxy,
+    this.vOff = 0,
+    this.ixy,
+    this.iOff = 0,
+    this.oxy,
+    this.oOff = 0,
+    this.pointCount = -1,
+  });
 
   final Object? c;
   final Object? v;
   final Object? i;
   final Object? o;
+  final Float32List? vxy;
+  final int vOff;
+  final Float32List? ixy;
+  final int iOff;
+  final Float32List? oxy;
+  final int oOff;
+  final int pointCount;
 }
 
 /// Compact zero-Map representation for Lottie keyframe objects
@@ -251,6 +271,49 @@ final class _LottieUtf8JsonParser {
   Float32List _f32Scratch = Float32List(256);
   Float64List _f64Scratch = Float64List(64);
 
+  // Chunked point slab for PackedPointList: avoids thousands of tiny Float32List allocations.
+  static const int _ptChunkCap = 2048;
+  Float32List? _ptChunk;
+  int _ptPos = 0;
+  Float32List? _lastPtSlab;
+  int _lastPtOff = 0;
+  int _lastPtCnt = 0;
+
+  // Per-document interning table for scalar PackedEase(double x, double y).
+  final Map<int, Object> _easeIntern = <int, Object>{};
+  final ByteData _easeBits = ByteData(8);
+
+  int _hashDouble(double v) {
+    _easeBits.setFloat64(0, v == 0.0 ? 0.0 : v, Endian.little);
+    return (_easeBits.getUint32(0, Endian.little) * 0x9e3779b1) ^
+        _easeBits.getUint32(4, Endian.little);
+  }
+
+  PackedEase _internEase(Object? x, Object? y) {
+    if (x is double && y is double) {
+      final h = (_hashDouble(x) * 0x01000193) ^ _hashDouble(y);
+      final existing = _easeIntern[h];
+      if (existing is PackedEase) {
+        if (existing.x == x && existing.y == y) return existing;
+        final created = PackedEase(x, y);
+        _easeIntern[h] = <PackedEase>[existing, created];
+        return created;
+      } else if (existing is List<PackedEase>) {
+        for (var i = 0; i < existing.length; i++) {
+          final e = existing[i];
+          if (e.x == x && e.y == y) return e;
+        }
+        final created = PackedEase(x, y);
+        existing.add(created);
+        return created;
+      }
+      final created = PackedEase(x, y);
+      _easeIntern[h] = created;
+      return created;
+    }
+    return PackedEase(x, y);
+  }
+
   Object? parseRoot() {
     // Skip optional UTF-8 BOM.
     if (_len >= 3 && _b[0] == 0xEF && _b[1] == 0xBB && _b[2] == 0xBF) {
@@ -450,7 +513,7 @@ final class _LottieUtf8JsonParser {
       }
       _pos++;
       _skipWs();
-      final val = _parseValue(key);
+      final val = _parseValue(key == 'x' || key == 'y' ? '_easeXY' : key);
       _skipWs();
       if (key == 'x') {
         x = val;
@@ -475,26 +538,114 @@ final class _LottieUtf8JsonParser {
       if (sep == 0x7D) {
         _pos++;
         _depth--;
-        return PackedEase(x, y);
+        return _internEase(x, y);
       }
       throw FormatException('Expected "," or "}" at $_pos');
     }
   }
 
-  Object _parseBezierOrMap() {
+  Object _parseBezierOrMap([String? firstKey]) {
     Object? c, v, i, o;
+    Float32List? vxy, ixy, oxy;
+    var vOff = 0, iOff = 0, oOff = 0;
+    var vCnt = -1, iCnt = -1, oCnt = -1;
     var hasC = false, hasV = false, hasI = false, hasO = false;
+    var pendingKey = firstKey;
     while (true) {
-      if (_pos >= _len || _b[_pos] != 0x22) {
-        throw FormatException('Expected object key at $_pos');
+      final String key;
+      if (pendingKey != null) {
+        key = pendingKey;
+        pendingKey = null;
+      } else {
+        if (_pos >= _len || _b[_pos] != 0x22) {
+          throw FormatException('Expected object key at $_pos');
+        }
+        key = _parseString(intern: true);
       }
-      final key = _parseString(intern: true);
       _skipWs();
       if (_pos >= _len || _b[_pos] != 0x3A) {
         throw FormatException('Expected ":" at $_pos');
       }
       _pos++;
       _skipWs();
+      if ((key == 'v' || key == 'i' || key == 'o') &&
+          _pos < _len &&
+          _b[_pos] == 0x5B) {
+        final startPos = _pos;
+        if (++_depth > _maxDepth) {
+          throw FormatException(
+            'JSON nesting depth exceeds $_maxDepth at $_pos',
+          );
+        }
+        _pos++;
+        _skipWs();
+        if (_pos < _len && _b[_pos] == 0x5B) {
+          if (_tryParsePackedPointsRaw()) {
+            _depth--;
+            final slab = _lastPtSlab!;
+            final off = _lastPtOff;
+            final cnt = _lastPtCnt;
+            if (key == 'v') {
+              vxy = slab;
+              vOff = off;
+              vCnt = cnt;
+              hasV = true;
+            } else if (key == 'i') {
+              ixy = slab;
+              iOff = off;
+              iCnt = cnt;
+              hasI = true;
+            } else {
+              oxy = slab;
+              oOff = off;
+              oCnt = cnt;
+              hasO = true;
+            }
+            _skipWs();
+            if (_pos >= _len) {
+              throw FormatException('Unterminated object at $_pos');
+            }
+            final sep = _b[_pos];
+            if (sep == 0x2C) {
+              _pos++;
+              _skipWs();
+              continue;
+            }
+            if (sep == 0x7D) {
+              _pos++;
+              _depth--;
+              if (vxy != null &&
+                  ixy != null &&
+                  oxy != null &&
+                  vCnt == iCnt &&
+                  vCnt == oCnt) {
+                return PackedBezier(
+                  c,
+                  null,
+                  null,
+                  null,
+                  vxy: vxy,
+                  vOff: vOff,
+                  ixy: ixy,
+                  iOff: iOff,
+                  oxy: oxy,
+                  oOff: oOff,
+                  pointCount: vCnt,
+                );
+              }
+              return PackedBezier(
+                c,
+                v ?? (vxy != null ? PackedPointList(vxy, vOff, vCnt) : null),
+                i ?? (ixy != null ? PackedPointList(ixy, iOff, iCnt) : null),
+                o ?? (oxy != null ? PackedPointList(oxy, oOff, oCnt) : null),
+              );
+            }
+            throw FormatException('Expected "," or "}" at $_pos');
+          }
+        }
+        _depth--;
+        _pos = startPos;
+      }
       final val = _parseValue(key);
       _skipWs();
       if (key == 'c') {
@@ -512,9 +663,18 @@ final class _LottieUtf8JsonParser {
       } else {
         final map = <String, dynamic>{};
         if (hasC) map['c'] = c;
-        if (hasV) map['v'] = v;
-        if (hasI) map['i'] = i;
-        if (hasO) map['o'] = o;
+        if (hasV) {
+          map['v'] =
+              v ?? (vxy != null ? PackedPointList(vxy, vOff, vCnt) : null);
+        }
+        if (hasI) {
+          map['i'] =
+              i ?? (ixy != null ? PackedPointList(ixy, iOff, iCnt) : null);
+        }
+        if (hasO) {
+          map['o'] =
+              o ?? (oxy != null ? PackedPointList(oxy, oOff, oCnt) : null);
+        }
         map[key] = val;
         return _finishMap(map);
       }
@@ -528,7 +688,31 @@ final class _LottieUtf8JsonParser {
       if (sep == 0x7D) {
         _pos++;
         _depth--;
-        return PackedBezier(c, v, i, o);
+        if (vxy != null &&
+            ixy != null &&
+            oxy != null &&
+            vCnt == iCnt &&
+            vCnt == oCnt) {
+          return PackedBezier(
+            c,
+            null,
+            null,
+            null,
+            vxy: vxy,
+            vOff: vOff,
+            ixy: ixy,
+            iOff: iOff,
+            oxy: oxy,
+            oOff: oOff,
+            pointCount: vCnt,
+          );
+        }
+        return PackedBezier(
+          c,
+          v ?? (vxy != null ? PackedPointList(vxy, vOff, vCnt) : null),
+          i ?? (ixy != null ? PackedPointList(ixy, iOff, iCnt) : null),
+          o ?? (oxy != null ? PackedPointList(oxy, oOff, oCnt) : null),
+        );
       }
       throw FormatException('Expected "," or "}" at $_pos');
     }
@@ -558,7 +742,7 @@ final class _LottieUtf8JsonParser {
       if (key == 'n') {
         _skipValue();
       } else {
-        final val = _parseValue(key);
+        final val = _parseValue(key == 'i' || key == 'o' ? '_ease' : key);
         if (key == 't') {
           t = val;
           hasT = true;
@@ -704,8 +888,40 @@ final class _LottieUtf8JsonParser {
 
     if (skipNames) {
       if (parentKey == '_kf') return _parseKeyframeOrMap();
-      if (parentKey == '_bez' || parentKey == 'k') return _parseBezierOrMap();
-      if (parentKey == 'i' || parentKey == 'o') return _parseEaseOrMap();
+      if (parentKey == '_bez') return _parseBezierOrMap();
+      if (parentKey == '_ease') return _parseEaseOrMap();
+      if (parentKey == 'k') {
+        if (_pos >= _len || _b[_pos] != 0x22) {
+          throw FormatException('Expected object key at $_pos');
+        }
+        final firstKey = _parseString(intern: true);
+        if (firstKey == 'a' ||
+            firstKey == 'k' ||
+            firstKey == 'ix' ||
+            firstKey == 'l') {
+          return _parsePropOrMap(firstKey);
+        }
+        if (firstKey == 'c' ||
+            firstKey == 'v' ||
+            firstKey == 'i' ||
+            firstKey == 'o') {
+          return _parseBezierOrMap(firstKey);
+        }
+        _skipWs();
+        if (_pos >= _len || _b[_pos] != 0x3A) {
+          throw FormatException('Expected ":" at $_pos');
+        }
+        _pos++;
+        _skipWs();
+        final map = <String, dynamic>{};
+        if (firstKey == 'nm' || firstKey == 'np' || firstKey == 'cix') {
+          _skipValue();
+        } else {
+          map[firstKey] = _parseValue(firstKey);
+        }
+        _skipWs();
+        return _finishMap(map);
+      }
       if (parentKey != null) {
         if (_pos >= _len || _b[_pos] != 0x22) {
           throw FormatException('Expected object key at $_pos');
@@ -809,6 +1025,7 @@ final class _LottieUtf8JsonParser {
             parentKey == 'e' ||
             parentKey == 'to' ||
             parentKey == 'ti',
+        unwrapSingle: parentKey == '_easeXY',
       );
       if (numeric != null) {
         _depth--;
@@ -843,25 +1060,25 @@ final class _LottieUtf8JsonParser {
     }
   }
 
-  PackedPointList? _tryParsePackedPoints() {
+  bool _tryParsePackedPointsRaw() {
     var count = 0;
     var buf = _f32Scratch;
     final b = _b;
     final len = _len;
     while (true) {
-      if (_pos >= len || b[_pos] != 0x5B) return null; // '['
+      if (_pos >= len || b[_pos] != 0x5B) return false; // '['
       _pos++;
       _skipWs();
       final x = _tryParseDoubleFast();
-      if (x == null || x.abs() > _maxFloat32) return null;
+      if (x == null || x.abs() > _maxFloat32) return false;
       _skipWs();
-      if (_pos >= len || b[_pos] != 0x2C) return null; // ','
+      if (_pos >= len || b[_pos] != 0x2C) return false; // ','
       _pos++;
       _skipWs();
       final y = _tryParseDoubleFast();
-      if (y == null || y.abs() > _maxFloat32) return null;
+      if (y == null || y.abs() > _maxFloat32) return false;
       _skipWs();
-      if (_pos >= len || b[_pos] != 0x5D) return null; // ']'
+      if (_pos >= len || b[_pos] != 0x5D) return false; // ']'
       _pos++;
 
       final idx = count * 2;
@@ -875,7 +1092,7 @@ final class _LottieUtf8JsonParser {
       count++;
 
       _skipWs();
-      if (_pos >= len) return null;
+      if (_pos >= len) return false;
       final sep = b[_pos];
       if (sep == 0x2C) {
         _pos++;
@@ -884,15 +1101,41 @@ final class _LottieUtf8JsonParser {
       }
       if (sep == 0x5D) {
         _pos++;
-        final out = Float32List(count * 2);
-        out.setRange(0, count * 2, buf);
-        return PackedPointList(out, count);
+        final need = count * 2;
+        if (need <= _ptChunkCap) {
+          var chunk = _ptChunk;
+          if (chunk == null || _ptPos + need > _ptChunkCap) {
+            chunk = _ptChunk = Float32List(_ptChunkCap);
+            _ptPos = 0;
+          }
+          final off = _ptPos;
+          chunk.setRange(off, off + need, buf);
+          _ptPos = off + need;
+          _lastPtSlab = chunk;
+          _lastPtOff = off;
+          _lastPtCnt = count;
+          return true;
+        }
+        final out = Float32List(need);
+        out.setRange(0, need, buf);
+        _lastPtSlab = out;
+        _lastPtOff = 0;
+        _lastPtCnt = count;
+        return true;
       }
-      return null;
+      return false;
     }
   }
 
-  List<double>? _tryParseNumericArray({required bool preferFloat32}) {
+  PackedPointList? _tryParsePackedPoints() {
+    if (!_tryParsePackedPointsRaw()) return null;
+    return PackedPointList(_lastPtSlab!, _lastPtOff, _lastPtCnt);
+  }
+
+  Object? _tryParseNumericArray({
+    required bool preferFloat32,
+    bool unwrapSingle = false,
+  }) {
     var count = 0;
     var buf64 = _f64Scratch;
     final b = _b;
@@ -916,6 +1159,9 @@ final class _LottieUtf8JsonParser {
       }
       if (sep == 0x5D) {
         _pos++;
+        if (unwrapSingle && count == 1) {
+          return buf64[0];
+        }
         if (preferFloat32) {
           var allFloat32 = true;
           for (var i = 0; i < count; i++) {

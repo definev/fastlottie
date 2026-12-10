@@ -3216,10 +3216,10 @@ void _renderStyleInto(
             }
             var closingCurve = source.closed;
             if (source.closures.isNotEmpty) {
-              final times = source.track.keyframes!.times;
-              if (frame <= times.first) {
+              final kf = source.track.keyframes!;
+              if (frame <= kf.firstTime) {
                 closingCurve = source.closures.first.$1;
-              } else if (frame >= times.last) {
+              } else if (frame >= kf.lastTime) {
                 closingCurve = source.closures.last.$1;
               } else {
                 final (startClosed, endClosed) =
@@ -3364,10 +3364,9 @@ void _renderStyleInto(
             ? prof.nowTicks()
             : 0;
         final targetPoly = ws._polyPath..clear();
-        final sources = style.sources;
-        for (var i = sources.length - 1; i >= 0; i--) {
+        for (var i = style.sourceCount - 1; i >= 0; i--) {
           _appendSourceLocal(
-            sources[i],
+            style.sourceAt(i),
             frame,
             1.0,
             0.0,
@@ -4369,8 +4368,8 @@ bool _prepareStylePolygon(
   if (ws.fuseFillTransforms &&
       !style.stroke &&
       style.dash == null &&
-      style.sources.length == 1) {
-    var source = style.sources.single;
+      style.sourceCount == 1) {
+    var source = style.sourceAt(0);
     while (source is _Shape) {
       source = source.content;
     }
@@ -4411,13 +4410,12 @@ bool _prepareStylePolygon(
 
   // Build local polyline path (or transformed polyline path).
   final targetPoly = ws._polyPath..clear();
-  final sources = style.sources;
   final tFlat1 = fastlottieProfileEnabled && prof != null && prof.measureTiming
       ? prof.nowTicks()
       : 0;
-  for (var i = sources.length - 1; i >= 0; i--) {
+  for (var i = style.sourceCount - 1; i >= 0; i--) {
     _appendSourceLocal(
-      sources[i],
+      style.sourceAt(i),
       frame,
       1.0,
       0.0,

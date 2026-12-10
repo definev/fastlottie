@@ -19,6 +19,7 @@ import 'scanline_rasterizer.dart';
 import 'swar_blender.dart';
 
 part '../scene/compiler.dart';
+part '../scene/streaming_compiler.dart';
 part '../scene/expressions.dart';
 part '../scene/scene.dart';
 part '../scene/fork.dart';
@@ -90,11 +91,15 @@ final class RasterScene {
     Uint8List utf8Json,
     FastLottieOptions options, {
     bool collectWarnings = true,
-  }) => RasterScene.compile(
-    parseLottieJsonBytes(utf8Json, skipUnusedNames: true),
-    options,
-    collectWarnings: collectWarnings,
-  );
+  }) {
+    final streamed = _tryCompileLottieBytesStreaming(utf8Json, options);
+    if (streamed != null) return streamed;
+    return RasterScene.compile(
+      parseLottieJsonBytes(utf8Json, skipUnusedNames: true),
+      options,
+      collectWarnings: collectWarnings,
+    );
+  }
 
   final _Compiler _compiler;
   final List<FastLottieWarning> warnings;

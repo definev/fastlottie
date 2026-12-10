@@ -12,11 +12,52 @@ final class EasingTable {
   Float64List data;
 }
 
-/// Shared compiled keyframes. Search touches only [times]; interpolation reads
-/// one contiguous vector pair. Metadata is stored either in compact 1-Int32
-/// format (`(easeIdx << 8) | (easeCount << 4) | flags`) when there are no
-/// explicit end overrides, or in 3 Int32 columns (`flags`, `endOffset`,
-/// `easeOffset`).
+/// Shared per-scene keyframe data arena.
+/// Packs all [Keyframes] `times`, `values`, `metadata`, and `tangents` into 4
+/// contiguous TypedData slabs per compiled scene, eliminating thousands of
+/// small per-track TypedData allocations and object headers.
+final class KeyframeSlab {
+  KeyframeSlab({
+    required this.times,
+    required this.values,
+    required this.metadata,
+    required this.tangents,
+    required this.easingTable,
+  });
+
+  static final Float64List emptyF64 = Float64List(0);
+  static final Float32List emptyF32 = Float32List(0);
+  static final Int32List emptyI32 = Int32List(0);
+
+  Float64List times;
+  Float32List values;
+  Int32List metadata;
+  Float32List tangents;
+  EasingTable easingTable;
+  Float32x4List? _simdValues;
+
+  Float32x4List? get simdValues {
+    final existing = _simdValues;
+    if (existing != null) return existing;
+    if (_isWeb || values.length < 4 || (values.offsetInBytes & 15) != 0) {
+      return null;
+    }
+    return _simdValues = values.buffer.asFloat32x4List(
+      values.offsetInBytes,
+      values.length ~/ 4,
+    );
+  }
+
+  void invalidateSimdView() {
+    _simdValues = null;
+  }
+}
+
+/// Shared compiled keyframes backed by a per-scene [KeyframeSlab].
+/// Search touches only [times]; interpolation reads one contiguous vector pair.
+/// Metadata is stored either in compact 1-Int32 format
+/// (`(easeIdx << 8) | (easeCount << 4) | flags`) when there are no explicit
+/// end overrides, or in 3 Int32 columns (`flags`, `endOffset`, `easeOffset`).
 /// Values stay component-interleaved because consumers use the whole vector.
 class Keyframes {
   factory Keyframes(
@@ -31,56 +72,99 @@ class Keyframes {
     bool compactMeta = false,
     bool? easingSafe,
   }) {
+    final slab = KeyframeSlab(
+      times: times,
+      values: values,
+      metadata: metadata,
+      tangents: tangents ?? KeyframeSlab.emptyF32,
+      easingTable: easingTable,
+    );
+    return Keyframes.slab(
+      slab,
+      count: times.length,
+      width: width,
+      stride: stride,
+      timesOffset: 0,
+      valuesOffset: 0,
+      valuesLength: values.length,
+      metaOffset: 0,
+      tangentsOffset: tangents == null ? -1 : 0,
+      simd: simd,
+      compactMeta: compactMeta,
+      easingSafe: easingSafe,
+    );
+  }
+
+  factory Keyframes.slab(
+    KeyframeSlab slab, {
+    required int count,
+    required int width,
+    required int stride,
+    required int timesOffset,
+    required int valuesOffset,
+    required int valuesLength,
+    required int metaOffset,
+    required int tangentsOffset,
+    required bool simd,
+    bool compactMeta = false,
+    bool? valuesSafe,
+    bool? easingSafe,
+  }) {
     final finiteSafe =
-        _valuesSimdSafe(values) &&
-        (easingSafe ?? _easingSafe(easingTable.data));
-    final simdVals =
+        (valuesSafe ??
+            valuesRangeSimdSafe(slab.values, valuesOffset, valuesLength)) &&
+        (easingSafe ?? _easingSafe(slab.easingTable.data));
+    final useSimd =
         simd &&
-            !_isWeb &&
-            width >= 32 &&
-            finiteSafe &&
-            (values.offsetInBytes & 15) == 0
-        ? values.buffer.asFloat32x4List(
-            values.offsetInBytes,
-            values.length ~/ 4,
-          )
-        : null;
+        !_isWeb &&
+        width >= 32 &&
+        finiteSafe &&
+        (valuesOffset & 3) == 0 &&
+        (stride & 3) == 0;
+    final flags =
+        (compactMeta ? _fCompactMeta : 0) |
+        (finiteSafe ? _fFiniteSafe : 0) |
+        (useSimd ? _fUseSimd : 0);
     return Keyframes._(
-      times,
+      slab,
+      count,
       width,
       stride,
-      metadata,
-      values,
-      easingTable,
-      tangents,
-      finiteSafe,
-      simdVals,
-      compactMeta,
+      timesOffset,
+      valuesOffset,
+      valuesLength,
+      metaOffset,
+      tangentsOffset,
+      flags,
     );
   }
 
   Keyframes._(
-    this.times,
+    this._slab,
+    this.count,
     this.width,
     this.stride,
-    this.metadata,
-    this.values,
-    this._easingTable,
-    this.tangents,
-    this.isFiniteSafe,
-    this.simdValues,
-    this._compactMeta,
-  ) : _spatial = tangents == null || width < 2
+    this.timesOffset,
+    this.valuesOffset,
+    this.valuesLength,
+    this.metaOffset,
+    this.tangentsOffset,
+    this._flags,
+  ) : _spatial = tangentsOffset < 0 || width < 2
           ? null
-          : List<_SpatialCurve?>.filled(times.length, null);
+          : List<_SpatialCurve?>.filled(count, null);
+
+  static const int _fCompactMeta = 1;
+  static const int _fFiniteSafe = 2;
+  static const int _fUseSimd = 4;
 
   @pragma('vm:unsafe:no-bounds-checks')
   @pragma('vm:unsafe:no-interrupts')
-  static bool _valuesSimdSafe(Float32List values) {
-    final n = values.length;
-    var i = 0;
-    final n4 = n - 3;
-    while (i < n4) {
+  static bool valuesRangeSimdSafe(Float32List values, int start, int length) {
+    final end = start + length;
+    var i = start;
+    final end4 = end - 3;
+    while (i < end4) {
       final v0 = values[i];
       final v1 = values[i + 1];
       final v2 = values[i + 2];
@@ -97,7 +181,7 @@ class Keyframes {
       }
       i += 4;
     }
-    while (i < n) {
+    while (i < end) {
       final v = values[i++];
       if (!v.isFinite || v.abs() > 1e18) return false;
     }
@@ -124,14 +208,19 @@ class Keyframes {
     // Value check (not identical(..., _noSpatial)) so Keyframes sent across
     // isolates (compile pool -> UI -> raster worker) never misread the sentinel.
     if (cached != null) return cached.lengths.isEmpty ? null : cached;
-    final t = tangents!;
-    if (key >= count - 1 || isHold(key) || !hasTangents(key)) {
+    if (tangentsOffset < 0 ||
+        key >= count - 1 ||
+        isHold(key) ||
+        !hasTangents(key)) {
       table[key] = _noSpatial;
       return null;
     }
-    final a = key * stride, b = endOffset(key), j = key * 4;
+    final t = _slab.tangents;
+    final a = valuesOffset + key * stride;
+    final b = valuesOffset + endOffset(key);
+    final j = tangentsOffset + key * 4;
     if (t[j] != 0 || t[j + 1] != 0 || t[j + 2] != 0 || t[j + 3] != 0) {
-      return table[key] = _SpatialCurve(values, a, b, t, j);
+      return table[key] = _SpatialCurve(_slab.values, a, b, t, j);
     }
     table[key] = _noSpatial;
     return null;
@@ -140,44 +229,61 @@ class Keyframes {
   static const holdFlag = 1, endFlag = 2, tangentFlag = 4, linearFlag = 8;
   static final Float64List emptyEasing = Float64List(0);
 
-  final Float64List times;
-  final int width, stride;
-  final Int32List metadata;
-  final Float32List values;
-  final EasingTable _easingTable;
-  Float64List get easing => _easingTable.data;
-  final Float32List? tangents;
+  final KeyframeSlab _slab;
+  final int count, width, stride;
+  final int timesOffset, valuesOffset, valuesLength, metaOffset, tangentsOffset;
+  final int _flags;
   final List<_SpatialCurve?>? _spatial;
-  final bool isFiniteSafe;
-  final Float32x4List? simdValues;
-  final bool _compactMeta;
-  int get count => times.length;
+
+  KeyframeSlab get slab => _slab;
+  Float64List get times => _slab.times;
+  Int32List get metadata => _slab.metadata;
+  Float32List get values => _slab.values;
+  Float64List get easing => _slab.easingTable.data;
+  Float32List? get tangents => tangentsOffset < 0 ? null : _slab.tangents;
+  bool get hasAnyTangents => tangentsOffset >= 0;
+  bool get isFiniteSafe => (_flags & _fFiniteSafe) != 0;
+  bool get _compactMeta => (_flags & _fCompactMeta) != 0;
+  bool get _useSimd => (_flags & _fUseSimd) != 0;
+  Float32x4List? get simdValues => _useSimd ? _slab.simdValues : null;
+
   @pragma('vm:prefer-inline')
-  bool isHold(int key) => metadata[key] & holdFlag != 0;
+  double get firstTime => _slab.times[timesOffset];
   @pragma('vm:prefer-inline')
-  bool hasEnd(int key) => metadata[key] & endFlag != 0;
+  double get lastTime => _slab.times[timesOffset + count - 1];
   @pragma('vm:prefer-inline')
-  bool hasTangents(int key) => metadata[key] & tangentFlag != 0;
+  double timeAt(int key) => _slab.times[timesOffset + key];
+  @pragma('vm:prefer-inline')
+  int flagsAt(int key) => _slab.metadata[metaOffset + key];
+  @pragma('vm:prefer-inline')
+  bool isHold(int key) => _slab.metadata[metaOffset + key] & holdFlag != 0;
+  @pragma('vm:prefer-inline')
+  bool hasEnd(int key) => _slab.metadata[metaOffset + key] & endFlag != 0;
+  @pragma('vm:prefer-inline')
+  bool hasTangents(int key) =>
+      _slab.metadata[metaOffset + key] & tangentFlag != 0;
   @pragma('vm:prefer-inline')
   int endOffset(int key) {
     if (_compactMeta) {
       final next = key + 1;
       return (next < count ? next : count - 1) * stride;
     }
-    return metadata[count + key];
+    return _slab.metadata[metaOffset + count + key];
   }
 
   @pragma('vm:prefer-inline')
-  int easeOffset(int key) =>
-      _compactMeta ? ((metadata[key] >>> 8) << 2) : metadata[2 * count + key];
+  int easeOffset(int key) => _compactMeta
+      ? ((_slab.metadata[metaOffset + key] >>> 8) << 2)
+      : _slab.metadata[metaOffset + 2 * count + key];
   @pragma('vm:prefer-inline')
-  int easeCount(int key) =>
-      _compactMeta ? ((metadata[key] >> 4) & 0xF) : (metadata[key] >> 4);
+  int easeCount(int key) => _compactMeta
+      ? ((_slab.metadata[metaOffset + key] >> 4) & 0xF)
+      : (_slab.metadata[metaOffset + key] >> 4);
 
   double ease(int index, double x) {
     if (x <= 0.0) return 0.0;
     if (x >= 1.0) return 1.0;
-    final controls = _easingTable.data;
+    final controls = _slab.easingTable.data;
     final x1 = controls[index], y1 = controls[index + 1];
     final x2 = controls[index + 2], y2 = controls[index + 3];
     if (x1 == y1 && x2 == y2) return x;
@@ -239,6 +345,10 @@ class Track {
   );
   static final Track hundred2 = Track.constantValues(
     Float32List.fromList([100.0, 100.0]),
+  );
+  static final Track zero3Gamma = Track.constantValues(
+    Float32List.fromList([0.0, 0.0, 0.0]),
+    gamma: true,
   );
 
   /// Returns a shared immutable constant track for common Lottie defaults.
@@ -333,25 +443,28 @@ class Track {
     _last = frame;
     final data = keyframes!;
     final times = data.times;
+    final tOff = data.timesOffset;
+    final cnt = data.count;
     final values = data.values;
+    final vOff = data.valuesOffset;
     final stride = data.stride;
     final len = data.width;
     final output = _output ??= Float32List(len);
-    if (frame < times.first) {
-      output.setRange(0, len, values);
+    if (frame < times[tOff]) {
+      output.setRange(0, len, values, vOff);
       return output;
     }
-    if (frame >= times.last) {
-      output.setRange(0, len, values, (times.length - 1) * stride);
+    if (frame >= times[tOff + cnt - 1]) {
+      output.setRange(0, len, values, vOff + (cnt - 1) * stride);
       return output;
     }
-    if (_cursor >= times.length - 1 ||
-        frame < times[_cursor] ||
-        frame >= times[_cursor + 1]) {
-      var lo = 0, hi = times.length - 1;
+    if (_cursor >= cnt - 1 ||
+        frame < times[tOff + _cursor] ||
+        frame >= times[tOff + _cursor + 1]) {
+      var lo = 0, hi = cnt - 1;
       while (lo + 1 < hi) {
         final mid = (lo + hi) >> 1;
-        if (times[mid] <= frame) {
+        if (times[tOff + mid] <= frame) {
           lo = mid;
         } else {
           hi = mid;
@@ -360,17 +473,16 @@ class Track {
       _cursor = lo;
     }
     final key = _cursor;
-    final a = key * stride;
-    final flags = data.metadata[key];
+    final a = vOff + key * stride;
+    final flags = data.metadata[data.metaOffset + key];
     if (flags & Keyframes.holdFlag != 0) {
       output.setRange(0, len, values, a);
       return output;
     }
-    final b = data.endOffset(key);
-    final dt = times[key + 1] - times[key];
-    final fraction = dt <= 0
-        ? 0.0
-        : ((frame - times[key]) / dt).clamp(0.0, 1.0);
+    final b = vOff + data.endOffset(key);
+    final t0 = times[tOff + key];
+    final dt = times[tOff + key + 1] - t0;
+    final fraction = dt <= 0 ? 0.0 : ((frame - t0) / dt).clamp(0.0, 1.0);
     if (fraction <= 0.0) {
       output.setRange(0, len, values, a);
       return output;
