@@ -2157,6 +2157,80 @@ external int _tilePushStroke(
   int color,
 );
 
+@ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Void>, ffi.Int32, ffi.Int32)>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_trim',
+  isLeaf: true,
+)
+external void _tileTrim(
+  ffi.Pointer<ffi.Void> state,
+  int maxPixels,
+  int aggressive,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Int32,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Int32,
+    ffi.Uint32,
+    ffi.Int32,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+    ffi.Double,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_push_gradient',
+  isLeaf: true,
+)
+external int _tilePushGradient(
+  ffi.Pointer<ffi.Void> state,
+  ffi.Pointer<ffi.Float> vx,
+  ffi.Pointer<ffi.Float> vy,
+  ffi.Pointer<ffi.Int32> starts,
+  ffi.Pointer<ffi.Int32> ends,
+  int vertices,
+  int contours,
+  int x0,
+  int y0,
+  int x1,
+  int y1,
+  int odd,
+  ffi.Pointer<ffi.Uint32> lut,
+  int lutIsStatic,
+  int opacity,
+  int radial,
+  double ia,
+  double ib,
+  double ic,
+  double id,
+  double itx,
+  double ity,
+  double sx,
+  double sy,
+  double ex,
+  double ey,
+);
+
 @ffi.Native<
   ffi.Void Function(
     ffi.Pointer<ffi.Void>,
@@ -2212,6 +2286,10 @@ class NativeTileEngine {
 
   void invalidateTemporal() {
     _tileInvalidateTemporal(_state);
+  }
+
+  void trimIfOversized({bool aggressive = false}) {
+    _tileTrim(_state, 256 * 256, aggressive ? 1 : 0);
   }
 
   bool beginFrame(
@@ -2442,6 +2520,76 @@ class NativeTileEngine {
       x1,
       y1,
       color,
+    );
+    if (fastlottieTelemetryEnabled) _kernelCalls++;
+    return res;
+  }
+
+  int pushGradient(
+    Float32List vx,
+    Float32List vy,
+    Int32List s,
+    Int32List e,
+    int nv,
+    int nc,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    bool odd,
+    NativePixelBuffer lut,
+    bool lutIsStatic,
+    int opacity,
+    bool radial,
+    double ia,
+    double ib,
+    double ic,
+    double id,
+    double itx,
+    double ity,
+    double sx,
+    double sy,
+    double ex,
+    double ey,
+  ) {
+    final lutPtr = lut.ptr;
+    if (lutPtr == null ||
+        nv < 2 ||
+        nc <= 0 ||
+        nv > vx.length ||
+        nv > vy.length ||
+        nc > s.length ||
+        nc > e.length ||
+        lut.typedList.length < 1024) {
+      return -2;
+    }
+    final res = _tilePushGradient(
+      _state,
+      vx.address,
+      vy.address,
+      s.address,
+      e.address,
+      nv,
+      nc,
+      x0,
+      y0,
+      x1,
+      y1,
+      odd ? 1 : 0,
+      lutPtr,
+      lutIsStatic ? 1 : 0,
+      opacity,
+      radial ? 1 : 0,
+      ia,
+      ib,
+      ic,
+      id,
+      itx,
+      ity,
+      sx,
+      sy,
+      ex,
+      ey,
     );
     if (fastlottieTelemetryEnabled) _kernelCalls++;
     return res;

@@ -16,8 +16,10 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #define FL_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define FL_LIKELY(x) __builtin_expect(!!(x), 1)
 #else
 #define FL_UNLIKELY(x) (x)
+#define FL_LIKELY(x) (x)
 #endif
 
 enum {
@@ -2824,5 +2826,260 @@ FL_EXPORT int32_t fl_dense_exec_bezier(
     }
     if (do_time) *out_sweep_ns += (fl_now_ns() - t1);
   }
+  return 0;
+}
+
+extern void fastlottie_gradient_spans_tile_v2(
+    uint32_t *dst, int32_t dst_len, int32_t ox, int32_t oy, int32_t stride,
+    const int32_t *spans, int32_t count, const uint32_t *lut,
+    uint32_t opacity, int32_t radial, int32_t opaque_hint,
+    double ia, double ib, double ic, double id, double itx, double ity,
+    double sx, double sy, double ex, double ey,
+    const uint64_t *dirty_bits, int32_t dirty_words);
+
+// Classify [x0, x1) against 8x8 dirty bitmask row:
+//   0 = all clean, 1 = partial (mixed clean/dirty), 2 = all dirty.
+static inline int fl_span_dirty_state(
+    const uint64_t *act_row, int32_t active_words, int32_t x0, int32_t x1) {
+  const int32_t t0 = x0 >> 3;
+  const int32_t t1 = (x1 - 1) >> 3;
+  if (FL_LIKELY(active_words == 1)) {
+    const uint64_t m = fl_bit_range64_cov(t0, t1);
+    const uint64_t hit = act_row[0] & m;
+    if (!hit) return 0;
+    return (hit == m) ? 2 : 1;
+  }
+  int any_dirty = 0, any_clean = 0;
+  for (int32_t t = t0; t <= t1; ++t) {
+    if (fl_bit_test64(act_row, t)) any_dirty = 1;
+    else any_clean = 1;
+    if (any_dirty && any_clean) return 1;
+  }
+  return any_dirty ? 2 : 0;
+}
+
+typedef struct {
+  int32_t *data;
+  int32_t count;
+  int32_t cap;
+} FLSpanVec;
+
+static inline int fl_span_vec_grow(FLSpanVec *v, int32_t need) {
+  if (FL_LIKELY(need <= v->cap)) return 1;
+  int32_t next = v->cap ? v->cap * 2 : 2048;
+  while (next < need) next *= 2;
+  int32_t *p = (int32_t *)realloc(v->data, (size_t)next * 2 * sizeof(int32_t));
+  if (!p) return 0;
+  v->data = p;
+  v->cap = next;
+  return 1;
+}
+
+static inline void fl_span_vec_push_raw(FLSpanVec *v, uint32_t w0, uint32_t w1) {
+  if (FL_UNLIKELY(v->count >= v->cap)) {
+    if (!fl_span_vec_grow(v, v->count + 1)) return;
+  }
+  const int32_t idx = v->count++ * 2;
+  v->data[idx] = (int32_t)w0;
+  v->data[idx + 1] = (int32_t)w1;
+}
+
+static inline int fl_span_vec_grow_stack(FLSpanVec *v, int *is_heap, int32_t need) {
+  if (FL_LIKELY(need <= v->cap)) return 1;
+  int32_t next = v->cap ? v->cap * 2 : 2048;
+  while (next < need) next *= 2;
+  int32_t *p;
+  if (*is_heap) {
+    p = (int32_t *)realloc(v->data, (size_t)next * 2 * sizeof(int32_t));
+  } else {
+    p = (int32_t *)malloc((size_t)next * 2 * sizeof(int32_t));
+    if (p && v->count > 0) {
+      memcpy(p, v->data, (size_t)v->count * 2 * sizeof(int32_t));
+    }
+  }
+  if (!p) return 0;
+  v->data = p;
+  v->cap = next;
+  *is_heap = 1;
+  return 1;
+}
+
+static inline void fl_span_vec_push_stack(FLSpanVec *v, int *is_heap, uint32_t w0, uint32_t w1) {
+  if (FL_UNLIKELY(v->count >= v->cap)) {
+    if (!fl_span_vec_grow_stack(v, is_heap, v->count + 1)) return;
+  }
+  const int32_t idx = v->count++ * 2;
+  v->data[idx] = (int32_t)w0;
+  v->data[idx + 1] = (int32_t)w1;
+}
+
+static inline void fl_row_span_emit(
+    int32_t *row_buf, int32_t *row_n, int32_t row_cap,
+    int32_t y, int32_t x, int32_t len, int32_t cov) {
+  if (len <= 0 || cov <= 0) return;
+  if (cov > 256) cov = 256;
+  const uint32_t pc = (uint32_t)(cov - 1);
+  if (*row_n > 0) {
+    const int32_t last = (*row_n - 1) * 2;
+    const uint32_t w0 = (uint32_t)row_buf[last];
+    const uint32_t w1 = (uint32_t)row_buf[last + 1];
+    if ((w1 & 255u) == pc) {
+      const int32_t lx = (int32_t)(w0 & 65535u);
+      const int32_t llen = (int32_t)(w1 >> 8);
+      if (lx + llen == x) {
+        row_buf[last + 1] = (int32_t)(((uint32_t)(llen + len) << 8) | pc);
+        return;
+      }
+    }
+  }
+  if (FL_LIKELY(*row_n < row_cap)) {
+    const int32_t idx = (*row_n)++ * 2;
+    row_buf[idx] = (int32_t)(((uint32_t)y << 16) | ((uint32_t)x & 65535u));
+    row_buf[idx + 1] = (int32_t)(((uint32_t)len << 8) | pc);
+  }
+}
+
+FL_EXPORT int32_t fl_dense_exec_poly_gradient(
+    void *dense_state, const float *x, const float *y,
+    const int32_t *start, const int32_t *end, int32_t contours,
+    int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t odd,
+    const uint32_t *lut, uint32_t opacity, int32_t radial, int32_t lut_opaque,
+    double ia, double ib, double ic, double id, double itx, double ity,
+    double sx, double sy, double ex, double ey,
+    uint32_t *dst, int32_t dst_len, int32_t origin_x, int32_t origin_y,
+    int32_t stride, const uint64_t *dirty_bits, int32_t dirty_words,
+    int32_t **span_buf_io, int32_t *span_cap_io,
+    int64_t *out_edge_ns, int64_t *out_sweep_ns, int do_time) {
+  FLDense *r = dense_state;
+  const int32_t w = x1 - x0;
+  if (!r || !lut || opacity == 0 || w <= 0 || y0 >= y1) return 0;
+
+  int32_t strip_h = (262144 / w) & ~7;
+  if (strip_h < 8) strip_h = 8;
+
+  FLSpanVec full_spans = {*span_buf_io, 0, *span_cap_io};
+  int32_t partial_stack[1024 * 2];
+  FLSpanVec partial_spans = {partial_stack, 0, 1024};
+  int partial_heap = 0;
+  int32_t row_stack[4096 * 2];
+  int32_t *row_buf = row_stack;
+  int32_t row_cap = 4096;
+  if (w > row_cap) {
+    row_buf = (int32_t *)malloc((size_t)w * 2 * sizeof(int32_t));
+    if (!row_buf) return -2;
+    row_cap = w;
+  }
+
+  const uint64_t shape_xmask =
+      (dirty_bits && dirty_words == 1) ? fl_bit_range64_cov(x0 >> 3, (x1 - 1) >> 3) : 0;
+
+  for (int32_t sy0 = y0; sy0 < y1; sy0 += strip_h) {
+    int32_t sy1 = sy0 + strip_h;
+    if (sy1 > y1) sy1 = y1;
+    if (!fl_dense_reserve(r, w, sy1 - sy0)) {
+      if (row_buf != row_stack) free(row_buf);
+      if (partial_heap) free(partial_spans.data);
+      *span_buf_io = full_spans.data;
+      *span_cap_io = full_spans.cap;
+      return -2;
+    }
+
+    const int64_t t0 = do_time ? fl_now_ns() : 0;
+    fl_dense_edges_only(r, x, y, start, end, contours, x0, sy0, x1, sy1);
+    const int64_t t1 = do_time ? fl_now_ns() : 0;
+    if (do_time) *out_edge_ns += (t1 - t0);
+
+    full_spans.count = 0;
+    partial_spans.count = 0;
+
+    if (r->ymax >= r->ymin) {
+      int cleared_all = 1;
+      for (int32_t cy = r->ymin; cy <= r->ymax; ++cy) {
+        const uint64_t *act_row =
+            dirty_bits ? (dirty_bits + (size_t)(cy >> 3) * dirty_words) : NULL;
+        if (act_row && dirty_words == 1 && (act_row[0] & shape_xmask) == 0) {
+          cleared_all = 0;
+          continue;
+        }
+        int32_t row_n = 0;
+        int col = x0;
+        int64_t cover = 0;
+        const size_t j = (size_t)(cy - r->y0);
+        uint64_t *mask = r->used + j * r->words;
+        FLCell *row = r->cells + j * r->w;
+        for (int wi = 0; wi < r->words; ++wi) {
+          uint64_t word = mask[wi];
+          if (!word) continue;
+          mask[wi] = 0;
+          const int base = wi * 64;
+          while (word) {
+            const int ix = base + fl_ctz(word);
+            const int cx = x0 + ix;
+            word &= word - 1;
+            if (cx > col && cover) {
+              fl_row_span_emit(row_buf, &row_n, row_cap, cy, col, cx - col,
+                               fl_cov(cover * 512, odd));
+            }
+            const int32_t cc = row[ix].cover, ca = row[ix].area;
+            row[ix].cover = 0;
+            row[ix].area = 0;
+            cover += cc;
+            fl_row_span_emit(row_buf, &row_n, row_cap, cy, cx, 1,
+                             fl_cov(cover * 512 - ca, odd));
+            col = cx + 1;
+          }
+        }
+        if (cover && col < x1) {
+          fl_row_span_emit(row_buf, &row_n, row_cap, cy, col, x1 - col,
+                           fl_cov(cover * 512, odd));
+        }
+
+        if (!act_row) {
+          if (row_n > 0 && fl_span_vec_grow(&full_spans, full_spans.count + row_n)) {
+            memcpy(full_spans.data + (size_t)full_spans.count * 2, row_buf,
+                   (size_t)row_n * 2 * sizeof(int32_t));
+            full_spans.count += row_n;
+          }
+        } else {
+          for (int32_t si = 0; si < row_n; ++si) {
+            const uint32_t w0 = (uint32_t)row_buf[si * 2];
+            const uint32_t w1 = (uint32_t)row_buf[si * 2 + 1];
+            const int32_t sp_x = (int32_t)(w0 & 65535u);
+            const int32_t sp_len = (int32_t)(w1 >> 8);
+            const int st = fl_span_dirty_state(act_row, dirty_words, sp_x, sp_x + sp_len);
+            if (st == 2) {
+              fl_span_vec_push_raw(&full_spans, w0, w1);
+            } else if (st == 1) {
+              fl_span_vec_push_stack(&partial_spans, &partial_heap, w0, w1);
+            }
+          }
+        }
+      }
+      if (cleared_all) r->used_dirty = 0;
+
+      if (full_spans.count > 0) {
+        fastlottie_gradient_spans_tile_v2(
+            dst, dst_len, origin_x, origin_y, stride,
+            full_spans.data, full_spans.count, lut, opacity, radial, lut_opaque,
+            ia, ib, ic, id, itx, ity, sx, sy, ex, ey, NULL, 0);
+      }
+
+      if (partial_spans.count > 0) {
+        fastlottie_gradient_spans_tile_v2(
+            dst, dst_len, origin_x, origin_y, stride,
+            partial_spans.data, partial_spans.count, lut, opacity, radial, lut_opaque,
+            ia, ib, ic, id, itx, ity, sx, sy, ex, ey, dirty_bits, dirty_words);
+      }
+    } else {
+      r->used_dirty = 0;
+    }
+
+    if (do_time) *out_sweep_ns += (fl_now_ns() - t1);
+  }
+
+  if (row_buf != row_stack) free(row_buf);
+  if (partial_heap) free(partial_spans.data);
+  *span_buf_io = full_spans.data;
+  *span_cap_io = full_spans.cap;
   return 0;
 }

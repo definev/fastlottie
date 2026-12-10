@@ -1153,6 +1153,7 @@ abstract class NativeTileEngine {
   void attachProfileFrom(NativeCoverageWorkspace? coverage) {}
   void detachProfile() {}
   void invalidateTemporal() {}
+  void trimIfOversized({bool aggressive = false}) {}
   bool beginFrame(
     int width,
     int height, {
@@ -1242,6 +1243,33 @@ abstract class NativeTileEngine {
     int x1,
     int y1,
     int color,
+  ) => -2;
+  int pushGradient(
+    Float32List vx,
+    Float32List vy,
+    Int32List s,
+    Int32List e,
+    int nv,
+    int nc,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+    bool odd,
+    NativePixelBuffer lut,
+    bool lutIsStatic,
+    int opacity,
+    bool radial,
+    double ia,
+    double ib,
+    double ic,
+    double id,
+    double itx,
+    double ity,
+    double sx,
+    double sy,
+    double ex,
+    double ey,
   ) => -2;
   void flush(
     NativePixelBuffer dst,

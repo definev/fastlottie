@@ -55,6 +55,222 @@ _LayerEffect? _layerEffect(Map<String, dynamic> effect) =>
       _ => null,
     };
 
+final class _EasingPool {
+  final EasingTable table = EasingTable(Float64List(64));
+  final Map<int, Object> _intern = <int, Object>{};
+  final ByteData _bits = ByteData(8);
+  int _length = 0;
+
+  int _hashDouble(double v) {
+    _bits.setFloat64(0, v == 0.0 ? 0.0 : v, Endian.little);
+    return (_bits.getUint32(0, Endian.little) * 0x9e3779b1) ^
+        _bits.getUint32(4, Endian.little);
+  }
+
+  void _ensureCapacity(int needed) {
+    var data = table.data;
+    if (needed <= data.length) return;
+    var nextCap = data.length < 64 ? 64 : data.length * 2;
+    while (nextCap < needed) {
+      nextCap *= 2;
+    }
+    final next = Float64List(nextCap);
+    next.setRange(0, _length, data);
+    table.data = next;
+  }
+
+  int internQuad(double x1, double y1, double x2, double y2) {
+    var h = _hashDouble(x1);
+    h = (h * 0x01000193) ^ _hashDouble(y1);
+    h = (h * 0x01000193) ^ _hashDouble(x2);
+    h = (h * 0x01000193) ^ _hashDouble(y2);
+    final data = table.data;
+    final existing = _intern[h];
+    if (existing is int) {
+      if (data[existing] == x1 &&
+          data[existing + 1] == y1 &&
+          data[existing + 2] == x2 &&
+          data[existing + 3] == y2) {
+        return existing;
+      }
+    } else if (existing is List<int>) {
+      for (var i = 0; i < existing.length; i++) {
+        final off = existing[i];
+        if (data[off] == x1 &&
+            data[off + 1] == y1 &&
+            data[off + 2] == x2 &&
+            data[off + 3] == y2) {
+          return off;
+        }
+      }
+    }
+    final off = _length;
+    _ensureCapacity(off + 4);
+    final dst = table.data;
+    dst[off] = x1;
+    dst[off + 1] = y1;
+    dst[off + 2] = x2;
+    dst[off + 3] = y2;
+    _length = off + 4;
+    if (existing == null) {
+      _intern[h] = off;
+    } else if (existing is int) {
+      _intern[h] = <int>[existing, off];
+    } else {
+      (existing as List<int>).add(off);
+    }
+    return off;
+  }
+
+  int appendRange(Float64List src, int count) {
+    final off = _length;
+    _ensureCapacity(off + count);
+    table.data.setRange(off, off + count, src);
+    _length = off + count;
+    return off;
+  }
+
+  void finalize() {
+    if (_length == 0) {
+      table.data = Keyframes.emptyEasing;
+    } else if (_length < table.data.length) {
+      final exact = Float64List(_length);
+      exact.setRange(0, _length, table.data);
+      table.data = exact;
+    }
+    _intern.clear();
+  }
+}
+
+final class _StaticTrackPool {
+  final Map<int, Object> _map = <int, Object>{};
+  final Float32List _f32 = Float32List(1);
+  late final Uint32List _u32 = _f32.buffer.asUint32List();
+
+  int _f32Bits(double v) {
+    _f32[0] = v;
+    return _u32[0];
+  }
+
+  Track intern1(double v0, {bool gamma = false}) {
+    if (!gamma) {
+      if (v0 == 0.0) return Track.zero;
+      if (v0 == 1.0) return Track.one;
+      if (v0 == 100.0) return Track.hundred;
+    }
+    final b0 = _f32Bits(v0);
+    final h = ((gamma ? 0x10 : 0x01) * 0x01000193) ^ b0;
+    final existing = _map[h];
+    if (existing is Track) {
+      final c = existing.constant!;
+      if (existing.gamma == gamma && c.length == 1 && _f32Bits(c[0]) == b0) {
+        return existing;
+      }
+    } else if (existing is List<Track>) {
+      for (var i = 0; i < existing.length; i++) {
+        final t = existing[i];
+        final c = t.constant!;
+        if (t.gamma == gamma && c.length == 1 && _f32Bits(c[0]) == b0) {
+          return t;
+        }
+      }
+    }
+    final created = Track.constantValues(
+      Float32List(1)..[0] = v0,
+      gamma: gamma,
+    );
+    _put(h, existing, created);
+    return created;
+  }
+
+  Track intern2(double v0, double v1, {bool gamma = false}) {
+    if (!gamma) {
+      if (v0 == 0.0 && v1 == 0.0) return Track.zero2;
+      if (v0 == 100.0 && v1 == 100.0) return Track.hundred2;
+    }
+    final b0 = _f32Bits(v0);
+    final b1 = _f32Bits(v1);
+    var h = ((gamma ? 0x20 : 0x02) * 0x01000193) ^ b0;
+    h = (h * 0x01000193) ^ b1;
+    final existing = _map[h];
+    if (existing is Track) {
+      final c = existing.constant!;
+      if (existing.gamma == gamma &&
+          c.length == 2 &&
+          _f32Bits(c[0]) == b0 &&
+          _f32Bits(c[1]) == b1) {
+        return existing;
+      }
+    } else if (existing is List<Track>) {
+      for (var i = 0; i < existing.length; i++) {
+        final t = existing[i];
+        final c = t.constant!;
+        if (t.gamma == gamma &&
+            c.length == 2 &&
+            _f32Bits(c[0]) == b0 &&
+            _f32Bits(c[1]) == b1) {
+          return t;
+        }
+      }
+    }
+    final buf = Float32List(2)
+      ..[0] = v0
+      ..[1] = v1;
+    final created = Track.constantValues(buf, gamma: gamma);
+    _put(h, existing, created);
+    return created;
+  }
+
+  Track intern3(double v0, double v1, double v2, {bool gamma = false}) {
+    final b0 = _f32Bits(v0);
+    final b1 = _f32Bits(v1);
+    final b2 = _f32Bits(v2);
+    var h = ((gamma ? 0x30 : 0x03) * 0x01000193) ^ b0;
+    h = (h * 0x01000193) ^ b1;
+    h = (h * 0x01000193) ^ b2;
+    final existing = _map[h];
+    if (existing is Track) {
+      final c = existing.constant!;
+      if (existing.gamma == gamma &&
+          c.length == 3 &&
+          _f32Bits(c[0]) == b0 &&
+          _f32Bits(c[1]) == b1 &&
+          _f32Bits(c[2]) == b2) {
+        return existing;
+      }
+    } else if (existing is List<Track>) {
+      for (var i = 0; i < existing.length; i++) {
+        final t = existing[i];
+        final c = t.constant!;
+        if (t.gamma == gamma &&
+            c.length == 3 &&
+            _f32Bits(c[0]) == b0 &&
+            _f32Bits(c[1]) == b1 &&
+            _f32Bits(c[2]) == b2) {
+          return t;
+        }
+      }
+    }
+    final buf = Float32List(3)
+      ..[0] = v0
+      ..[1] = v1
+      ..[2] = v2;
+    final created = Track.constantValues(buf, gamma: gamma);
+    _put(h, existing, created);
+    return created;
+  }
+
+  void _put(int h, Object? existing, Track created) {
+    if (existing == null) {
+      _map[h] = created;
+    } else if (existing is Track) {
+      _map[h] = <Track>[existing, created];
+    } else {
+      (existing as List<Track>).add(created);
+    }
+  }
+}
+
 class _Compiler {
   _Compiler(this.options);
   static const _optionalLayerMetadata = {'hix'};
@@ -78,6 +294,18 @@ class _Compiler {
   late final bool hasNonNormalBlend = layers.any((l) => l.usesNonNormalBlend);
   List<int>? _commandBudget;
   Map<String, String>? _warnings;
+  _EasingPool? _easingPool;
+  _StaticTrackPool? _staticTrackPool;
+  Float64List? _easeScratch;
+
+  void _finalizeCompilePools() {
+    _easingPool?.finalize();
+    _easingPool = null;
+    _staticTrackPool = null;
+    _easeScratch = null;
+    _commandBudget = null;
+  }
+
   bool get _lenient => options.compliance == FastLottieCompliance.lenient;
   int _canonicalSourceCount = -1;
   Uint16List? _canonicalSourceFrames;
@@ -429,11 +657,14 @@ class _Compiler {
         final r = ((rgb >> 16) & 0xff) / 255.0;
         final g = ((rgb >> 8) & 0xff) / 255.0;
         final b = (rgb & 0xff) / 255.0;
-        final pos = Track.constant([sw * 0.5, sh * 0.5]);
-        final size = Track.constant([sw, sh]);
-        final radius = Track.constant([0.0]);
+        final pos = (_staticTrackPool ??= _StaticTrackPool()).intern2(
+          sw * 0.5,
+          sh * 0.5,
+        );
+        final size = _staticTrackPool!.intern2(sw, sh);
+        final radius = Track.zero;
         final shape = _Primitive(false, pos, size, radius, false);
-        final color = Track.constant([r, g, b])..gamma = true;
+        final color = _staticTrackPool!.intern3(r, g, b, gamma: true);
         final opacity = Track.hundred;
         final width = Track.one;
         final style = _Style(
@@ -554,6 +785,7 @@ class _Compiler {
     _linkMattes(list, byId, setMattes, layersPath);
     _linkParents(byId, parents, layersPath);
     _pruneHiddenLayers();
+    _finalizeCompilePools();
     _warnings = null;
   }
 
@@ -578,7 +810,7 @@ class _Compiler {
       final geometry = _parseBezierTrack(mask['pt'], maskPath.field('pt'));
       final opacity = mask['o'] != null
           ? _track(mask['o'], maskPath.field('o'), 1, [100])
-          : Track.constant([100]);
+          : Track.hundred;
       final expand = mask['x'] != null
           ? _track(mask['x'], maskPath.field('x'), 1, [0])
           : null;
@@ -1403,11 +1635,7 @@ class _Compiler {
               join > 3) {
             fail(p, 'Stroke cap/join');
           }
-          final color = _track(m['c'], p.field('c'), 3, [
-            0,
-            0,
-            0,
-          ], shareFallback: false)..gamma = true;
+          final color = _track(m['c'], p.field('c'), 3, [0, 0, 0], gamma: true);
           final opacity = _track(m['o'], p.field('o'), 1, [100]);
           final width = !stroke && m['w'] == null
               ? Track.one
@@ -1584,13 +1812,34 @@ class _Compiler {
     double z = 0,
     bool separateEasing = false,
     bool shareFallback = true,
+    bool gamma = false,
     _TrackDecoder? decode,
     bool Function()? canFoldEqual,
   }) {
     if (value == null) {
-      return shareFallback
-          ? Track.canonicalConstant(fallback)
-          : Track.constant(fallback);
+      if (!shareFallback) {
+        return Track.constant(fallback, gamma: gamma);
+      }
+      final pool = _staticTrackPool;
+      if (pool != null) {
+        if (fallback.length == 1) {
+          return pool.intern1(fallback[0], gamma: gamma);
+        }
+        if (fallback.length == 2) {
+          return pool.intern2(fallback[0], fallback[1], gamma: gamma);
+        }
+        if (fallback.length == 3) {
+          return pool.intern3(
+            fallback[0],
+            fallback[1],
+            fallback[2],
+            gamma: gamma,
+          );
+        }
+      }
+      return gamma
+          ? Track.constant(fallback, gamma: true)
+          : Track.canonicalConstant(fallback);
     }
     final Object? aVal, xVal, raw;
     if (value is PackedProp) {
@@ -1616,6 +1865,53 @@ class _Compiler {
                 (raw.first as PackedKeyframe).t != null) ||
             (raw.first is Map && raw.first['t'] != null));
     if (aVal != 1 && !firstIsKeyframe) {
+      if (decode == null && dimensions <= 3) {
+        final pool = _staticTrackPool ??= _StaticTrackPool();
+        if (raw is List) {
+          if (raw.length < dimensions) {
+            fail(kPath, 'Expected $dimensions components');
+          }
+          if (dimensions == 1) {
+            final v0 = float32Number(raw[0], kPath, 0);
+            return shareFallback
+                ? pool.intern1(v0, gamma: gamma)
+                : Track.constantValues(Float32List(1)..[0] = v0, gamma: gamma);
+          } else if (dimensions == 2) {
+            final v0 = float32Number(raw[0], kPath, 0);
+            final v1 = float32Number(raw[1], kPath, 1);
+            if (raw.length > 2 && number(raw[2], kPath) != z) {
+              fail(kPath, 'Non-planar component');
+            }
+            return shareFallback
+                ? pool.intern2(v0, v1, gamma: gamma)
+                : Track.constantValues(
+                    Float32List(2)
+                      ..[0] = v0
+                      ..[1] = v1,
+                    gamma: gamma,
+                  );
+          } else {
+            final v0 = float32Number(raw[0], kPath, 0);
+            final v1 = float32Number(raw[1], kPath, 1);
+            final v2 = float32Number(raw[2], kPath, 2);
+            return shareFallback
+                ? pool.intern3(v0, v1, v2, gamma: gamma)
+                : Track.constantValues(
+                    Float32List(3)
+                      ..[0] = v0
+                      ..[1] = v1
+                      ..[2] = v2,
+                    gamma: gamma,
+                  );
+          }
+        } else {
+          if (dimensions != 1) fail(kPath, 'Expected $dimensions components');
+          final v0 = float32Number(raw, kPath, 0);
+          return shareFallback
+              ? pool.intern1(v0, gamma: gamma)
+              : Track.constantValues(Float32List(1)..[0] = v0, gamma: gamma);
+        }
+      }
       final decoded = _decodeSample(
         raw,
         kPath,
@@ -1626,19 +1922,7 @@ class _Compiler {
         0,
         0,
       );
-      if (shareFallback && decode == null) {
-        if (decoded.length == 1) {
-          final v = decoded[0];
-          if (v == 0.0) return Track.zero;
-          if (v == 1.0) return Track.one;
-          if (v == 100.0) return Track.hundred;
-        } else if (decoded.length == 2) {
-          final x = decoded[0], y = decoded[1];
-          if (x == 0.0 && y == 0.0) return Track.zero2;
-          if (x == 100.0 && y == 100.0) return Track.hundred2;
-        }
-      }
-      return Track.constantValues(decoded);
+      return Track.constantValues(decoded, gamma: gamma);
     }
     if (raw is! List || raw.isEmpty) fail(kPath, 'Expected keyframes');
     return _animatedTrack(
@@ -1648,6 +1932,7 @@ class _Compiler {
       z,
       separateEasing,
       decode,
+      gamma: gamma,
       canFoldEqual: canFoldEqual,
     );
   }
@@ -1701,6 +1986,7 @@ class _Compiler {
     double z,
     bool separateEasing,
     _TrackDecoder? decode, {
+    bool gamma = false,
     bool Function()? canFoldEqual,
   }) {
     // Size the columns from keyframe headers only. Each sample is decoded once,
@@ -1721,26 +2007,25 @@ class _Compiler {
     final count = raw.length;
     final times = Float64List(count);
     final metadata = Int32List(count * 3);
-    var explicitEnds = 0, easedKeys = 0;
+    var explicitEnds = 0;
     for (final key in raw) {
       if (key is PackedKeyframe) {
         if (key.e != null) explicitEnds++;
-        if (key.i != null && key.o != null && key.h != 1) easedKeys++;
       } else if (key is Map<String, dynamic>) {
         if (key['e'] != null) explicitEnds++;
-        if (key['i'] != null && key['o'] != null && key['h'] != 1) easedKeys++;
       }
     }
-    final easing = easedKeys == 0
-        ? Keyframes.emptyEasing
-        : Float64List(easedKeys * (separateEasing ? 8 : 4));
     Float32List? tangents;
     var hasNonZeroTangent = false;
     late final Float32List values;
     late final Float32List firstSample;
     late final int width, stride;
-    var endIndex = count, easeIndex = 0;
+    var endIndex = count;
     var previousValue = 0;
+    var hasAnyEase = false;
+    var easingSafe = true;
+    var maxEaseCount = 0;
+    var maxEaseOffset = 0;
     for (var i = 0; i < raw.length; i++) {
       final at = path.index(i);
       final rawKey = raw[i];
@@ -1854,7 +2139,7 @@ class _Compiler {
       } else {
         metadata[count + i] = math.min(i + 1, count - 1) * stride;
       }
-      metadata[2 * count + i] = easeIndex;
+      metadata[2 * count + i] = 0;
       if (!hold && oVal != null && iVal != null) {
         final Object? ox, oy, ix, iy;
         if (oVal is PackedEase) {
@@ -1890,48 +2175,66 @@ class _Compiler {
             !_easeMatches(iyLength, components)) {
           fail(at, 'Easing component mismatch');
         }
-        final n = math.min(
+        var n = math.min(
           separateEasing ? width : math.min(width, 1),
           components,
         );
-        final easeStart = easeIndex;
-        flags |= n << 4;
+        var buf = _easeScratch;
+        if (buf == null || buf.length < n * 4) {
+          buf = _easeScratch = Float64List(math.max(8, n * 4));
+        }
         for (var j = 0; j < n; j++) {
           final x1 = _easeValue(ox, j).clamp(0.0, 1.0);
           final y1 = _easeValue(oy, j);
           final x2 = _easeValue(ix, j).clamp(0.0, 1.0);
           final y2 = _easeValue(iy, j);
-          easing[easeIndex++] = x1;
-          easing[easeIndex++] = y1;
-          easing[easeIndex++] = x2;
-          easing[easeIndex++] = y2;
+          final base = j * 4;
+          buf[base] = x1;
+          buf[base + 1] = y1;
+          buf[base + 2] = x2;
+          buf[base + 3] = y2;
           if (x1 != y1 || x2 != y2) flags &= ~Keyframes.linearFlag;
         }
-        if ((flags & Keyframes.linearFlag) != 0) {
-          easeIndex = easeStart;
-          flags &= 0xF;
-        } else if (n > 1) {
-          var same = true;
-          for (var j = 1; j < n; j++) {
-            final base = easeStart + j * 4;
-            if (easing[base] != easing[easeStart] ||
-                easing[base + 1] != easing[easeStart + 1] ||
-                easing[base + 2] != easing[easeStart + 2] ||
-                easing[base + 3] != easing[easeStart + 3]) {
-              same = false;
-              break;
+        if ((flags & Keyframes.linearFlag) == 0) {
+          if (n > 1) {
+            var same = true;
+            for (var j = 1; j < n; j++) {
+              final base = j * 4;
+              if (buf[base] != buf[0] ||
+                  buf[base + 1] != buf[1] ||
+                  buf[base + 2] != buf[2] ||
+                  buf[base + 3] != buf[3]) {
+                same = false;
+                break;
+              }
+            }
+            if (same) n = 1;
+          }
+          for (var j = 0; j < n; j++) {
+            final y1 = buf[j * 4 + 1];
+            final y2 = buf[j * 4 + 3];
+            if (!y1.isFinite ||
+                y1.abs() > 1e15 ||
+                !y2.isFinite ||
+                y2.abs() > 1e15) {
+              easingSafe = false;
             }
           }
-          if (same) {
-            easeIndex = easeStart + 4;
-            flags = (flags & 0xF) | (1 << 4);
-          }
+          final pool = _easingPool ??= _EasingPool();
+          final easeOff = n == 1
+              ? pool.internQuad(buf[0], buf[1], buf[2], buf[3])
+              : pool.appendRange(buf, n * 4);
+          metadata[2 * count + i] = easeOff;
+          flags |= n << 4;
+          hasAnyEase = true;
+          if (n > maxEaseCount) maxEaseCount = n;
+          if (easeOff > maxEaseOffset) maxEaseOffset = easeOff;
         }
       }
       metadata[i] = flags;
     }
     if (count == 1) {
-      return Track.constantValues(firstSample);
+      return Track.constantValues(firstSample, gamma: gamma);
     }
     if (!hasNonZeroTangent) {
       tangents = null;
@@ -1960,29 +2263,45 @@ class _Compiler {
         }
       }
       if (!anyNonHold) {
-        easeIndex = 0;
+        hasAnyEase = false;
+        easingSafe = true;
+        maxEaseCount = 0;
+        maxEaseOffset = 0;
         for (var i = 0; i < count; i++) {
           metadata[i] &= 0xF;
           metadata[2 * count + i] = 0;
         }
       }
     }
+    final compactMeta =
+        explicitEnds == 0 &&
+        maxEaseCount < 16 &&
+        (maxEaseOffset >> 2) < 0x800000;
+    final Int32List finalMeta;
+    if (compactMeta) {
+      finalMeta = Int32List(count);
+      for (var i = 0; i < count; i++) {
+        finalMeta[i] =
+            (metadata[i] & 0xFF) | ((metadata[2 * count + i] >> 2) << 8);
+      }
+    } else {
+      finalMeta = metadata;
+    }
     return Track.animated(
       Keyframes(
         times,
         width,
         stride,
-        metadata,
+        finalMeta,
         values,
-        easeIndex == 0
-            ? Keyframes.emptyEasing
-            : (easeIndex == easing.length
-                  ? easing
-                  : (Float64List(easeIndex)..setRange(0, easeIndex, easing))),
+        hasAnyEase ? _easingPool!.table : EasingTable.empty,
         tangents,
         options.useSimd,
+        compactMeta: compactMeta,
+        easingSafe: easingSafe,
       ),
       options.useSimd,
+      gamma: gamma,
     );
   }
 
