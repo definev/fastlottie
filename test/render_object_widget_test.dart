@@ -633,4 +633,88 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets(
+    'scrollable cacheExtent and FastLottiePlayback.prewarm warm textures before first paint',
+    (tester) async {
+      final comp = FastLottieComposition.fromJson(fixture('icon'));
+      final cache = FastLottieRasterCache(
+        workerCount: 1,
+        maximumDiskBytes: 0,
+        framesPerStrip: 2,
+      );
+      final controller = ScrollController();
+      addTearDown(() {
+        controller.dispose();
+        cache.dispose();
+      });
+
+      // Place FastLottie just below the 100px viewport, inside ListView's
+      // default 250px cache extent, so it is built and laid out before ever
+      // painting.
+      await tester.pumpWidget(
+        _host(
+          SizedBox(
+            width: 100,
+            height: 100,
+            child: ListView(
+              controller: controller,
+              children: [
+                const SizedBox(height: 120),
+                FastLottie(
+                  composition: comp,
+                  width: 64,
+                  height: 64,
+                  mode: FastLottieRenderMode.raster(cache: cache),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      // Cache-extent child must have already dispatched a prewarm job.
+      expect(cache.workerDispatches, greaterThanOrEqualTo(1));
+      await drain(tester, cache);
+      final missesBeforeScroll = cache.misses;
+
+      // Scroll the prewarmed item into view: first visible paint must hit
+      // the raster cache rather than falling back to UI-thread vector draw.
+      controller.jumpTo(120);
+      await tester.pump();
+      expect(cache.misses, missesBeforeScroll);
+      expect(cache.hits, greaterThanOrEqualTo(1));
+
+      // Explicit FastLottiePlayback.prewarm also warms offscreen items.
+      await tester.pumpWidget(const SizedBox.shrink());
+      final prewarmCache = FastLottieRasterCache(
+        workerCount: 1,
+        maximumDiskBytes: 0,
+        framesPerStrip: 2,
+      );
+      addTearDown(prewarmCache.dispose);
+      await tester.pumpWidget(
+        _host(
+          IndexedStack(
+            index: 0,
+            children: [
+              const SizedBox(width: 100, height: 100),
+              FastLottiePlaybackScope(
+                playback: FastLottiePlayback.prewarm,
+                child: FastLottie(
+                  composition: comp,
+                  width: 64,
+                  height: 64,
+                  mode: FastLottieRenderMode.raster(cache: prewarmCache),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(prewarmCache.workerDispatches, greaterThanOrEqualTo(1));
+      await drain(tester, prewarmCache);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }

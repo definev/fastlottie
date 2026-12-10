@@ -249,7 +249,12 @@ class _FastLottieState extends State<FastLottie>
   _SharedClockAnimation? _sharedAnimation;
   bool _reducedMotion = false;
   bool _tickerEnabled = true;
+  bool _inScrollable = false;
   FastLottiePlayback _playback = FastLottiePlayback.active;
+  bool get _canPrewarm =>
+      _tickerEnabled &&
+      (_playback == FastLottiePlayback.prewarm ||
+          (_playback == FastLottiePlayback.active && _inScrollable));
   bool get _isPoster => widget.mode.isPoster;
   bool get _useSharedClock =>
       widget.controller == null &&
@@ -322,12 +327,31 @@ class _FastLottieState extends State<FastLottie>
     super.didChangeDependencies();
     _reducedMotion = MediaQuery.disableAnimationsOf(context);
     _tickerEnabled = TickerMode.valuesOf(context).enabled;
+    _inScrollable = Scrollable.maybeOf(context) != null;
     final nextPlayback = FastLottiePlaybackScope.of(context);
     if (_playerInstance == null || nextPlayback != _playback) {
       _playback = nextPlayback;
       _updatePlayer();
     }
+    _prewarmIfEligible();
     _play();
+  }
+
+  void _prewarmIfEligible() {
+    if (!_canPrewarm || _player.rasterCache == null) return;
+    if (widget.width == null && widget.height == null) return;
+    final target = _resolveCompositionSize(
+      widget.width,
+      widget.height,
+      widget.composition,
+    );
+    if (!target.isFinite || target.isEmpty) return;
+    _player.prewarm(
+      destinationSize: target,
+      fit: widget.fit,
+      alignment: widget.alignment,
+      devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+    );
   }
 
   void _play() {
@@ -381,6 +405,13 @@ class _FastLottieState extends State<FastLottie>
   @override
   void didUpdateWidget(FastLottie oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final needsPrewarm =
+        oldWidget.composition != widget.composition ||
+        oldWidget.mode != widget.mode ||
+        oldWidget.width != widget.width ||
+        oldWidget.height != widget.height ||
+        oldWidget.fit != widget.fit ||
+        oldWidget.alignment != widget.alignment;
     if (oldWidget.composition != widget.composition ||
         oldWidget.mode != widget.mode) {
       _updatePlayer();
@@ -393,6 +424,7 @@ class _FastLottieState extends State<FastLottie>
         }
       }
     }
+    if (needsPrewarm) _prewarmIfEligible();
     _play();
   }
 
@@ -429,6 +461,7 @@ class _FastLottieState extends State<FastLottie>
         reducedMotion: widget.controller == null && _reducedMotion,
         devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
         repaintBoundary: widget.repaintBoundary,
+        prewarmOnLayout: _canPrewarm,
       ),
       semanticLabel: widget.semanticLabel,
       excludeFromSemantics: widget.excludeFromSemantics,
@@ -447,6 +480,7 @@ class _FastLottieLeaf extends LeafRenderObjectWidget {
     required this.reducedMotion,
     required this.devicePixelRatio,
     required this.repaintBoundary,
+    this.prewarmOnLayout = false,
   });
 
   final Size preferredSize;
@@ -458,6 +492,7 @@ class _FastLottieLeaf extends LeafRenderObjectWidget {
   final bool reducedMotion;
   final double devicePixelRatio;
   final bool repaintBoundary;
+  final bool prewarmOnLayout;
 
   @override
   _RenderFastLottie createRenderObject(BuildContext context) =>
@@ -471,6 +506,7 @@ class _FastLottieLeaf extends LeafRenderObjectWidget {
         reducedMotion,
         devicePixelRatio,
         repaintBoundary,
+        prewarmOnLayout,
       );
 
   @override
@@ -488,6 +524,7 @@ class _FastLottieLeaf extends LeafRenderObjectWidget {
       reducedMotion: reducedMotion,
       devicePixelRatio: devicePixelRatio,
       repaintBoundary: repaintBoundary,
+      prewarmOnLayout: prewarmOnLayout,
     );
   }
 }
@@ -496,10 +533,11 @@ class _FastLottieLeaf extends LeafRenderObjectWidget {
 /// [CustomPainter] per-build allocations, intermediate `ChangeNotifier` hops,
 /// `canvas.save/translate/restore`, or extra [RepaintBoundary] wrapper nodes.
 ///
-/// Raster work starts strictly on [paint] (or via explicit
-/// [FastLottiePlayer.prewarm] / [FastLottiePlayer.prewarmCache] calls), so
-/// offscreen subtrees such as `Offstage`, `IndexedStack`, or flung-past scroll
-/// cache extents never silently allocate textures or compete for workers.
+/// Offscreen subtrees such as `Offstage` or `IndexedStack` never silently
+/// allocate textures or compete for workers. Scrollable cache-extent children
+/// and explicit [FastLottiePlayback.prewarm] scopes prewarm before first
+/// [paint] so newly scrolled-in items hit the raster cache without UI-thread
+/// vector fallback.
 class _RenderFastLottie extends RenderBox {
   _RenderFastLottie(
     this._preferredSize,
@@ -511,6 +549,7 @@ class _RenderFastLottie extends RenderBox {
     this._reducedMotion,
     this._devicePixelRatio,
     this._repaintBoundary,
+    this._prewarmOnLayout,
   );
 
   Size _preferredSize;
@@ -522,9 +561,13 @@ class _RenderFastLottie extends RenderBox {
   bool _reducedMotion;
   double _devicePixelRatio;
   bool _repaintBoundary;
+  bool _prewarmOnLayout;
 
   double? _lastSample;
   bool _listening = false;
+  FastLottiePlayer? _prewarmedPlayer;
+  Size? _prewarmedSize;
+  double? _prewarmedDpr;
 
   bool get _animated => !_player.composition.isStatic && !_reducedMotion;
   double get _sample =>
@@ -543,6 +586,7 @@ class _RenderFastLottie extends RenderBox {
     required bool reducedMotion,
     required double devicePixelRatio,
     required bool repaintBoundary,
+    required bool prewarmOnLayout,
   }) {
     final sizeChanged = _preferredSize != preferredSize;
     final boundaryChanged = _repaintBoundary != repaintBoundary;
@@ -552,6 +596,12 @@ class _RenderFastLottie extends RenderBox {
     final nextAnimated = !player.composition.isStatic && !reducedMotion;
     final needsRewire =
         playerChanged || animationChanged || wasAnimated != nextAnimated;
+    final prewarmParamsChanged =
+        playerChanged ||
+        _fit != fit ||
+        _alignment != alignment ||
+        _devicePixelRatio != devicePixelRatio ||
+        _prewarmOnLayout != prewarmOnLayout;
     final paintChanged =
         playerChanged ||
         animationChanged ||
@@ -579,7 +629,11 @@ class _RenderFastLottie extends RenderBox {
     _reducedMotion = reducedMotion;
     _devicePixelRatio = devicePixelRatio;
     _repaintBoundary = repaintBoundary;
+    _prewarmOnLayout = prewarmOnLayout;
     _lastSample = _sample;
+    if (prewarmParamsChanged) {
+      _prewarmedPlayer = null;
+    }
 
     if (_listening && needsRewire) {
       if (!_player.isDisposed) {
@@ -660,6 +714,24 @@ class _RenderFastLottie extends RenderBox {
   @override
   void performLayout() {
     size = constraints.constrain(_preferredSize);
+    if (_prewarmOnLayout &&
+        !_player.isDisposed &&
+        _player.rasterCache != null &&
+        size.isFinite &&
+        !size.isEmpty &&
+        (_prewarmedSize != size ||
+            !identical(_prewarmedPlayer, _player) ||
+            _prewarmedDpr != _devicePixelRatio)) {
+      _prewarmedPlayer = _player;
+      _prewarmedSize = size;
+      _prewarmedDpr = _devicePixelRatio;
+      _player.prewarm(
+        destinationSize: size,
+        fit: _fit,
+        alignment: _alignment,
+        devicePixelRatio: _devicePixelRatio,
+      );
+    }
   }
 
   @override
