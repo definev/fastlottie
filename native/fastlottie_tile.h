@@ -30,8 +30,18 @@ enum {
   FL_CMD_POLY = 1,
   FL_CMD_BEZIER = 2,
   FL_CMD_STROKE = 3,
-  FL_CMD_GRADIENT = 4
+  FL_CMD_GRADIENT = 4,
+  FL_CMD_POLY_XFORM_STATIC = 5
 };
+
+#define FL_STATIC_GEOM_SLOTS 512
+
+typedef struct {
+  uint64_t geom_id;
+  uint32_t data_off;
+  int32_t vertices;
+  int32_t contours;
+} FLStaticGeomEntry;
 
 typedef struct {
   double ia, ib, ic, id, itx, ity;
@@ -121,6 +131,16 @@ typedef struct {
   uint32_t grad_lut_count, grad_lut_cap;
   int32_t *grad_spans;       // grad_span_cap * 2 int32_t
   int32_t grad_span_cap;
+
+  // Persistent static polyline geometry cache (zero per-frame memcpy/hash).
+  FLStaticGeomEntry *static_geoms;
+  uint8_t *static_arena;
+  size_t static_arena_used, static_arena_cap;
+  uint32_t static_geom_count;
+
+  // Shared native command batch buffer written directly from Dart (1 FFI call/frame).
+  uint8_t *batch_buf;
+  uint32_t batch_cap;
 
   int64_t *prof;
 } FLTileEngine;

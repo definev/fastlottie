@@ -46,8 +46,11 @@ class PolyPath {
   Uint8List contourClosed;
   int vertexCount = 0;
   int contourCount = 0;
+  int staticId = 0;
   int _activeStart = 0;
   bool _inContour = false;
+
+  static int _nextStaticId = 1;
 
   /// Whether a native kernel can write a fresh set of contours.
   bool get isEmpty => vertexCount == 0 && contourCount == 0 && !_inContour;
@@ -55,6 +58,7 @@ class PolyPath {
   void clear() {
     vertexCount = 0;
     contourCount = 0;
+    staticId = 0;
     _activeStart = 0;
     _inContour = false;
   }
@@ -86,6 +90,7 @@ class PolyPath {
     copy.contourClosed.setRange(0, contourCount, contourClosed);
     copy.vertexCount = vertexCount;
     copy.contourCount = contourCount;
+    copy.staticId = _nextStaticId++;
     return copy;
   }
 
@@ -152,6 +157,40 @@ class PolyPath {
     double flatnessSq, [
     int depth = 0,
   ]) {
+    if (flatnessSq > 0.0 && depth == 0) {
+      final d1x = x0 - 2.0 * x1 + x2;
+      final d1y = y0 - 2.0 * y1 + y2;
+      final d2x = x1 - 2.0 * x2 + x3;
+      final d2y = y1 - 2.0 * y2 + y3;
+      final m1 = d1x * d1x + d1y * d1y;
+      final m2 = d2x * d2x + d2y * d2y;
+      final m = m1 > m2 ? m1 : m2;
+      final scaled = m * (0.5625 / flatnessSq);
+      if (scaled.isFinite && scaled <= 16777216.0) {
+        if (scaled <= 1.0) {
+          if (x3.isFinite && y3.isFinite) addVertex(x3, y3);
+          return;
+        }
+        var n = math.sqrt(math.sqrt(scaled)).toInt() + 1;
+        if (n < 2) n = 2;
+        if (n > 64) n = 64;
+        final ax = d2x - d1x;
+        final ay = d2y - d1y;
+        final bx = 3.0 * d1x;
+        final by = 3.0 * d1y;
+        final cx = 3.0 * (x1 - x0);
+        final cy = 3.0 * (y1 - y0);
+        final invN = 1.0 / n;
+        for (var k = 1; k < n; k++) {
+          final t = k * invN;
+          final px = ((ax * t + bx) * t + cx) * t + x0;
+          final py = ((ay * t + by) * t + cy) * t + y0;
+          addVertex(px, py);
+        }
+        if (x3.isFinite && y3.isFinite) addVertex(x3, y3);
+        return;
+      }
+    }
     if (depth >= 10) {
       if (x3.isFinite && y3.isFinite) addVertex(x3, y3);
       return;

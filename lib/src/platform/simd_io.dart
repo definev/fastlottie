@@ -1988,6 +1988,7 @@ external int _tileBeginFrame(
     ffi.Int32,
     ffi.Int32,
     ffi.Uint32,
+    ffi.Uint64,
   )
 >(
   assetId: 'package:fastlottie/fastlottie_simd.dart',
@@ -2014,6 +2015,7 @@ external int _tilePushPolyXform(
   int y1,
   int odd,
   int color,
+  int geomId,
 );
 
 @ffi.Native<
@@ -2231,10 +2233,55 @@ external int _tilePushGradient(
   double ey,
 );
 
+@ffi.Native<ffi.Pointer<ffi.Uint8> Function(ffi.Pointer<ffi.Void>, ffi.Uint32)>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_batch_ptr',
+  isLeaf: true,
+)
+external ffi.Pointer<ffi.Uint8> _tileBatchPtr(
+  ffi.Pointer<ffi.Void> state,
+  int minBytes,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Pointer<ffi.Void>,
+    ffi.Uint64,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Float>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Pointer<ffi.Int32>,
+    ffi.Int32,
+    ffi.Int32,
+  )
+>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_register_static_geom',
+  isLeaf: true,
+)
+external int _tileRegisterStaticGeom(
+  ffi.Pointer<ffi.Void> state,
+  int geomId,
+  ffi.Pointer<ffi.Float> x,
+  ffi.Pointer<ffi.Float> y,
+  ffi.Pointer<ffi.Int32> start,
+  ffi.Pointer<ffi.Int32> end,
+  int vertices,
+  int contours,
+);
+
+@ffi.Native<ffi.Int32 Function(ffi.Pointer<ffi.Void>, ffi.Uint32)>(
+  assetId: 'package:fastlottie/fastlottie_simd.dart',
+  symbol: 'fl_tile_submit_batch',
+  isLeaf: true,
+)
+external int _tileSubmitBatch(ffi.Pointer<ffi.Void> state, int bytes);
+
 @ffi.Native<
   ffi.Void Function(
     ffi.Pointer<ffi.Void>,
     ffi.Pointer<ffi.Void>,
+    ffi.Uint32,
     ffi.Pointer<ffi.Uint32>,
     ffi.Int32,
     ffi.Int32,
@@ -2245,12 +2292,13 @@ external int _tilePushGradient(
   )
 >(
   assetId: 'package:fastlottie/fastlottie_simd.dart',
-  symbol: 'fl_tile_flush',
+  symbol: 'fl_tile_submit_and_flush',
   isLeaf: true,
 )
-external void _tileFlush(
+external void _tileSubmitAndFlush(
   ffi.Pointer<ffi.Void> denseState,
   ffi.Pointer<ffi.Void> state,
+  int batchBytes,
   ffi.Pointer<ffi.Uint32> dst,
   int dstLen,
   int originX,
@@ -2274,6 +2322,49 @@ class NativeTileEngine {
   final ffi.Pointer<ffi.Void> _denseState;
   final ffi.Pointer<ffi.Void> _state;
 
+  // Shared native batch buffer views (allocated lazily, zero per-frame allocs).
+  Uint8List? _batchU8;
+  Uint32List? _batchU32;
+  Int32List? _batchI32;
+  Uint64List? _batchU64;
+  Float32List? _batchF32;
+  Float64List? _batchF64;
+  int _batchCap = 0;
+  int _batchPos = 0;
+  final Set<int> _registeredGeoms = <int>{};
+
+  bool _ensureBatchSpace(int need) {
+    if (_batchPos + need <= _batchCap && _batchU8 != null) return true;
+    if (_batchPos > 0) {
+      final res = _tileSubmitBatch(_state, _batchPos);
+      if (fastlottieTelemetryEnabled) _kernelCalls++;
+      _batchPos = 0;
+      if (res < 0) return false;
+      if (need <= _batchCap && _batchU8 != null) return true;
+    }
+    var req = _batchCap == 0 ? 65536 : _batchCap;
+    while (req < need) {
+      req <<= 1;
+    }
+    final ptr = _tileBatchPtr(_state, req);
+    if (ptr == ffi.nullptr) return false;
+    _batchCap = req;
+    _batchU8 = ptr.asTypedList(req);
+    _batchU32 = ptr.cast<ffi.Uint32>().asTypedList(req >> 2);
+    _batchI32 = ptr.cast<ffi.Int32>().asTypedList(req >> 2);
+    _batchU64 = ptr.cast<ffi.Uint64>().asTypedList(req >> 3);
+    _batchF32 = ptr.cast<ffi.Float>().asTypedList(req >> 2);
+    _batchF64 = ptr.cast<ffi.Double>().asTypedList(req >> 3);
+    return true;
+  }
+
+  void _flushBatchOnly() {
+    if (_batchPos <= 0) return;
+    _tileSubmitBatch(_state, _batchPos);
+    if (fastlottieTelemetryEnabled) _kernelCalls++;
+    _batchPos = 0;
+  }
+
   void attachProfileFrom(NativeCoverageWorkspace? coverage) {
     if (!fastlottieProfileEnabled) return;
     _tileSetProfile(_state, coverage?._profilePtr ?? ffi.nullptr);
@@ -2285,10 +2376,22 @@ class NativeTileEngine {
   }
 
   void invalidateTemporal() {
+    _batchPos = 0;
     _tileInvalidateTemporal(_state);
   }
 
   void trimIfOversized({bool aggressive = false}) {
+    if (aggressive) {
+      _batchPos = 0;
+      _batchCap = 0;
+      _batchU8 = null;
+      _batchU32 = null;
+      _batchI32 = null;
+      _batchU64 = null;
+      _batchF32 = null;
+      _batchF64 = null;
+      _registeredGeoms.clear();
+    }
     _tileTrim(_state, 256 * 256, aggressive ? 1 : 0);
   }
 
@@ -2297,15 +2400,20 @@ class NativeTileEngine {
     int height, {
     required bool temporalMode,
     required bool dstHasPrev,
-  }) =>
-      _tileBeginFrame(
-        _state,
-        width,
-        height,
-        temporalMode ? 1 : 0,
-        dstHasPrev ? 1 : 0,
-      ) !=
-      0;
+  }) {
+    _batchPos = 0;
+    final res = _tileBeginFrame(
+      _state,
+      width,
+      height,
+      temporalMode ? 1 : 0,
+      dstHasPrev ? 1 : 0,
+    );
+    if (res == 2) {
+      _registeredGeoms.clear();
+    }
+    return res != 0;
+  }
 
   int pushPolyXform(
     Float32List vx,
@@ -2325,8 +2433,9 @@ class NativeTileEngine {
     int x1,
     int y1,
     bool odd,
-    int color,
-  ) {
+    int color, [
+    int geomId = 0,
+  ]) {
     if (nv < 2 ||
         nc <= 0 ||
         nv > vx.length ||
@@ -2335,6 +2444,53 @@ class NativeTileEngine {
         nc > e.length) {
       return -2;
     }
+    if (geomId != 0) {
+      if (!_registeredGeoms.contains(geomId)) {
+        final reg = _tileRegisterStaticGeom(
+          _state,
+          geomId,
+          vx.address,
+          vy.address,
+          s.address,
+          e.address,
+          nv,
+          nc,
+        );
+        if (fastlottieTelemetryEnabled) _kernelCalls++;
+        if (reg == 2) {
+          _registeredGeoms.clear();
+          _registeredGeoms.add(geomId);
+        } else if (reg == 1) {
+          _registeredGeoms.add(geomId);
+        } else {
+          geomId = 0;
+        }
+      }
+      if (geomId != 0 && _ensureBatchSpace(80)) {
+        final pos = _batchPos;
+        final w = pos >> 2;
+        final d = pos >> 3;
+        final u = _batchU32!;
+        final i = _batchI32!;
+        final f64 = _batchF64!;
+        u[w] = 5 | (odd ? 0x100 : 0);
+        u[w + 1] = color;
+        i[w + 2] = x0;
+        i[w + 3] = y0;
+        i[w + 4] = x1;
+        i[w + 5] = y1;
+        _batchU64![d + 3] = geomId;
+        f64[d + 4] = ma;
+        f64[d + 5] = mb;
+        f64[d + 6] = mc;
+        f64[d + 7] = md;
+        f64[d + 8] = mtx;
+        f64[d + 9] = mty;
+        _batchPos = pos + 80;
+        return 0;
+      }
+    }
+    _flushBatchOnly();
     final res = _tilePushPolyXform(
       _state,
       vx.address,
@@ -2355,6 +2511,7 @@ class NativeTileEngine {
       y1,
       odd ? 1 : 0,
       color,
+      geomId,
     );
     if (fastlottieTelemetryEnabled) _kernelCalls++;
     return res;
@@ -2382,6 +2539,34 @@ class NativeTileEngine {
         nc > e.length) {
       return -2;
     }
+    final payloadBytes = nv * 8 + nc * 8;
+    final recBytes = 32 + ((payloadBytes + 7) & ~7);
+    if (_ensureBatchSpace(recBytes)) {
+      final pos = _batchPos;
+      final w = pos >> 2;
+      final u = _batchU32!;
+      final i = _batchI32!;
+      final f32 = _batchF32!;
+      u[w] = 1 | (odd ? 0x100 : 0);
+      u[w + 1] = color;
+      i[w + 2] = x0;
+      i[w + 3] = y0;
+      i[w + 4] = x1;
+      i[w + 5] = y1;
+      i[w + 6] = nv;
+      i[w + 7] = nc;
+      var fOff = (pos + 32) >> 2;
+      f32.setRange(fOff, fOff + nv, vx);
+      fOff += nv;
+      f32.setRange(fOff, fOff + nv, vy);
+      fOff += nv;
+      i.setRange(fOff, fOff + nc, s);
+      fOff += nc;
+      i.setRange(fOff, fOff + nc, e);
+      _batchPos = pos + recBytes;
+      return 0;
+    }
+    _flushBatchOnly();
     final res = _tilePushPoly(
       _state,
       vx.address,
@@ -2420,6 +2605,37 @@ class NativeTileEngine {
     int color,
   ) {
     if (count <= 0 || count > 128 || count > pts.length ~/ 6) return -2;
+    final ptFloats = count * 6;
+    final payloadBytes = ptFloats * 4;
+    final recBytes = 88 + ((payloadBytes + 7) & ~7);
+    if (_ensureBatchSpace(recBytes)) {
+      final pos = _batchPos;
+      final w = pos >> 2;
+      final d = pos >> 3;
+      final u = _batchU32!;
+      final i = _batchI32!;
+      final f64 = _batchF64!;
+      u[w] = 2 | (odd ? 0x100 : 0) | (closingCurve ? 0x10000 : 0);
+      u[w + 1] = color;
+      i[w + 2] = x0;
+      i[w + 3] = y0;
+      i[w + 4] = x1;
+      i[w + 5] = y1;
+      i[w + 6] = count;
+      i[w + 7] = 0;
+      f64[d + 4] = ma;
+      f64[d + 5] = mb;
+      f64[d + 6] = mc;
+      f64[d + 7] = md;
+      f64[d + 8] = mtx;
+      f64[d + 9] = mty;
+      f64[d + 10] = flatnessSq;
+      final fOff = (pos + 88) >> 2;
+      _batchF32!.setRange(fOff, fOff + ptFloats, pts);
+      _batchPos = pos + recBytes;
+      return 0;
+    }
+    _flushBatchOnly();
     final res = _tilePushBezier(
       _state,
       pts.address,
@@ -2495,6 +2711,48 @@ class NativeTileEngine {
         contourCapacity > outEnds.length) {
       return -2;
     }
+    final payloadBytes = vertices * 8 + contours * 9;
+    final recBytes = 104 + ((payloadBytes + 7) & ~7);
+    if (_ensureBatchSpace(recBytes)) {
+      final pos = _batchPos;
+      final w = pos >> 2;
+      final d = pos >> 3;
+      final u = _batchU32!;
+      final i = _batchI32!;
+      final f32 = _batchF32!;
+      final f64 = _batchF64!;
+      final capJoin = (cap & 0xF) | ((join & 0xF) << 4);
+      u[w] = 3 | (capJoin << 8);
+      u[w + 1] = color;
+      i[w + 2] = x0;
+      i[w + 3] = y0;
+      i[w + 4] = x1;
+      i[w + 5] = y1;
+      i[w + 6] = vertices;
+      i[w + 7] = contours;
+      f64[d + 4] = ma;
+      f64[d + 5] = mb;
+      f64[d + 6] = mc;
+      f64[d + 7] = md;
+      f64[d + 8] = mtx;
+      f64[d + 9] = mty;
+      f64[d + 10] = hw;
+      f64[d + 11] = miter;
+      f64[d + 12] = flatness;
+      var fOff = (pos + 104) >> 2;
+      f32.setRange(fOff, fOff + vertices, sx);
+      fOff += vertices;
+      f32.setRange(fOff, fOff + vertices, sy);
+      fOff += vertices;
+      i.setRange(fOff, fOff + contours, starts);
+      fOff += contours;
+      i.setRange(fOff, fOff + contours, ends);
+      final bOff = (fOff + contours) << 2;
+      _batchU8!.setRange(bOff, bOff + contours, closed);
+      _batchPos = pos + recBytes;
+      return 0;
+    }
+    _flushBatchOnly();
     final res = _tilePushStroke(
       _state,
       sx.address,
@@ -2563,6 +2821,7 @@ class NativeTileEngine {
         lut.typedList.length < 1024) {
       return -2;
     }
+    _flushBatchOnly();
     final res = _tilePushGradient(
       _state,
       vx.address,
@@ -2604,10 +2863,16 @@ class NativeTileEngine {
     required bool isFinal,
   }) {
     final target = dst.ptr;
-    if (target == null) return;
-    _tileFlush(
+    if (target == null) {
+      _batchPos = 0;
+      return;
+    }
+    final batchBytes = _batchPos;
+    _batchPos = 0;
+    _tileSubmitAndFlush(
       _denseState,
       _state,
+      batchBytes,
       target,
       dst.typedList.length,
       originX,

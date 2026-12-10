@@ -109,6 +109,37 @@ void main() {
           double y3,
           int depth,
         ) {
+          if (depth == 0) {
+            final d1x = x0 - 2.0 * x1 + x2;
+            final d1y = y0 - 2.0 * y1 + y2;
+            final d2x = x1 - 2.0 * x2 + x3;
+            final d2y = y1 - 2.0 * y2 + y3;
+            final m1 = d1x * d1x + d1y * d1y;
+            final m2 = d2x * d2x + d2y * d2y;
+            final m = m1 > m2 ? m1 : m2;
+            final scaled = m * (0.5625 / .0625);
+            if (scaled.isFinite && scaled <= 16777216.0) {
+              if (scaled <= 1.0) {
+                vertex(x3, y3);
+                return;
+              }
+              var n = math.sqrt(math.sqrt(scaled)).toInt() + 1;
+              if (n < 2) n = 2;
+              if (n > 64) n = 64;
+              final ax = d2x - d1x, ay = d2y - d1y;
+              final bx = 3.0 * d1x, by = 3.0 * d1y;
+              final cx = 3.0 * (x1 - x0), cy = 3.0 * (y1 - y0);
+              final invN = 1.0 / n;
+              for (var k = 1; k < n; k++) {
+                final t = k * invN;
+                final px = ((ax * t + bx) * t + cx) * t + x0;
+                final py = ((ay * t + by) * t + cy) * t + y0;
+                vertex(px, py);
+              }
+              vertex(x3, y3);
+              return;
+            }
+          }
           if (depth >= 10) {
             vertex(x3, y3);
             return;

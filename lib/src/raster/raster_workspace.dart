@@ -393,6 +393,7 @@ class RasterWorkspace {
       y1,
       evenOdd,
       color,
+      localPath.staticId,
     );
     if (res < 0) return false;
     if (fastlottieTelemetryEnabled) {
@@ -1071,9 +1072,8 @@ class RasterWorkspace {
   }
 
   PolyPath _staticPolyline(_PathSource source, double frame) {
-    final cached = _staticPaths.remove(source);
+    final cached = _staticPaths[source];
     if (cached != null) {
-      _staticPaths[source] = cached;
       return cached.value;
     }
     if (_staticPaths.length >= maxStaticPaths) {
@@ -1092,9 +1092,8 @@ class RasterWorkspace {
     int trimDepth,
     int groupDepth,
   ) {
-    final cached = _staticPaths.remove(source);
+    final cached = _staticPaths[source];
     if (cached != null) {
-      _staticPaths[source] = cached;
       return cached.value;
     }
     final local = PolyPath();

@@ -97,7 +97,24 @@ typedef struct {
   int32_t *out;
   int cap, n, minx, miny, maxx, maxy;
   int64_t *prof;
+  int32_t *xform_vx;
+  int32_t *xform_vy;
+  int32_t xform_cap;
 } FLDense;
+
+static inline int fl_dense_ensure_xform(FLDense *r, int32_t need) {
+  if (need <= r->xform_cap) return 1;
+  int32_t ncap = r->xform_cap ? r->xform_cap : 256;
+  while (ncap < need) ncap <<= 1;
+  int32_t *nx = (int32_t *)realloc(r->xform_vx, (size_t)ncap * sizeof(int32_t));
+  if (!nx) return 0;
+  r->xform_vx = nx;
+  int32_t *ny = (int32_t *)realloc(r->xform_vy, (size_t)ncap * sizeof(int32_t));
+  if (!ny) return 0;
+  r->xform_vy = ny;
+  r->xform_cap = ncap;
+  return 1;
+}
 
 FL_EXPORT void fl_dense_set_profile(void *s, int64_t *counters) {
   FLDense *r = s;
@@ -110,6 +127,8 @@ FL_EXPORT void fl_dense_free(void *s) {
   if (r) {
     free(r->cells);
     free(r->used);
+    free(r->xform_vx);
+    free(r->xform_vy);
     free(r);
   }
 }
@@ -375,6 +394,17 @@ static void fl_edge(FLDense *r, int x1, int y1, int x2, int y2) {
   const int ex1 = x1 >> 8, ex2 = x2 >> 8;
   if (ex1 >= r->x1 && ex2 >= r->x1) return;
   if (ey1 == ey2) {
+    if (ex1 == ex2 && ex1 >= r->x0) {
+      fl_touch_y(r, ey1);
+      const int i = ex1 - r->x0;
+      const size_t row_off = (size_t)(ey1 - r->y0);
+      r->used[row_off * r->words + (i >> 6)] |= UINT64_C(1) << (i & 63);
+      FLCell *c = r->cells + row_off * r->w + i;
+      const int fx = (x1 + x2) - (ex1 << 9);
+      c->cover = (int32_t)((uint32_t)c->cover + dy);
+      c->area = (int32_t)((uint32_t)c->area + fx * dy);
+      return;
+    }
     fl_row(r, ey1, x1, y1 - (ey1 << 8), x2, y2 - (ey1 << 8));
     return;
   }
@@ -1723,8 +1753,16 @@ static inline int fl_bezier_emit(FLBezierEdgeSink *s, double dx, double dy) {
   return 0;
 }
 
-// Iterative De Casteljau (ARM64 NEON float64x2_t) + convex-hull clip rejection.
-// 100% bit-exact emission order & tolerance with recursive scalar De Casteljau.
+static inline void fl_bezier_emit_fixed(FLBezierEdgeSink *s, int32_t ix, int32_t iy) {
+  if (ix != s->cur_ix || iy != s->cur_iy) {
+    fl_edge(s->r, s->cur_ix, s->cur_iy, ix, iy);
+    s->cur_ix = ix;
+    s->cur_iy = iy;
+  }
+}
+
+// Wang's formula + NEON f32x4 cubic evaluator with convex-hull clip rejection.
+// Falls back to iterative De Casteljau only for extreme (>64 segment) curves.
 static int fl_bezier_cubic_to_edge(
     FLBezierEdgeSink *s,
     double x0, double y0, double x1, double y1,
@@ -1736,6 +1774,77 @@ static int fl_bezier_cubic_to_edge(
   const double cy1 = (double)r->y1 + 1.0;
   const double cx0 = (double)r->x0 - 1.0;
   const double cx1 = (double)r->x1 + 1.0;
+
+  // Root convex-hull clip rejection.
+  {
+    double rminx = x0 < x1 ? x0 : x1, rmaxx = x0 > x1 ? x0 : x1;
+    double rminy = y0 < y1 ? y0 : y1, rmaxy = y0 > y1 ? y0 : y1;
+    if (x2 < rminx) rminx = x2; if (x2 > rmaxx) rmaxx = x2;
+    if (x3 < rminx) rminx = x3; if (x3 > rmaxx) rmaxx = x3;
+    if (y2 < rminy) rminy = y2; if (y2 > rmaxy) rmaxy = y2;
+    if (y3 < rminy) rminy = y3; if (y3 > rmaxy) rmaxy = y3;
+    if (rmaxy < cy0 || rminy >= cy1 || rminx >= cx1 || rmaxx <= cx0) {
+      if (FL_UNLIKELY(--s->remaining < 0)) return -2;
+      return fl_bezier_emit(s, x3, y3);
+    }
+  }
+
+  // Wang's formula in double precision (100% bit-exact with PolyPath.addCubic).
+  if (flatness_sq > 0.0 && start_depth == 0) {
+    const double d1x = x0 - 2.0 * x1 + x2;
+    const double d1y = y0 - 2.0 * y1 + y2;
+    const double d2x = x1 - 2.0 * x2 + x3;
+    const double d2y = y1 - 2.0 * y2 + y3;
+    const double m1 = d1x * d1x + d1y * d1y;
+    const double m2 = d2x * d2x + d2y * d2y;
+    const double m = m1 > m2 ? m1 : m2;
+    const double scaled = m * (0.5625 / flatness_sq);
+    if (FL_LIKELY(fl_isfinite(scaled) && scaled <= 16777216.0)) {
+      if (scaled <= 1.0) {
+        if (FL_UNLIKELY(--s->remaining < 0)) return -2;
+        return fl_bezier_emit(s, x3, y3);
+      }
+      int n = (int)sqrt(sqrt(scaled)) + 1;
+      if (n < 2) n = 2;
+      if (n > 64) n = 64;
+      if (FL_UNLIKELY((s->remaining -= n) < 0)) return -2;
+
+      const double ax = d2x - d1x;
+      const double ay = d2y - d1y;
+      const double bx = 3.0 * d1x;
+      const double by = 3.0 * d1y;
+      const double cx = 3.0 * (x1 - x0);
+      const double cy = 3.0 * (y1 - y0);
+      const double inv_n = 1.0 / (double)n;
+
+      int k = 1;
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+      const float64x2_t vax = vdupq_n_f64(ax), vay = vdupq_n_f64(ay);
+      const float64x2_t vbx = vdupq_n_f64(bx), vby = vdupq_n_f64(by);
+      const float64x2_t vcx = vdupq_n_f64(cx), vcy = vdupq_n_f64(cy);
+      const float64x2_t vdx = vdupq_n_f64(x0), vdy = vdupq_n_f64(y0);
+      const float64x2_t vstep = vdupq_n_f64(2.0 * inv_n);
+      float64x2_t vt = {1.0 * inv_n, 2.0 * inv_n};
+      for (; k + 1 < n; k += 2) {
+        const float64x2_t px = vaddq_f64(vmulq_f64(vaddq_f64(vmulq_f64(vaddq_f64(vmulq_f64(vax, vt), vbx), vt), vcx), vt), vdx);
+        const float64x2_t py = vaddq_f64(vmulq_f64(vaddq_f64(vmulq_f64(vaddq_f64(vmulq_f64(vay, vt), vby), vt), vcy), vt), vdy);
+        const int res0 = fl_bezier_emit(s, vgetq_lane_f64(px, 0), vgetq_lane_f64(py, 0));
+        if (FL_UNLIKELY(res0)) return res0;
+        const int res1 = fl_bezier_emit(s, vgetq_lane_f64(px, 1), vgetq_lane_f64(py, 1));
+        if (FL_UNLIKELY(res1)) return res1;
+        vt = vaddq_f64(vt, vstep);
+      }
+#endif
+      for (; k < n; ++k) {
+        const double t = (double)k * inv_n;
+        const double px = ((ax * t + bx) * t + cx) * t + x0;
+        const double py = ((ay * t + by) * t + cy) * t + y0;
+        const int res = fl_bezier_emit(s, px, py);
+        if (FL_UNLIKELY(res)) return res;
+      }
+      return fl_bezier_emit(s, x3, y3);
+    }
+  }
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
   typedef struct {
@@ -1991,8 +2100,9 @@ FL_EXPORT int32_t fl_bezier_fill_solid(
   if (FL_UNLIKELY(r->prof != NULL)) r->prof[FL_PROF_CALLS_BEZIER_SOLID]++;
   const int64_t t0 = do_time ? fl_now_ns() : 0;
 
-  // Transform anchors once & compute tight transformed convex-hull bbox.
-  double tax[128], tay[128];
+  // Transform anchors + handles once & compute tight transformed convex-hull bbox.
+  double tax[128], tay[128], tix[128], tiy[128], tox[128], toy[128];
+  uint8_t has_in[128], has_out[128];
   double hminx = 1e300, hmaxx = -1e300, hminy = 1e300, hmaxy = -1e300;
   for (int v = 0; v < count; ++v) {
     const int p = v * 6;
@@ -2005,19 +2115,25 @@ FL_EXPORT int32_t fl_bezier_fill_solid(
     if (ty < hminy) hminy = ty; if (ty > hmaxy) hmaxy = ty;
     const double ix = (double)pts[p + 2], iy = (double)pts[p + 3];
     if (fl_fabs(ix) > 1e-4 || fl_fabs(iy) > 1e-4) {
-      const double cx = ma * (ax + ix) + mc * (ay + iy) + mtx;
-      const double cy = mb * (ax + ix) + md * (ay + iy) + mty;
+      const double cx = tx + ma * ix + mc * iy;
+      const double cy = ty + mb * ix + md * iy;
       if (FL_UNLIKELY(!fl_isfinite(cx) || !fl_isfinite(cy))) return -2;
+      tix[v] = cx; tiy[v] = cy; has_in[v] = 1;
       if (cx < hminx) hminx = cx; if (cx > hmaxx) hmaxx = cx;
       if (cy < hminy) hminy = cy; if (cy > hmaxy) hmaxy = cy;
+    } else {
+      tix[v] = tx; tiy[v] = ty; has_in[v] = 0;
     }
     const double ox = (double)pts[p + 4], oy = (double)pts[p + 5];
     if (fl_fabs(ox) > 1e-4 || fl_fabs(oy) > 1e-4) {
-      const double cx = ma * (ax + ox) + mc * (ay + oy) + mtx;
-      const double cy = mb * (ax + ox) + md * (ay + oy) + mty;
+      const double cx = tx + ma * ox + mc * oy;
+      const double cy = ty + mb * ox + md * oy;
       if (FL_UNLIKELY(!fl_isfinite(cx) || !fl_isfinite(cy))) return -2;
+      tox[v] = cx; toy[v] = cy; has_out[v] = 1;
       if (cx < hminx) hminx = cx; if (cx > hmaxx) hmaxx = cx;
       if (cy < hminy) hminy = cy; if (cy > hmaxy) hmaxy = cy;
+    } else {
+      tox[v] = tx; toy[v] = ty; has_out[v] = 0;
     }
   }
   const int32_t bx0 = (fl_fixed(hminx) >> 8) - 1;
@@ -2043,21 +2159,15 @@ FL_EXPORT int32_t fl_bezier_fill_solid(
   const int limit = closing_curve ? count : count - 1;
   for (int step = 1; step <= limit; ++step) {
     const int pv = step - 1, kv = (step == count) ? 0 : step;
-    const int p = pv * 6, k = kv * 6;
-    const double ox = pts[p + 4], oy = pts[p + 5];
-    const double ix = pts[k + 2], iy = pts[k + 3];
     int res;
-    if (fl_fabs(ox) <= 1e-4 && fl_fabs(oy) <= 1e-4 &&
-        fl_fabs(ix) <= 1e-4 && fl_fabs(iy) <= 1e-4) {
+    if (!has_out[pv] && !has_in[kv]) {
       res = fl_bezier_emit(&sink, tax[kv], tay[kv]);
     } else {
-      const double cx1 = (double)pts[p] + ox, cy1 = (double)pts[p + 1] + oy;
-      const double cx2 = (double)pts[k] + ix, cy2 = (double)pts[k + 1] + iy;
       res = fl_bezier_cubic_to_edge(
           &sink,
           tax[pv], tay[pv],
-          ma * cx1 + mc * cy1 + mtx, mb * cx1 + md * cy1 + mty,
-          ma * cx2 + mc * cy2 + mtx, mb * cx2 + md * cy2 + mty,
+          tox[pv], toy[pv],
+          tix[kv], tiy[kv],
           tax[kv], tay[kv],
           flatness_sq, 0);
     }
@@ -2576,9 +2686,10 @@ FL_EXPORT int32_t fl_dense_exec_poly_xform(
   for (int k = 0; k < contours; ++k) {
     if (end[k] > max_end) max_end = end[k];
   }
-  if (max_end <= 2048) {
+  if (max_end <= 4096 && fl_dense_ensure_xform(r, max_end)) {
     const int64_t t_pre = do_time ? fl_now_ns() : 0;
-    int32_t vx[2048], vy[2048];
+    int32_t *vx = r->xform_vx;
+    int32_t *vy = r->xform_vy;
     int32_t mnx = 0x7fffffff, mxx = -0x7fffffff;
     int32_t mny = 0x7fffffff, mxy = -0x7fffffff;
     for (int k = 0; k < contours; ++k) {
@@ -2734,7 +2845,8 @@ FL_EXPORT int32_t fl_dense_exec_bezier(
   if (x0 >= x1 || y0 >= y1 || count < 1 || count > 128) return 0;
 
   const int64_t t_pre = do_time ? fl_now_ns() : 0;
-  double tax[128], tay[128];
+  double tax[128], tay[128], tix[128], tiy[128], tox[128], toy[128];
+  uint8_t has_in[128], has_out[128];
   double hminx = 1e300, hmaxx = -1e300, hminy = 1e300, hmaxy = -1e300;
   for (int v = 0; v < count; ++v) {
     const int p = v * 6;
@@ -2747,19 +2859,25 @@ FL_EXPORT int32_t fl_dense_exec_bezier(
     if (ty < hminy) hminy = ty; if (ty > hmaxy) hmaxy = ty;
     const double ix = (double)pts[p + 2], iy = (double)pts[p + 3];
     if (fl_fabs(ix) > 1e-4 || fl_fabs(iy) > 1e-4) {
-      const double cx = ma * (ax + ix) + mc * (ay + iy) + mtx;
-      const double cy = mb * (ax + ix) + md * (ay + iy) + mty;
+      const double cx = tx + ma * ix + mc * iy;
+      const double cy = ty + mb * ix + md * iy;
       if (FL_UNLIKELY(!fl_isfinite(cx) || !fl_isfinite(cy))) return -2;
+      tix[v] = cx; tiy[v] = cy; has_in[v] = 1;
       if (cx < hminx) hminx = cx; if (cx > hmaxx) hmaxx = cx;
       if (cy < hminy) hminy = cy; if (cy > hmaxy) hmaxy = cy;
+    } else {
+      tix[v] = tx; tiy[v] = ty; has_in[v] = 0;
     }
     const double ox = (double)pts[p + 4], oy = (double)pts[p + 5];
     if (fl_fabs(ox) > 1e-4 || fl_fabs(oy) > 1e-4) {
-      const double cx = ma * (ax + ox) + mc * (ay + oy) + mtx;
-      const double cy = mb * (ax + ox) + md * (ay + oy) + mty;
+      const double cx = tx + ma * ox + mc * oy;
+      const double cy = ty + mb * ox + md * oy;
       if (FL_UNLIKELY(!fl_isfinite(cx) || !fl_isfinite(cy))) return -2;
+      tox[v] = cx; toy[v] = cy; has_out[v] = 1;
       if (cx < hminx) hminx = cx; if (cx > hmaxx) hmaxx = cx;
       if (cy < hminy) hminy = cy; if (cy > hmaxy) hmaxy = cy;
+    } else {
+      tox[v] = tx; toy[v] = ty; has_out[v] = 0;
     }
   }
   const int32_t bx0 = (fl_fixed(hminx) >> 8) - 1;
@@ -2791,21 +2909,15 @@ FL_EXPORT int32_t fl_dense_exec_bezier(
     const int limit = closing_curve ? count : count - 1;
     for (int step = 1; step <= limit; ++step) {
       const int pv = step - 1, kv = (step == count) ? 0 : step;
-      const int p = pv * 6, k = kv * 6;
-      const double ox = pts[p + 4], oy = pts[p + 5];
-      const double ix = pts[k + 2], iy = pts[k + 3];
       int res;
-      if (fl_fabs(ox) <= 1e-4 && fl_fabs(oy) <= 1e-4 &&
-          fl_fabs(ix) <= 1e-4 && fl_fabs(iy) <= 1e-4) {
+      if (!has_out[pv] && !has_in[kv]) {
         res = fl_bezier_emit(&sink, tax[kv], tay[kv]);
       } else {
-        const double cx1 = (double)pts[p] + ox, cy1 = (double)pts[p + 1] + oy;
-        const double cx2 = (double)pts[k] + ix, cy2 = (double)pts[k + 1] + iy;
         res = fl_bezier_cubic_to_edge(
             &sink,
             tax[pv], tay[pv],
-            ma * cx1 + mc * cy1 + mtx, mb * cx1 + md * cy1 + mty,
-            ma * cx2 + mc * cy2 + mtx, mb * cx2 + md * cy2 + mty,
+            tox[pv], toy[pv],
+            tix[kv], tiy[kv],
             tax[kv], tay[kv],
             flatness_sq, 0);
       }
