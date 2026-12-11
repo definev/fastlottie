@@ -2,10 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:fastlottie/src/platform/simd_stub.dart'
-    if (dart.library.io) 'package:fastlottie/src/platform/simd_io.dart';
-import 'package:fastlottie/src/raster/raster_core.dart';
-import 'package:fastlottie/src/scene/options.dart';
+import 'package:fastlottie_core/fastlottie_core.dart';
+import 'package:fastvector/kernels.dart';
 
 /// Exports real animated sprite sheets directly from FastLottie's software
 /// rasterizer into `video/public/sprites/*.png` via ffmpeg.

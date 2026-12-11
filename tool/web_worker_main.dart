@@ -3,12 +3,10 @@ import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:typed_data';
 
-import 'package:fastlottie/src/platform/isolate_stub.dart';
-import 'package:fastlottie/src/platform/simd_wasm.dart';
-import 'package:fastlottie/src/scene/options.dart';
-import 'package:fastlottie/src/worker/raster_web_protocol.dart';
-import 'package:fastlottie/src/worker/raster_worker.dart';
-import 'package:fastlottie/src/worker/worker_messages.dart';
+import 'package:fastlottie_core/browser_worker.dart';
+import 'package:fastlottie_core/fastlottie_core.dart';
+import 'package:fastvector/kernels.dart' show isSimdSupported;
+import 'package:fastvector/wasm.dart';
 import 'package:web/web.dart' as web;
 
 @JS('self')

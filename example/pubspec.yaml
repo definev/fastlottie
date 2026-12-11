@@ -7,9 +7,10 @@ environment:
   sdk: ^3.14.0
   flutter: ">=3.50.0"
 
+resolution: workspace
+
 dependencies:
-  fastlottie:
-    path: ../
+  fastlottie: ^2.0.0
   flutter:
     sdk: flutter
   material_ui: ^1.11.1

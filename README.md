@@ -324,10 +324,10 @@ On Web, `FastLottieRasterCache` automatically starts dedicated Web Workers (**2*
 
 - Same-origin worker assets launch directly; cross-origin CDN worker assets automatically boot through a same-origin `importScripts` Blob shim (subject to browser CSP `worker-src blob:`), falling back inline if Web Workers are blocked or unavailable.
 - For direct main-thread software rendering in JavaScript builds, call `await ensureSimdReady();` after `WidgetsFlutterBinding.ensureInitialized()` to load the C Wasm kernels. Flutter `--wasm` keeps inline rasterization in Dart memory by default (pass `enableOnDartWasm: true` only to opt in; browser worker acceleration works independently).
-- Web builds use the bundled C Wasm kernels by default. Maintainers can regenerate `lib/src/wasm/fastlottie_simd.wasm` using Zig by running `dart run tool/build_wasm.dart`.
+- The vector Wasm asset ships in `fastvector_flutter`. The worker JavaScript ships in `fastlottie`.
 - For production Web deploys with long-lived asset caching, build with `flutter build web --web-content-hash` so Flutter automatically content-hashes `fastlottie_worker.js` and `fastlottie_simd.wasm`.
 
-Maintainers can test live Web Worker changes without modifying the committed bundle via `node tool/test_web_worker.cjs` (which compiles into a temp directory by default; pass `--bundled` to test the committed asset), and rebuild or verify the committed bundle for release with `dart run tool/build_web_worker.dart [--check]`. Use the same Dart SDK used to generate the bundle for a byte-for-byte comparison. The current bundle was built with Dart `3.15.0-219.0.dev`.
+Maintainers can run `node tool/test_web_worker.cjs` to test a worker compiled into a temporary directory, or pass `--bundled` to test the checked-in worker. For a release, run `dart run tool/build_wasm.dart --release` with Zig and `dart run tool/build_web_worker.dart --release`. Use `--output <path>` with either builder for development assets and `--check` with the worker builder to compare against a release bundle.
 
 ---
 
@@ -374,11 +374,42 @@ for the renderer's supported subset.
 
 ## Development
 
-Run static analysis and tests from the package root:
+The Dart Pub Workspace contains four packages and the Flutter showcase.
+
+| Package | Responsibility |
+| --- | --- |
+| [fastvector](packages/fastvector) | Pure-Dart vector commands, portable recording, CPU canvas and geometry, with optional C and Wasm kernels |
+| [fastlottie_core](packages/fastlottie_core) | Headless Lottie and TGS engine, software sessions, workers, network loading and frame codecs |
+| [fastvector_flutter](packages/fastvector_flutter) | Flutter Canvas, image conversion and Wasm asset loading |
+| [fastlottie](packages/fastlottie) | Flutter compositions, players, widgets and presentation caches |
+
+From the workspace root, resolve dependencies and analyze all members. Run tests from each package directory.
 
 ```sh
-flutter analyze
-flutter test
+flutter pub get
+dart analyze
+(cd packages/fastvector && dart test)
+(cd packages/fastlottie_core && dart test)
+(cd packages/fastvector_flutter && flutter test)
+(cd packages/fastlottie && flutter test)
+(cd example && flutter test)
+```
+
+A standalone Dart application can use `package:fastlottie_core/fastlottie_core.dart` to decode JSON or TGS and render without Flutter.
+
+```dart
+import 'package:fastlottie_core/fastlottie_core.dart';
+
+final scene = LottieScene.fromBytes(bytes);
+final session = LottieSoftwareSession(scene, pixelWidth: 128, pixelHeight: 128);
+try {
+  session.renderFrame(scene.start);
+  final bgra = session.copyBgraBytes();
+  // Consume the premultiplied BGRA8888 frame.
+} finally {
+  session.dispose();
+  scene.dispose();
+}
 ```
 
 ## License

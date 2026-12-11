@@ -1,11 +1,9 @@
 // ignore_for_file: avoid_print
 import 'dart:io';
 
-import 'package:fastlottie/decoding.dart';
-import 'package:fastlottie/src/platform/simd_stub.dart'
-    if (dart.library.ffi) 'package:fastlottie/src/platform/simd_io.dart';
-import 'package:fastlottie/src/raster/raster_core.dart';
-import 'package:fastlottie/src/scene/options.dart';
+import 'package:fastlottie_core/diagnostics.dart';
+import 'package:fastlottie_core/fastlottie_core.dart';
+import 'package:fastvector/kernels.dart';
 
 List<String> _discoverCorpus() {
   final results = <String>[];

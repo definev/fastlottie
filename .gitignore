@@ -31,6 +31,8 @@ migrate_working_dir/
 .flutter-plugins-dependencies
 /build/
 /example/build/
+/packages/*/build/
+/packages/*/coverage/
 /coverage/
 
 rlottie-master

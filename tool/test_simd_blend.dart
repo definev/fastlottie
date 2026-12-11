@@ -28,7 +28,7 @@ typedef DartFillSolidSpans = void Function(
 );
 
 void main() {
-  final dylibPath = File('build/libfastlottie_simd.dylib').absolute.path;
+  final dylibPath = File('build/libfastvector_simd.dylib').absolute.path;
   print('Loading $dylibPath...');
   final dylib = ffi.DynamicLibrary.open(dylibPath);
   final nativeFill = dylib

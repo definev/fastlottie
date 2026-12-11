@@ -2,11 +2,14 @@ import 'dart:io';
 
 Future<void> main(List<String> args) async {
   var check = false;
+  var release = false;
   String? outputPath;
   for (var i = 0; i < args.length; i++) {
     final arg = args[i];
     if (arg == '--check') {
       check = true;
+    } else if (arg == '--release') {
+      release = true;
     } else if (arg == '--output' || arg == '-o') {
       if (i + 1 >= args.length) {
         _printUsage();
@@ -20,7 +23,12 @@ Future<void> main(List<String> args) async {
       return;
     }
   }
-  if (check && outputPath != null) {
+  if ([
+        check,
+        release,
+        outputPath != null,
+      ].where((selected) => selected).length !=
+      1) {
     _printUsage();
     exitCode = 64;
     return;
@@ -28,7 +36,7 @@ Future<void> main(List<String> args) async {
 
   final root = Platform.script.resolve('../');
   final bundled = File.fromUri(
-    root.resolve('lib/src/wasm/fastlottie_worker.js'),
+    root.resolve('packages/fastlottie/lib/src/wasm/fastlottie_worker.js'),
   );
   final scratch = await Directory.systemTemp.createTemp('fastlottie-worker-');
   try {
@@ -54,7 +62,7 @@ Future<void> main(List<String> args) async {
       if (!bundled.existsSync() ||
           bundled.readAsStringSync() != generated.readAsStringSync()) {
         stderr.writeln(
-          'Bundled worker is stale. Run dart run tool/build_web_worker.dart.',
+          'Bundled worker is stale. Run dart run tool/build_web_worker.dart --release.',
         );
         exitCode = 1;
       }
@@ -62,7 +70,7 @@ Future<void> main(List<String> args) async {
       final target = File(outputPath);
       await target.parent.create(recursive: true);
       await generated.copy(target.path);
-    } else {
+    } else if (release) {
       await generated.copy(bundled.path);
     }
   } finally {
@@ -72,6 +80,6 @@ Future<void> main(List<String> args) async {
 
 void _printUsage() {
   stderr.writeln(
-    'Usage: dart run tool/build_web_worker.dart [--check | --output <path>]',
+    'Usage: dart run tool/build_web_worker.dart --check | --output <path> | --release',
   );
 }

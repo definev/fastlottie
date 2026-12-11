@@ -1,5 +1,5 @@
 // clang -O1 -g -fsanitize=address,undefined tool/test_geometry.c \
-//   native/fastlottie_geometry.c -lm -o /tmp/geometry-test && /tmp/geometry-test
+//   packages/fastvector/native/fastlottie_geometry.c -lm -o /tmp/geometry-test && /tmp/geometry-test
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

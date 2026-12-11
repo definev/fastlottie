@@ -1,5 +1,5 @@
 // Run: clang -O1 -g -fsanitize=address,undefined tool/test_coverage_borrowed.c \
-//   native/fastlottie_coverage.c -o /tmp/coverage-test && /tmp/coverage-test
+//   packages/fastvector/native/fastlottie_coverage.c -o /tmp/coverage-test && /tmp/coverage-test
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
