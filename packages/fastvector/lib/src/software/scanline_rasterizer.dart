@@ -1380,9 +1380,7 @@ final class FtScanlineRasterizer {
     var capWords = d.length;
     var spanCount = 0;
     var minX = 0x7FFFFFFF;
-    var minY = 0x7FFFFFFF;
     var maxX = 0;
-    var maxY = 0;
     var lastY = -1;
     var lastXEnd = -1;
     var lastPackedCov = -1;
@@ -1432,8 +1430,6 @@ final class FtScanlineRasterizer {
                 lastPackedCov = packedCov;
                 if (col < minX) minX = col;
                 if (cx > maxX) maxX = cx;
-                if (cy < minY) minY = cy;
-                if (cy + 1 > maxY) maxY = cy + 1;
               }
             }
           }
@@ -1463,8 +1459,6 @@ final class FtScanlineRasterizer {
               lastPackedCov = packedCov;
               if (cx < minX) minX = cx;
               if (lastXEnd > maxX) maxX = lastXEnd;
-              if (cy < minY) minY = cy;
-              if (cy + 1 > maxY) maxY = cy + 1;
             }
           }
           col = cx + 1;
@@ -1496,18 +1490,17 @@ final class FtScanlineRasterizer {
             lastPackedCov = packedCov;
             if (col < minX) minX = col;
             if (x1 > maxX) maxX = x1;
-            if (cy < minY) minY = cy;
-            if (cy + 1 > maxY) maxY = cy + 1;
           }
         }
       }
     }
+    // Emitted rows are sorted, so the endpoints give the exact Y extent.
     out
       ..spanCount = spanCount
       ..minX = minX
-      ..minY = minY
+      ..minY = spanCount == 0 ? 0x7FFFFFFF : RleSpans._row(d[0])
       ..maxX = maxX
-      ..maxY = maxY;
+      ..maxY = lastY + 1;
   }
 
   @pragma('vm:prefer-inline')

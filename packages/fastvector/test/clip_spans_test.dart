@@ -22,6 +22,24 @@ void _expectSame(RleSpans actual, RleSpans expected) {
 }
 
 void main() {
+  test('raster bounds exclude rows cancelled by the even-odd rule', () {
+    final raster = FtScanlineRasterizer(64);
+    final out = _spans();
+    const outer = Rect2D.fromLTWH(2, 1, 31, 40);
+    final path = DartVectorPath()
+      ..addRect(outer)
+      ..addRect(outer);
+    raster.rasterizePolyPath(path.flatten(), true, out, 0, 0, 64, 64);
+    _expectSame(out, _spans());
+    path.addRect(const Rect2D.fromLTWH(9, 15, 12, 3));
+    raster.rasterizePolyPath(path.flatten(), true, out, 0, 0, 64, 64);
+    final expected = _spans();
+    for (var row = 15; row < 18; row++) {
+      expected.addSpan(row, 9, 12, 256);
+    }
+    _expectSame(out, expected);
+  });
+
   test(
     'intersection matches per-pixel coverage across growth, gaps and reuse',
     () {
