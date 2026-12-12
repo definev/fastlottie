@@ -1,0 +1,26 @@
+name: fastvector_flutter
+description: Flutter Canvas and image adapters for fastvector.
+version: 2.0.0
+repository: https://github.com/definev/fastlottie
+issue_tracker: https://github.com/definev/fastlottie/issues
+
+environment:
+  sdk: ^3.14.0
+  flutter: ">=3.50.0"
+
+resolution: workspace
+
+dependencies:
+  fastvector: ^2.0.0
+  flutter:
+    sdk: flutter
+
+flutter:
+  assets:
+    - path: lib/src/wasm/fastlottie_simd.wasm
+      platforms: [web]
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0

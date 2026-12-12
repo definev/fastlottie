@@ -19,8 +19,8 @@ const bridge = `
   parentPort.on('message', data => self.onmessage({ data }));
 `;
 
-const WORKER_ASSET = 'lib/src/wasm/fastlottie_worker.js';
-const WASM_ASSET = 'lib/src/wasm/fastlottie_simd.wasm';
+const WORKER_ASSET = 'packages/fastlottie/lib/src/wasm/fastlottie_worker.js';
+const WASM_ASSET = 'packages/fastvector_flutter/lib/src/wasm/fastlottie_simd.wasm';
 
 function startWorker(asset) {
   const worker = new Worker(bridge, { eval: true, workerData: asset });

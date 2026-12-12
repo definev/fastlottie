@@ -14,8 +14,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
-const WORKER_ASSET = path.resolve('lib/src/wasm/fastlottie_worker.js');
-const WASM_ASSET = path.resolve('lib/src/wasm/fastlottie_simd.wasm');
+const WORKER_ASSET = path.resolve('packages/fastlottie/lib/src/wasm/fastlottie_worker.js');
+const WASM_ASSET = path.resolve('packages/fastvector_flutter/lib/src/wasm/fastlottie_simd.wasm');
 
 const WIDTH = 256;
 const HEIGHT = 256;

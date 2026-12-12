@@ -4,15 +4,9 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:fastlottie/decoding.dart';
-import 'package:fastlottie/src/cache/bitstream_cache.dart';
-import 'package:fastlottie/src/cache/lz4.dart';
-import 'package:fastlottie/src/platform/geometry_kernel_stub.dart'
-    if (dart.library.ffi) 'package:fastlottie/src/platform/geometry_kernel_io.dart';
-import 'package:fastlottie/src/platform/simd_stub.dart'
-    if (dart.library.ffi) 'package:fastlottie/src/platform/simd_io.dart';
-import 'package:fastlottie/src/raster/raster_core.dart';
-import 'package:fastlottie/src/scene/options.dart';
+import 'package:fastlottie_core/cache.dart';
+import 'package:fastlottie_core/fastlottie_core.dart';
+import 'package:fastvector/kernels.dart';
 
 const _useNativeBezierFlag = bool.fromEnvironment(
   'FASTLOTTIE_NATIVE_BEZIER',

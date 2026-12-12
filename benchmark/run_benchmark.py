@@ -360,7 +360,7 @@ def format_report(data: dict) -> str:
     lines.append(f"- **Thiết bị:** {hw['cpu']} ({hw['cores']} cores, {hw['ram_gb']} GB RAM)")
     lines.append(f"- **Hệ điều hành:** {hw['os']} ({hw['machine']})")
     lines.append(f"- **Thời điểm đo:** {hw['timestamp']}")
-    lines.append(f"- **fastlottie (Dart SDK AOT):** `{runs['fastlottie_ffi_1t'].get('dart_version', '').splitlines()[0]}` + `libfastlottie_simd.dylib` (`-O3`, NEON)")
+    lines.append(f"- **fastlottie (Dart SDK AOT):** `{runs['fastlottie_ffi_1t'].get('dart_version', '').splitlines()[0]}` + `libfastvector_simd.dylib` (`-O3`, NEON)")
     lines.append(f"- **ThorVG (upstream HEAD):** v{runs['thorvg_1t'].get('version', '?')}, commit `{builds['thorvg']['git']['commit']}` ({builds['thorvg']['git']['date']}), Meson Release `-O3`, `simd=true` (NEON), `engines=cpu`, `loaders=lottie`")
     if rltg:
         rl_git = builds.get("rlottie_telegram", {}).get("git", {})
@@ -498,7 +498,7 @@ def format_report(data: dict) -> str:
     if dc.get("status") == "ok":
         lines.append(f"- **Kích thước binary `dartc`:** {dc.get('binary_bytes', 0) / (1024*1024):.2f} MiB (so với {builds.get('fastlottie_aot', {}).get('bundle_bytes', 0)/(1024*1024):.2f} MiB của Dart SDK AOT)")
         if "fastlottie_dartc_ffi_1t" in runs:
-            lines.append("- **Hỗ trợ FFI:** **CÓ** (`is_simd_supported: true` khi nạp `libfastlottie_simd.dylib` qua `DYLD_INSERT_LIBRARIES`)!\n")
+            lines.append("- **Hỗ trợ FFI:** **CÓ** (`is_simd_supported: true` khi nạp `libfastvector_simd.dylib` qua `DYLD_INSERT_LIBRARIES`)!\n")
             lines.append("| Kích thước | `FL SDK AOT + FFI` (µs) | `FL dartc + FFI` (µs) | `dartc FFI` vs `SDK FFI` | `FL dartc FFI` vs `ThorVG 1T` | `FL SDK Pure` (µs) | `FL dartc Pure` (µs) |")
             lines.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
             dc_ffi = runs["fastlottie_dartc_ffi_1t"]["fixtures"]
@@ -619,7 +619,7 @@ def main():
             dartc_bin = None
         builds = {
             "thorvg": {"git": git_info(SRC_DIR / "thorvg"), "binary_bytes": tvg_bin.stat().st_size},
-            "fastlottie_aot": {"binary_bytes": fl_bin.stat().st_size, "bundle_bytes": fl_bin.stat().st_size + (BUILD_DIR / "fastlottie_cli" / "bundle" / "lib" / "libfastlottie_simd.dylib").stat().st_size},
+            "fastlottie_aot": {"binary_bytes": fl_bin.stat().st_size, "bundle_bytes": fl_bin.stat().st_size + sum(path.stat().st_size for path in (fl_bin.parent.parent / "lib").iterdir() if path.is_file())},
             "dartc": {"status": "ok" if dartc_bin else "skipped", "binary_bytes": dartc_bin.stat().st_size if dartc_bin else 0},
         }
 
@@ -683,7 +683,7 @@ def main():
         [fl_bin, *common_args, "--mode=dart", "--retain-coverage=0"],
     )
     if dartc_bin is not None:
-        dylib_path = BUILD_DIR / "fastlottie_cli" / "bundle" / "lib" / "libfastlottie_simd.dylib"
+        dylib_path = BUILD_DIR / "fastlottie_cli" / "bundle" / "lib" / "libfastvector_simd.dylib"
         dartc_ffi_dump = DUMPS_DIR / "dartc_ffi"
         dartc_ffi_dump.mkdir(parents=True, exist_ok=True)
         try:

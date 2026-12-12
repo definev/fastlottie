@@ -1,6 +1,6 @@
 // Standalone cache codec stress test. Run with ASan and UBSan:
 // clang -O1 -g -fsanitize=address,undefined tool/test_cache_codec.c \
-//   native/fastlottie_cache.c -o /tmp/fastlottie-cache-test
+//   packages/fastlottie_core/native/fastlottie_cache.c -o /tmp/fastlottie-cache-test
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>

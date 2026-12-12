@@ -9,10 +9,8 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:fastlottie/src/platform/simd_stub.dart'
-    if (dart.library.ffi) 'package:fastlottie/src/platform/simd_io.dart';
-import 'package:fastlottie/src/raster/raster_core.dart';
-import 'package:fastlottie/src/scene/options.dart';
+import 'package:fastlottie_core/fastlottie_core.dart';
+import 'package:fastvector/kernels.dart';
 
 final class _FixtureEntry {
   const _FixtureEntry({

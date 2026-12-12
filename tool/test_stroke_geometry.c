@@ -1,5 +1,5 @@
 // clang -O1 -g -fsanitize=address,undefined tool/test_stroke_geometry.c \
-//   native/fastlottie_geometry.c -lm -o /tmp/stroke-test && /tmp/stroke-test
+//   packages/fastvector/native/fastlottie_geometry.c -lm -o /tmp/stroke-test && /tmp/stroke-test
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

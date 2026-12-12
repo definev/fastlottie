@@ -2,11 +2,11 @@ import 'dart:io';
 
 const _wasmFileName = 'fastlottie_simd.wasm';
 const _wasmSources = [
-  'native/fastlottie_coverage.c',
-  'native/fastlottie_simd.c',
+  'packages/fastvector/native/fastlottie_coverage.c',
+  'packages/fastvector/native/fastlottie_simd.c',
 ];
 
-// Match the browser bindings in lib/src/platform/simd_wasm.dart. Exporting
+// Match the browser bindings in packages/fastvector/lib/src/platform/simd_wasm.dart. Exporting
 // the whole C library keeps unused native entry points and their code alive.
 const _wasmExports = [
   'malloc',
@@ -60,15 +60,37 @@ Future<void> _compileWasm(Uri zig, List<Uri> sources, Uri output) async {
   }
 }
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
+  if (args.length != 1 && !(args.length == 2 && args.first == '--output')) {
+    _printUsage();
+    return;
+  }
+  final Uri output;
+  if (args.first == '--release') {
+    output = Platform.script.resolve(
+      '../packages/fastvector_flutter/lib/src/wasm/$_wasmFileName',
+    );
+  } else if (args.first == '--output') {
+    output = File(args.last).absolute.uri;
+  } else {
+    _printUsage();
+    return;
+  }
+
   final zig = _findZig();
   if (zig == null) {
-    stderr.writeln('Zig is required to regenerate the prebuilt Wasm asset.');
+    stderr.writeln('Zig is required to build the Wasm kernels.');
     exitCode = 1;
     return;
   }
   final root = Platform.script.resolve('../');
-  final output = root.resolve('lib/src/wasm/$_wasmFileName');
   await _compileWasm(zig, _wasmSources.map(root.resolve).toList(), output);
   stdout.writeln('Generated ${output.toFilePath()}');
+}
+
+void _printUsage() {
+  stderr.writeln(
+    'Usage: dart run tool/build_wasm.dart --output <path> | --release',
+  );
+  exitCode = 64;
 }
