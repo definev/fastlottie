@@ -1,0 +1,194 @@
+// CPU-only TGS compatibility audit and multi-scene playback benchmark.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:fastlottie_core/fastlottie_core.dart';
+import 'package:fastvector/fastvector.dart';
+
+int _hash(Uint32List pixels, int hash) {
+  for (final pixel in pixels) {
+    hash = ((hash ^ pixel) * 0x01000193) & 0xffffffff;
+  }
+  return hash;
+}
+
+const _seed = 0x811c9dc5;
+
+void _audit(Directory root, int size) {
+  final paths =
+      root
+          .listSync(recursive: true, followLinks: false)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.tgs'))
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
+  if (paths.isEmpty) throw StateError('No TGS files in ${root.path}');
+  final rows = <Map<String, Object>>[];
+  var errors = 0;
+  for (final file in paths) {
+    final row = <String, Object>{
+      'path': file.path
+          .substring(root.path.length)
+          .replaceAll('\\', '/')
+          .replaceFirst(RegExp(r'^/+'), ''),
+      'bytes': file.lengthSync(),
+    };
+    rows.add(row);
+    LottieScene? scene;
+    LottieSoftwareSession? session;
+    try {
+      scene = LottieScene.fromBytes(file.readAsBytesSync());
+      final n = math.max(1, (scene.end - scene.start).ceil());
+      final offsets = [0, n ~/ 2, n - 1, n ~/ 4, 0];
+      session = LottieSoftwareSession(
+        scene,
+        pixelWidth: size,
+        pixelHeight: size,
+      );
+      final hashes = <int>[];
+      var visible = false;
+      for (final offset in offsets) {
+        final pixels = session.renderFrame(scene.start + offset);
+        hashes.add(_hash(pixels, _seed));
+        visible |= pixels.any((p) => p != 0);
+      }
+      if (hashes.first != hashes.last) {
+        throw const FormatException('Loop mismatch');
+      }
+      row.addAll({
+        'frames': n,
+        'commands': scene.commands,
+        'hashes': hashes,
+        'visible': visible,
+      });
+    } on UnsupportedLottieException catch (e) {
+      row['unsupported'] = e.message;
+    } on Exception catch (e) {
+      row['error'] = e.toString();
+      errors++;
+    } finally {
+      session?.dispose();
+      scene?.dispose();
+    }
+  }
+  stdout.writeln(
+    jsonEncode({'size': size, 'native': isSimdSupported, 'assets': rows}),
+  );
+  if (errors > 0) exitCode = 1;
+}
+
+void _play(List<File> files, int size, int ticks, bool shared) {
+  if (files.isEmpty) throw ArgumentError('Supply at least one TGS path');
+  final scenes = <LottieScene>[];
+  final workspaces = <RasterWorkspace>[];
+  final outputs = <NativePixelBuffer>[];
+  final frames = <int>[];
+  final watch = Stopwatch();
+  try {
+    for (final file in files) {
+      final scene = LottieScene.fromBytes(file.readAsBytesSync());
+      scenes.add(scene);
+      frames.add(math.max(1, (scene.end - scene.start).ceil()));
+      if (!shared || workspaces.isEmpty) {
+        workspaces.add(
+          RasterWorkspace(initialHeight: size, temporalReuseDst: !shared),
+        );
+      }
+      outputs.add(NativePixelBuffer(size * size));
+    }
+    double draw(int tick) {
+      watch
+        ..reset()
+        ..start();
+      for (var i = 0; i < scenes.length; i++) {
+        final scene = scenes[i];
+        renderSceneSoftware(
+          scene,
+          scene.start + (tick + 13 * i) % frames[i],
+          outputs[i],
+          size,
+          size,
+          workspaces[shared ? 0 : i],
+        );
+      }
+      watch.stop();
+      return watch.elapsedTicks * 1e6 / watch.frequency;
+    }
+
+    final first = draw(0);
+    for (var t = 1; t <= 16; t++) {
+      draw(t);
+    }
+    final samples = <double>[];
+    var hash = _seed;
+    for (var t = 0; t < ticks; t++) {
+      samples.add(draw(t + 17));
+      for (final output in outputs) {
+        hash = _hash(output.typedList, hash);
+      }
+    }
+    samples.sort();
+    double percentile(double p) => samples[(p * ticks).ceil() - 1];
+    stdout.writeln(
+      jsonEncode({
+        'dart': Platform.version,
+        'native': isSimdSupported,
+        'shared': shared,
+        'files': [for (final file in files) file.path],
+        'size': size,
+        'ticks': ticks,
+        'checksum': hash,
+        'firstUs': first,
+        'p50Us': percentile(.5),
+        'p95Us': percentile(.95),
+        'outputBytes': files.length * size * size * 4,
+        'coverageBytes': workspaces.fold<int>(
+          0,
+          (a, w) => a + w.retainedCoverageBytes,
+        ),
+        'scratchPixelBytes': workspaces.fold<int>(
+          0,
+          (a, w) => a + w.scratchPixelBytes,
+        ),
+        'rssBytes': ProcessInfo.currentRss,
+        'maxRssBytes': ProcessInfo.maxRss,
+      }),
+    );
+  } finally {
+    for (final w in workspaces) {
+      w.dispose();
+    }
+    for (final b in outputs) {
+      b.dispose();
+    }
+    for (final s in scenes) {
+      s.dispose();
+    }
+  }
+}
+
+void main(List<String> args) {
+  if (args.length < 3) {
+    throw ArgumentError('audit SIZE DIR or resident|shared SIZE TICKS FILE...');
+  }
+  final size = int.parse(args[1]);
+  RangeError.checkValueInInterval(size, 1, 2048);
+  switch (args.first) {
+    case 'audit':
+      _audit(Directory(args[2]), size);
+    case 'resident':
+    case 'shared':
+      final ticks = int.parse(args[2]);
+      if (ticks <= 0) throw ArgumentError('Expected positive ticks');
+      _play(
+        args.skip(3).map(File.new).toList(),
+        size,
+        ticks,
+        args.first == 'shared',
+      );
+    default:
+      throw ArgumentError('Unknown workload ${args.first}');
+  }
+}
