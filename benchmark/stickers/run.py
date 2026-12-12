@@ -47,12 +47,18 @@ def checks(data):
             for r in data["playback"]]
 
 
+def walk_checks(data):
+    return [(r["files"], r["size"], r["ticks"], r["checksum"]) for r in data["walk"]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--sizes", type=int, nargs="+", default=[64, 128])
     parser.add_argument("--counts", type=int, nargs="+", default=[16, 30])
     parser.add_argument("--ticks", type=int, default=120)
+    parser.add_argument("--walk", action="store_true",
+                        help="Also time a flat scene walk without rasterization")
     parser.add_argument("--output", type=Path, default=BUILD / "results.json")
     parser.add_argument("--baseline", type=Path, help="Fail on changed audit or playback results")
     args = parser.parse_args()
@@ -76,6 +82,8 @@ def main():
         return json.loads(proc.stdout)
 
     report = {"audit": [], "playback": []}
+    if args.walk:
+        report["walk"] = []
     failures = []
     for size in args.sizes:
         audit = run("audit", size, ".", audit=True)
@@ -101,6 +109,11 @@ def main():
                       f'p95 {row["p95Us"]:8.1f} µs peak RSS {row["maxRssBytes"]/2**20:5.1f} MiB')
             if report["playback"][-1]["checksum"] != report["playback"][-2]["checksum"]:
                 failures.append(f"Playback mismatch at {size}px with {count} stickers")
+            if args.walk:
+                row = run("walk", size, args.ticks, *files)
+                report["walk"].append(row)
+                print(f'{size:4} {count:3} walk     p50 {row["p50Us"]:8.1f} µs '
+                      f'p95 {row["p95Us"]:8.1f} µs')
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     if failures:
@@ -111,6 +124,8 @@ def main():
             raise SystemExit("Corpus or audit results changed")
         if checks(baseline) != checks(report):
             raise SystemExit("Playback groups or pixels changed")
+        if args.walk and "walk" in baseline and walk_checks(baseline) != walk_checks(report):
+            raise SystemExit("Scene walk groups or results changed")
 
 
 if __name__ == "__main__":

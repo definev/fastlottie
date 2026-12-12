@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:fastlottie_core/diagnostics.dart' show debugWalkFlatSceneOnly;
 import 'package:fastlottie_core/fastlottie_core.dart';
 import 'package:fastvector/fastvector.dart';
 
@@ -77,6 +78,64 @@ void _audit(Directory root, int size) {
     jsonEncode({'size': size, 'native': isSimdSupported, 'assets': rows}),
   );
   if (errors > 0) exitCode = 1;
+}
+
+// Run in its own process so the dry run cannot warm playback state.
+void _walk(List<File> files, int size, int ticks) {
+  if (files.isEmpty) throw ArgumentError('Supply at least one TGS path');
+  final scenes = <LottieScene>[];
+  final frames = <int>[];
+  final ws = RasterWorkspace(initialHeight: size);
+  final watch = Stopwatch();
+  final samples = Int64List(ticks);
+  var checksum = _seed;
+  try {
+    for (final file in files) {
+      final scene = LottieScene.fromBytes(file.readAsBytesSync());
+      scenes.add(scene);
+      frames.add(math.max(1, (scene.end - scene.start).ceil()));
+    }
+    final sums = Float64List(scenes.length);
+    final bits = Uint32List.view(sums.buffer);
+    for (var tick = 0; tick < ticks + 17; tick++) {
+      watch
+        ..reset()
+        ..start();
+      for (var i = 0; i < scenes.length; i++) {
+        final scene = scenes[i];
+        sums[i] = debugWalkFlatSceneOnly(
+          scene,
+          scene.start + (tick + 13 * i) % frames[i],
+          size,
+          size,
+          ws,
+        );
+      }
+      watch.stop();
+      if (tick < 17) continue;
+      samples[tick - 17] = watch.elapsedTicks;
+      checksum = _hash(bits, checksum);
+    }
+    samples.sort();
+    double percentile(double p) =>
+        samples[(p * ticks).ceil() - 1] * 1e6 / watch.frequency;
+    stdout.writeln(
+      jsonEncode({
+        'files': [for (final file in files) file.path],
+        'size': size,
+        'ticks': ticks,
+        'checksum': checksum,
+        'p50Us': percentile(.5),
+        'p95Us': percentile(.95),
+        'maxRssBytes': ProcessInfo.maxRss,
+      }),
+    );
+  } finally {
+    ws.dispose();
+    for (final scene in scenes) {
+      scene.dispose();
+    }
+  }
 }
 
 void _play(List<File> files, int size, int ticks, bool shared) {
@@ -175,7 +234,9 @@ void _play(List<File> files, int size, int ticks, bool shared) {
 
 void main(List<String> args) {
   if (args.length < 3) {
-    throw ArgumentError('audit SIZE DIR or resident|shared SIZE TICKS FILE...');
+    throw ArgumentError(
+      'audit SIZE DIR or resident|shared|walk SIZE TICKS FILE...',
+    );
   }
   final size = int.parse(args[1]);
   RangeError.checkValueInInterval(size, 1, 2048);
@@ -184,14 +245,15 @@ void main(List<String> args) {
       _audit(Directory(args[2]), size);
     case 'resident':
     case 'shared':
+    case 'walk':
       final ticks = int.parse(args[2]);
       if (ticks <= 0) throw ArgumentError('Expected positive ticks');
-      _play(
-        args.skip(3).map(File.new).toList(),
-        size,
-        ticks,
-        args.first == 'shared',
-      );
+      final files = args.skip(3).map(File.new).toList();
+      if (args.first == 'walk') {
+        _walk(files, size, ticks);
+      } else {
+        _play(files, size, ticks, args.first == 'shared');
+      }
     default:
       throw ArgumentError('Unknown workload ${args.first}');
   }
