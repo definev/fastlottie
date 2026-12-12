@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data' show Uint16List;
 
 import 'package:fastlottie_core/fastlottie_core.dart';
 import 'package:flutter/foundation.dart';
@@ -219,6 +221,10 @@ class FastLottieComposition {
   final bool isStatic;
   final RasterScene _template;
   RasterScene? _preparedScene;
+
+  // Only explicit preparation and oversized picture loops need dense slots.
+  // Ordinary vector draws can look up one source sample on the template.
+  late final _FrameSlots _frameSlots = _FrameSlots(this);
   // The compiler can normalize the JSON it consumes. Keep the original input
   // for independent compilation in a Web Worker, compressed for TGS files.
   final Uint8List? _workerSource;
@@ -268,9 +274,48 @@ class FastLottieComposition {
   }
 }
 
+// Slots are shared by players of this composition. Keep the identity mapping
+// implicit for animations where every source sample changes.
+final class _FrameSlots {
+  _FrameSlots(FastLottieComposition composition) {
+    final frames = composition.quantizedFrameCount;
+    if (composition.isStatic) {
+      count = 1;
+      return;
+    }
+    var next = 1;
+    for (var i = 1; i < frames; i++) {
+      if (composition.canonicalFrame(i) == i) {
+        next++;
+      } else if (_slots == null) {
+        final slots = _slots = Uint16List(frames);
+        for (var j = 0; j < i; j++) {
+          slots[j] = j;
+        }
+      }
+      _slots?[i] = next - 1;
+    }
+    count = next;
+  }
+
+  late final int count;
+  Uint16List? _slots;
+
+  int slot(int index) => count == 1 ? 0 : _slots?[index] ?? index;
+}
+
 // The player and worker pool use distinct scene ownership paths.
 extension CompositionPlayback on FastLottieComposition {
   RasterScene get sceneTemplate => _template;
+  // Playback clamps before quantizing. A 10.5-frame span ends at 9.5,
+  // so only integer samples 0 through 9 can be displayed.
+  double get lastRelativeFrame => math.max(0.0, endFrame - startFrame - 1);
+  int quantizeFrame(double relative) => (relative + 1e-7).floor();
+  int get quantizedFrameCount => quantizeFrame(lastRelativeFrame) + 1;
+  int canonicalFrame(int index) =>
+      _template.canonicalSourceFrame(index, frameCount);
+  int get retainedFrameCount => _frameSlots.count;
+  int frameSlot(int index) => _frameSlots.slot(index);
   Uint8List? get workerSource => _workerSource;
 
   RasterScene takeScene() => _takeScene();

@@ -489,7 +489,11 @@ void main() {
   });
 
   test('FastLottieCache.unbounded retains more than default 120 frames without eviction', () async {
+    // Extend the rotation and layer too. A longer composition alone adds
+    // 120 identical blank frames that legitimately share one picture.
     final json = fixture('icon')..['op'] = 180;
+    final layer = json['layers'][0]..['op'] = 180;
+    layer['shapes'][0]['it'].last['r']['k'].last['t'] = 180;
     final comp = FastLottieComposition.fromJson(json);
     final player = FastLottiePlayer(
       comp,
