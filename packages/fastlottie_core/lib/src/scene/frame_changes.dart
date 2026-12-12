@@ -84,7 +84,11 @@ final class _FrameChanges {
         clock.track(fill.opacity, first, end);
       }
       final group = layer.group;
-      if (group != null) clock.group(group, first, end);
+      if (group != null) {
+        // A new layer may expose the same sources over a different interval.
+        clock._visitedTrims = null;
+        clock.group(group, first, end);
+      }
       final child = layer.child;
       if (child == null || _firstUnknown >= end) continue;
       if (layer.timeRemap != null) {
@@ -115,6 +119,7 @@ final class _SampleClock {
   _SampleClock(this.changes, this.offset, this.direction);
   final _FrameChanges changes;
   final int offset, direction;
+  Set<_Trim>? _visitedTrims;
 
   // First sample at or beyond a threshold (strictly below when reversed).
   int crossing(double time) {
@@ -231,6 +236,9 @@ final class _SampleClock {
         }
       case _TrimPart():
         final trim = s.trim;
+        // All parts depend on the same tracks and inputs. Walking the inputs
+        // once per part multiplies the work at every nested trim.
+        if (!(_visitedTrims ??= Set<_Trim>.identity()).add(trim)) return;
         track(trim.start, lo, hi);
         track(trim.end, lo, hi);
         track(trim.offset, lo, hi);
