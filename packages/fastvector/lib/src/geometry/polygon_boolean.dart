@@ -33,7 +33,13 @@ final class PolygonBooleanScratch {
   final _vxList = <double>[];
   final _vyList = <double>[];
   final _vRankList = <double>[];
-  final _grid = <int, List<int>>{};
+
+  // Store one-based IDs in linear-probed tables. A zero slot ends a
+  // search. No deletion occurs during a solve, preserving insertion order
+  // even when several vertices in the same grid cell are near a query.
+  Int32List _grid = Int32List(0);
+  Int32List _gridKeys = Int32List(0);
+  Int32List _edgeMap = Int32List(0);
 
   final _eu = <int>[];
   final _ev = <int>[];
@@ -45,13 +51,11 @@ final class PolygonBooleanScratch {
   final _qY = <int>[];
   final _xAct = <int>[];
   final _yAct = <int>[];
-  final _edgeMap = <int, List<int>>{};
 
   // Directed kept half-edges for ring chaining.
   final _hu = <int>[];
   final _hv = <int>[];
   final _hVisited = <bool>[];
-  final _outAdj = <List<int>>[];
   final _ringVerts = <int>[];
   final _allRingVerts = <int>[];
   final _ringStart = <int>[];
@@ -61,6 +65,28 @@ final class PolygonBooleanScratch {
   final _ringMinX = <double>[];
   final _ringMinY = <double>[];
   final _ringOrder = <int>[];
+
+  void _prepareTables(int edges, int splits) {
+    // Each input edge emits at most two endpoints and one vertex per
+    // split, and at most one elementary segment plus one per split.
+    final vertices = 2 * edges + splits;
+    final segments = edges + splits;
+    _grid = _resetTable(_grid, vertices);
+    _edgeMap = _resetTable(_edgeMap, segments);
+    if (_gridKeys.length != _grid.length ~/ 2) {
+      _gridKeys = Int32List(_grid.length ~/ 2);
+    }
+  }
+
+  static Int32List _resetTable(Int32List table, int entries) {
+    final capacity = 1 << ((2 * entries - 1).bitLength);
+    if (table.length < capacity ||
+        (table.length > 4 * _softEdgeCap && table.length > 4 * capacity)) {
+      return Int32List(capacity);
+    }
+    table.fillRange(0, table.length, 0);
+    return table;
+  }
 
   void _ensureEdgeCapacity(int n) {
     if (_ax.length >= n) return;
@@ -86,7 +112,11 @@ final class PolygonBooleanScratch {
     _vxList.clear();
     _vyList.clear();
     _vRankList.clear();
-    _grid.clear();
+    if (aggressive || _grid.length > 4 * _softEdgeCap) {
+      _grid = Int32List(0);
+      _gridKeys = Int32List(0);
+      _edgeMap = Int32List(0);
+    }
     _eu.clear();
     _ev.clear();
     _ewSubj.clear();
@@ -97,7 +127,7 @@ final class PolygonBooleanScratch {
     _qY.clear();
     _xAct.clear();
     _yAct.clear();
-    _edgeMap.clear();
+
     _hu.clear();
     _hv.clear();
     _hVisited.clear();
@@ -124,13 +154,6 @@ final class PolygonBooleanScratch {
       _splitT.clear();
     } else {
       for (final list in _splitT) {
-        list.clear();
-      }
-    }
-    if (aggressive || _outAdj.length > _softEdgeCap) {
-      _outAdj.clear();
-    } else {
-      for (final list in _outAdj) {
         list.clear();
       }
     }
@@ -464,7 +487,10 @@ bool _solvePlanarBoolean(
   final vxList = s._vxList..clear();
   final vyList = s._vyList..clear();
   final vRankList = s._vRankList..clear();
-  final grid = s._grid..clear();
+  s._prepareTables(edgeCount, splitOps);
+  final grid = s._grid;
+  final gridKeys = s._gridKeys;
+  final mask = grid.length - 1;
   const invCell = 1.0 / PolygonBooleanScratch._snapEps;
   const snapSq =
       PolygonBooleanScratch._snapEps * PolygonBooleanScratch._snapEps;
@@ -472,15 +498,22 @@ bool _solvePlanarBoolean(
   int internVertex(double x, double y, double originRank) {
     final gx = (x * invCell).round();
     final gy = (y * invCell).round();
+    // Hash each coordinate once across the nine neighboring cells.
+    // Visit in the original X-major order to break snap ties consistently.
+    final y0 = _axisHash(gy - 1, 19349663);
+    final y1 = _axisHash(gy, 19349663);
+    final y2 = _axisHash(gy + 1, 19349663);
+    var homeKey = 0;
     for (var ox = -1; ox <= 1; ox++) {
-      final cx = gx + ox;
+      final xKey = _axisHash(gx + ox, 73856093);
+      if (ox == 0) homeKey = xKey ^ y1;
       for (var oy = -1; oy <= 1; oy++) {
-        final cy = gy + oy;
-        final key = _hashGridPair(cx, cy);
-        final bucket = grid[key];
-        if (bucket == null) continue;
-        for (var bi = 0; bi < bucket.length; bi++) {
-          final vid = bucket[bi];
+        final key = xKey ^ (oy == 0 ? y1 : (oy < 0 ? y0 : y2));
+        var slot = (key ^ (key >>> 16)) & mask;
+        while (grid[slot] != 0) {
+          final vid = grid[slot] - 1;
+          slot = (slot + 1) & mask;
+          if (gridKeys[vid] != key) continue;
           final dx = vxList[vid] - x, dy = vyList[vid] - y;
           if (dx * dx + dy * dy <= snapSq) {
             if (originRank < vRankList[vid]) {
@@ -495,8 +528,12 @@ bool _solvePlanarBoolean(
     vxList.add(x);
     vyList.add(y);
     vRankList.add(originRank);
-    final homeKey = _hashGridPair(gx, gy);
-    (grid[homeKey] ??= <int>[]).add(vid);
+    gridKeys[vid] = homeKey;
+    var slot = (homeKey ^ (homeKey >>> 16)) & mask;
+    while (grid[slot] != 0) {
+      slot = (slot + 1) & mask;
+    }
+    grid[slot] = vid + 1;
     return vid;
   }
 
@@ -504,7 +541,7 @@ bool _solvePlanarBoolean(
   final ev = s._ev..clear();
   final ewSubj = s._ewSubj..clear();
   final ewClip = s._ewClip..clear();
-  final edgeMap = s._edgeMap..clear();
+  final edgeMap = s._edgeMap;
 
   for (var i = 0; i < edgeCount; i++) {
     final ax = s._ax[i], ay = s._ay[i], bx = s._bx[i], by = s._by[i];
@@ -620,20 +657,10 @@ bool _solvePlanarBoolean(
   final hu = s._hu..clear();
   final hv = s._hv..clear();
   final hVisited = s._hVisited..clear();
-  final outAdj = s._outAdj;
-  while (outAdj.length < vxList.length) {
-    outAdj.add(<int>[]);
-  }
-  for (var i = 0; i < vxList.length; i++) {
-    outAdj[i].clear();
-  }
-
   void addDirectedEdge(int u, int v) {
-    final hi = hu.length;
     hu.add(u);
     hv.add(v);
     hVisited.add(false);
-    outAdj[u].add(hi);
   }
 
   // Sweep active X intervals with monotonically non-decreasing mx.
@@ -752,6 +779,15 @@ bool _solvePlanarBoolean(
   // choosing minimal right-interior wedge turn at pinch junctions, then sort
   // rings by (minY, minX) so outer contours deterministically precede holes.
   final halfCount = hu.length;
+  // The lookup tables are dead after classification. Reuse their storage
+  // for adjacency: at most one kept half-edge per elementary segment.
+  // Prepending in reverse preserves the original tie order at pinches.
+  final first = grid..fillRange(0, vxList.length, -1);
+  final next = edgeMap;
+  for (var i = halfCount - 1; i >= 0; i--) {
+    next[i] = first[hu[i]];
+    first[hu[i]] = i;
+  }
   final ringVerts = s._ringVerts;
   final allRingVerts = s._allRingVerts..clear();
   final ringStart = s._ringStart..clear();
@@ -778,11 +814,9 @@ bool _solvePlanarBoolean(
         closedRing = true;
         break;
       }
-      final candidates = outAdj[v];
       var nextEdge = -1;
       var unvisitedCount = 0;
-      for (var ci = 0; ci < candidates.length; ci++) {
-        final cand = candidates[ci];
+      for (var cand = first[v]; cand != -1; cand = next[cand]) {
         if (!hVisited[cand]) {
           unvisitedCount++;
           nextEdge = cand;
@@ -797,8 +831,7 @@ bool _solvePlanarBoolean(
           vxList[u] - vxList[v],
         );
         var bestSweep = double.infinity;
-        for (var ci = 0; ci < candidates.length; ci++) {
-          final cand = candidates[ci];
+        for (var cand = first[v]; cand != -1; cand = next[cand]) {
           if (hVisited[cand]) continue;
           final w = hv[cand];
           final outAngle = math.atan2(
@@ -890,10 +923,9 @@ int _mul32Hash(int a, int b) {
 }
 
 @pragma('vm:prefer-inline')
-int _hashGridPair(int gx, int gy) {
-  final ax = (gx & 0xFFFFFFFF) ^ ((gx ~/ 0x100000000) & 0xFFFFFFFF);
-  final ay = (gy & 0xFFFFFFFF) ^ ((gy ~/ 0x100000000) & 0xFFFFFFFF);
-  return (_mul32Hash(ax, 73856093) ^ _mul32Hash(ay, 19349663)) & 0x7fffffff;
+int _axisHash(int coordinate, int prime) {
+  final folded = coordinate ^ (coordinate ~/ 0x100000000);
+  return _mul32Hash(folded, prime) & 0x7fffffff;
 }
 
 bool _addElementarySegment(
@@ -907,7 +939,7 @@ bool _addElementarySegment(
   List<int> ev,
   List<int> ewSubj,
   List<int> ewClip,
-  Map<int, List<int>> edgeMap,
+  Int32List edgeMap,
 ) => _addElementarySegmentWeights(
   a,
   b,
@@ -933,7 +965,7 @@ bool _addElementarySegmentWeights(
   List<int> ev,
   List<int> ewSubj,
   List<int> ewClip,
-  Map<int, List<int>> edgeMap,
+  Int32List edgeMap,
 ) {
   final int u, v, wSubj, wClip;
   final ax = vxList[a], ay = vyList[a], bx = vxList[b], by = vyList[b];
@@ -948,17 +980,17 @@ bool _addElementarySegmentWeights(
     wSubj = -wSubjIn;
     wClip = -wClipIn;
   }
-  final key = _hashGridPair(u, v);
-  final bucket = edgeMap[key];
-  if (bucket != null) {
-    for (var i = 0; i < bucket.length; i++) {
-      final idx = bucket[i];
-      if (eu[idx] == u && ev[idx] == v) {
-        ewSubj[idx] += wSubj;
-        ewClip[idx] += wClip;
-        return true;
-      }
+  final mask = edgeMap.length - 1;
+  final hash = (u * 73856093) ^ (v * 19349663);
+  var slot = (hash ^ (hash >>> 16)) & mask;
+  while (edgeMap[slot] != 0) {
+    final idx = edgeMap[slot] - 1;
+    if (eu[idx] == u && ev[idx] == v) {
+      ewSubj[idx] += wSubj;
+      ewClip[idx] += wClip;
+      return true;
     }
+    slot = (slot + 1) & mask;
   }
   if (eu.length >= PolygonBooleanScratch.maxSubSegments) return false;
   final idx = eu.length;
@@ -966,7 +998,7 @@ bool _addElementarySegmentWeights(
   ev.add(v);
   ewSubj.add(wSubj);
   ewClip.add(wClip);
-  (edgeMap[key] ??= <int>[]).add(idx);
+  edgeMap[slot] = idx + 1;
   return true;
 }
 
