@@ -6,6 +6,7 @@
 #elif defined(_MSC_VER)
 #pragma fp_contract(off)
 #endif
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -823,6 +824,75 @@ static void fl_edge(FLDense *r, int x1, int y1, int x2, int y2) {
     }
     if (ey1 >= r->y0)
       fl_row_ptr(r, row_used, row_cells, x, 256, x2, y2 - (ey1 << 8));
+  }
+}
+
+// A short segment can cross one grid line per axis. Split at the row
+// boundary first, just like the general walker, to preserve 24.8 rounding.
+static inline void fl_short_row(uint64_t *used, FLCell *cells, int x0,
+                                int x1, int x2, int dy) {
+  const int col = x1 >> 8, next = x2 >> 8;
+  const int i = col - x0;
+  if (col == next) {
+    fl_mark_unchecked(used, cells, i, (x1 & 255) + (x2 & 255), dy);
+    return;
+  }
+  const int right = next > col;
+  const int end = right ? 256 : 0;
+  const int fx = x1 & 255;
+  const int dx = right ? x2 - x1 : x1 - x2;
+  // Adjacent columns guarantee 1 <= dx <= 511 and |numerator| <= 65536.
+  const int first = fl_div_rcp512((right ? 256 - fx : fx) * dy, dx);
+  fl_mark_unchecked(used, cells, i, fx + end, first);
+  fl_mark_unchecked(used, cells, next - x0, (x2 & 255) + 256 - end, dy - first);
+}
+
+static inline void fl_inside_edge(FLDense *r, int x1, int y1, int x2, int y2) {
+  const int dy = y2 - y1;
+  if (!dy) return;
+  const int ax = x1 >> 8, ay = y1 >> 8, bx = x2 >> 8, by = y2 >> 8;
+  if (abs(ax - bx) > 1 || abs(ay - by) > 1) {
+    fl_edge(r, x1, y1, x2, y2);
+    return;
+  }
+  const size_t a = (size_t)(ay - r->y0);
+  uint64_t *used = r->used + a * r->words;
+  FLCell *cells = r->cells + a * r->w;
+  if (ay == by) {
+    fl_short_row(used, cells, r->x0, x1, x2, dy);
+    return;
+  }
+  const size_t b = (size_t)(by - r->y0);
+  const int first = (dy > 0 ? 256 : 0) - (y1 & 255);
+  const int x = x1 + first * (x2 - x1) / dy;
+  fl_short_row(used, cells, r->x0, x1, x, first);
+  fl_short_row(r->used + b * r->words, r->cells + b * r->w,
+               r->x0, x, x2, dy - first);
+}
+
+// The transformed hull is known before intersecting with the clip or strip.
+// Only skip per-edge clipping if every vertex lies inside this exact run.
+static void fl_fixed_edges(FLDense *r, const int32_t *vx, const int32_t *vy,
+                           const int32_t *start, const int32_t *end, int contours,
+                           int x0, int y0, int x1, int y1) {
+  const int inside = x0 >= r->x0 && y0 >= r->y0 && x1 <= r->x1 && y1 <= r->y1;
+  if (inside) {
+    r->ymin = y0;
+    r->ymax = y1 - 1;
+  }
+  for (int k = 0; k < contours; ++k) {
+    const int a = start[k], b = end[k];
+    if (b - a < 2) continue;
+    int ax = vx[b - 1], ay = vy[b - 1];
+    for (int i = a; i < b; ++i) {
+      const int bx = vx[i], by = vy[i];
+      if (inside)
+        fl_inside_edge(r, ax, ay, bx, by);
+      else
+        fl_edge(r, ax, ay, bx, by);
+      ax = bx;
+      ay = by;
+    }
   }
 }
 
@@ -2193,6 +2263,17 @@ static int fl_bezier_cubic_to_edge(
 #endif
 }
 
+#if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
+// Match fl_fixed after the affine result has been rounded to float. Scaling
+// by 256 is exact, and FCVTAS rounds halfway cases away from zero.
+static inline int32x2_t fl_fixed_pair(float32x2_t v) {
+  const uint32x2_t finite = vcale_f32(v, vdup_n_f32(FLT_MAX));
+  v = vbsl_f32(finite, v, vdup_n_f32(0));
+  v = vmax_f32(vmin_f32(v, vdup_n_f32(1048576.0f)), vdup_n_f32(-1048576.0f));
+  return vcvta_s32_f32(vmul_f32(v, vdup_n_f32(256.0f)));
+}
+#endif
+
 static inline void fl_xform_contour_to_fixed(
     const float *x, const float *y, int a, int b,
     double ma, double mb, double mc, double md, double mtx, double mty,
@@ -2204,10 +2285,8 @@ static inline void fl_xform_contour_to_fixed(
   const float64x2_t vma = vdupq_n_f64(ma), vmb = vdupq_n_f64(mb);
   const float64x2_t vmc = vdupq_n_f64(mc), vmd = vdupq_n_f64(md);
   const float64x2_t vmtx = vdupq_n_f64(mtx), vmty = vdupq_n_f64(mty);
-  const float64x2_t v256 = vdupq_n_f64(256.0);
-  const float64x2_t vhi = vdupq_n_f64(1048576.0);
-  const float64x2_t vlo = vdupq_n_f64(-1048576.0);
-  const uint32x2_t vexp = vdup_n_u32(0x7F800000u);
+  int32x2_t minx = vdup_n_s32(mnx), maxx = vdup_n_s32(mxx);
+  int32x2_t miny = vdup_n_s32(mny), maxy = vdup_n_s32(mxy);
   for (; i <= b - 2; i += 2) {
     const float64x2_t vlx = vcvt_f64_f32(vld1_f32(x + i));
     const float64x2_t vly = vcvt_f64_f32(vld1_f32(y + i));
@@ -2215,32 +2294,15 @@ static inline void fl_xform_contour_to_fixed(
     const float64x2_t vty = vaddq_f64(vaddq_f64(vmulq_f64(vmb, vlx), vmulq_f64(vmd, vly)), vmty);
     const float32x2_t f32x = vcvt_f32_f64(vtx);
     const float32x2_t f32y = vcvt_f32_f64(vty);
-    const uint32x2_t bx_bits = vand_u32(vreinterpret_u32_f32(f32x), vexp);
-    const uint32x2_t by_bits = vand_u32(vreinterpret_u32_f32(f32y), vexp);
-    const uint32x2_t bad = vorr_u32(vceq_u32(bx_bits, vexp), vceq_u32(by_bits, vexp));
-    int32_t ix0, ix1, iy0, iy1;
-    if (FL_UNLIKELY(vget_lane_u64(vreinterpret_u64_u32(bad), 0) != 0)) {
-      ix0 = fl_fixed((double)vget_lane_f32(f32x, 0));
-      ix1 = fl_fixed((double)vget_lane_f32(f32x, 1));
-      iy0 = fl_fixed((double)vget_lane_f32(f32y, 0));
-      iy1 = fl_fixed((double)vget_lane_f32(f32y, 1));
-    } else {
-      const float64x2_t cx = vmaxq_f64(vminq_f64(vcvt_f64_f32(f32x), vhi), vlo);
-      const float64x2_t cy = vmaxq_f64(vminq_f64(vcvt_f64_f32(f32y), vhi), vlo);
-      const int64x2_t qx = vcvtaq_s64_f64(vmulq_f64(cx, v256));
-      const int64x2_t qy = vcvtaq_s64_f64(vmulq_f64(cy, v256));
-      ix0 = (int32_t)vgetq_lane_s64(qx, 0);
-      ix1 = (int32_t)vgetq_lane_s64(qx, 1);
-      iy0 = (int32_t)vgetq_lane_s64(qy, 0);
-      iy1 = (int32_t)vgetq_lane_s64(qy, 1);
-    }
-    out_x[i] = ix0; out_x[i + 1] = ix1;
-    out_y[i] = iy0; out_y[i + 1] = iy1;
-    if (ix0 < mnx) mnx = ix0; if (ix0 > mxx) mxx = ix0;
-    if (ix1 < mnx) mnx = ix1; if (ix1 > mxx) mxx = ix1;
-    if (iy0 < mny) mny = iy0; if (iy0 > mxy) mxy = iy0;
-    if (iy1 < mny) mny = iy1; if (iy1 > mxy) mxy = iy1;
+    const int32x2_t ix = fl_fixed_pair(f32x);
+    const int32x2_t iy = fl_fixed_pair(f32y);
+    vst1_s32(out_x + i, ix);
+    vst1_s32(out_y + i, iy);
+    minx = vmin_s32(minx, ix); maxx = vmax_s32(maxx, ix);
+    miny = vmin_s32(miny, iy); maxy = vmax_s32(maxy, iy);
   }
+  mnx = vminv_s32(minx); mxx = vmaxv_s32(maxx);
+  mny = vminv_s32(miny); mxy = vmaxv_s32(maxy);
 #endif
   for (; i < b; ++i) {
     const double lx = (double)x[i], ly = (double)y[i];
@@ -2437,19 +2499,7 @@ FL_EXPORT int32_t fl_dense_raster_solid_xform_borrowed(
   }
 
   fl_dense_prepare_run(r, x0, y0, x1, y1, NULL, 0);
-  for (int k = 0; k < contours; ++k) {
-    const int a = start[k], b = end[k];
-    if (b - a < 2) continue;
-    const int sx = vx[a], sy = vy[a];
-    int ax = sx, ay = sy;
-    for (int i = a + 1; i < b; ++i) {
-      const int bx = vx[i], by = vy[i];
-      fl_edge(r, ax, ay, bx, by);
-      ax = bx;
-      ay = by;
-    }
-    fl_edge(r, ax, ay, sx, sy);
-  }
+  fl_fixed_edges(r, vx, vy, start, end, contours, tx0, ty0, tx1, ty1);
   const int64_t t1 = do_time ? fl_now_ns() : 0;
   if (FL_UNLIKELY(r->prof != NULL)) {
     if (do_time) r->prof[FL_PROF_EDGE_NS] += (t1 - t0);
@@ -2521,19 +2571,7 @@ FL_EXPORT int32_t fl_dense_raster_solid_xform_unbounded(
     if ((size_t)w * (size_t)h > 262144 || !fl_dense_reserve(r, w, h)) return -2;
 
     fl_dense_prepare_run(r, x0, y0, x1, y1, NULL, 0);
-    for (int k = 0; k < contours; ++k) {
-      const int a = start[k], b = end[k];
-      if (b - a < 2) continue;
-      const int sx = vx[a], sy = vy[a];
-      int ax = sx, ay = sy;
-      for (int i = a + 1; i < b; ++i) {
-        const int bx = vx[i], by = vy[i];
-        fl_edge(r, ax, ay, bx, by);
-        ax = bx;
-        ay = by;
-      }
-      fl_edge(r, ax, ay, sx, sy);
-    }
+    fl_fixed_edges(r, vx, vy, start, end, contours, tx0, ty0, tx1, ty1);
   } else {
     const int32_t w = x1 - x0, h = y1 - y0;
     if ((size_t)w * (size_t)h > 262144 || !fl_dense_reserve(r, w, h)) return -2;
@@ -2907,19 +2945,7 @@ FL_EXPORT int32_t fl_dense_exec_poly_xform(
 
       const int64_t t0 = do_time ? fl_now_ns() : 0;
       fl_dense_prepare_run(r, x0, sy0, x1, sy1, NULL, 0);
-      for (int k = 0; k < contours; ++k) {
-        const int a = start[k], b = end[k];
-        if (b - a < 2) continue;
-        const int sx = vx[a], sy = vy[a];
-        int ax = sx, ay = sy;
-        for (int i = a + 1; i < b; ++i) {
-          const int bx = vx[i], by = vy[i];
-          fl_edge(r, ax, ay, bx, by);
-          ax = bx;
-          ay = by;
-        }
-        fl_edge(r, ax, ay, sx, sy);
-      }
+      fl_fixed_edges(r, vx, vy, start, end, contours, tx0, ty0, tx1, ty1);
       const int64_t t1 = do_time ? fl_now_ns() : 0;
       if (do_time) *out_edge_ns += (t1 - t0);
 
