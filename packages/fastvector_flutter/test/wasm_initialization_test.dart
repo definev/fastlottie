@@ -2,7 +2,6 @@
 library;
 
 import 'dart:convert';
-import 'dart:js_interop';
 import 'dart:typed_data';
 
 import 'package:fastvector/fastvector.dart';
@@ -10,13 +9,7 @@ import 'package:fastvector/wasm.dart';
 import 'package:fastvector_flutter/fastvector_flutter.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-@JS('fetch')
-external JSPromise<_Response> _fetch(JSString url);
-
-extension type _Response(JSObject _) implements JSObject {
-  external bool get ok;
-  external JSPromise<JSArrayBuffer> arrayBuffer();
-}
+import 'wasm_fixture.dart';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -26,11 +19,7 @@ void main() {
   test(
     'Wasm initialization coalesces, retries and preserves live buffers',
     () async {
-      // The Chrome test runner serves package files directly from lib/.
-      final path = bundledFastVectorWasmAsset.replaceFirst('/lib/', '/');
-      final response = await _fetch('/$path'.toJS).toDart;
-      expect(response.ok, isTrue);
-      final wasm = (await response.arrayBuffer().toDart).toDart.asByteData();
+      final wasm = await loadTestWasm();
       final bytes = Uint8List.sublistView(wasm);
       final first = initializeWasmKernels(Uint8List(0));
       expect(initializeWasmKernels(bytes), same(first));
