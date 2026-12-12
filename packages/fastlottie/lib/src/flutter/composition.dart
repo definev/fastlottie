@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data' show Uint16List;
 
 import 'package:fastlottie_core/fastlottie_core.dart';
@@ -277,18 +278,14 @@ class FastLottieComposition {
 // implicit for animations where every source sample changes.
 final class _FrameSlots {
   _FrameSlots(FastLottieComposition composition) {
-    final frames = composition.frameCount;
+    final frames = composition.quantizedFrameCount;
     if (composition.isStatic) {
       count = 1;
       return;
     }
     var next = 1;
-    final span = composition.endFrame - composition.startFrame;
     for (var i = 1; i < frames; i++) {
-      // prepareRaster clamps the last sample of a fractional duration to
-      // span - 1. Integer frame equivalence cannot be assumed there.
-      if (i > span - 1 ||
-          composition._template.canonicalSourceFrame(i, frames) == i) {
+      if (composition.canonicalFrame(i) == i) {
         next++;
       } else if (_slots == null) {
         final slots = _slots = Uint16List(frames);
@@ -310,6 +307,13 @@ final class _FrameSlots {
 // The player and worker pool use distinct scene ownership paths.
 extension CompositionPlayback on FastLottieComposition {
   RasterScene get sceneTemplate => _template;
+  // Playback clamps before quantizing. A 10.5-frame span ends at 9.5,
+  // so only integer samples 0 through 9 can be displayed.
+  double get lastRelativeFrame => math.max(0.0, endFrame - startFrame - 1);
+  int quantizeFrame(double relative) => (relative + 1e-7).floor();
+  int get quantizedFrameCount => quantizeFrame(lastRelativeFrame) + 1;
+  int canonicalFrame(int index) =>
+      _template.canonicalSourceFrame(index, frameCount);
   int get retainedFrameCount => _frameSlots.count;
   int frameSlot(int index) => _frameSlots.slot(index);
   Uint8List? get workerSource => _workerSource;

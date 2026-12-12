@@ -35,6 +35,49 @@ FastLottieComposition _held() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('fractional loops budget only reachable quantized samples', () async {
+    const dest = Rect.fromLTWH(0, 0, 32, 32);
+    const bytesPerImage = 32 * 32 * 4;
+    for (final (span, poses) in [(0.5, 1), (10.5, 2), (11.0, 3)]) {
+      final doc = fixture('static')..['op'] = span;
+      doc['layers'][0]['ks']['p'] = {
+        'a': 1,
+        'k': [
+          for (final t in [0, 5, 10])
+            {
+              't': t,
+              's': [t * 8, 0],
+              'h': 1,
+            },
+        ],
+      };
+      final comp = FastLottieComposition.fromJson(doc);
+      expect(comp.frameCount, span.ceil());
+      final player = FastLottiePlayer(comp);
+      final raw = FastLottiePlayer(
+        comp,
+        mode: const FastLottieRenderMode.vector(cache: FastLottieCache.none),
+      );
+      addTearDown(player.dispose);
+      addTearDown(raw.dispose);
+      await player.prepareRaster(
+        width: 32,
+        height: 32,
+        maximumBytes: poses * bytesPerImage,
+      );
+      expect(player.rasterBytes, poses * bytesPerImage);
+      for (final p in [0.0, .45, .5, .95, 1.0, .1]) {
+        final actual = await render((c) => player.draw(c, dest, p), size: 32);
+        final expected = await render((c) => raw.draw(c, dest, p), size: 32);
+        expect(
+          actual,
+          orderedEquals(expected),
+          reason: 'span=$span progress=$p',
+        );
+      }
+    }
+  });
+
   test('ten source samples fit a three-picture local or shared cache', () {
     final comp = _held();
     expect(comp.frameCount, 10);

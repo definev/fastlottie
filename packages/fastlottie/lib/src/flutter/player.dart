@@ -433,7 +433,7 @@ class FastLottiePlayer extends ChangeNotifier {
     final images = <ui.Image>[];
     final scene = composition.sceneTemplate.fork();
     try {
-      final frames = composition.frameCount;
+      final frames = composition.quantizedFrameCount;
       for (var i = 0; i < frames && images.length < count; i++) {
         if (composition.frameSlot(i) < images.length) continue;
         if (_disposed || generation != _rasterGeneration) {
@@ -445,17 +445,7 @@ class FastLottiePlayer extends ChangeNotifier {
             contentSize.width / composition.width,
             contentSize.height / composition.height,
           );
-        scene.draw(
-          FlutterVectorCanvas(canvas),
-          composition.startFrame +
-              math.min(
-                i.toDouble(),
-                math.max(
-                  0.0,
-                  composition.endFrame - composition.startFrame - 1,
-                ),
-              ),
-        );
+        scene.draw(FlutterVectorCanvas(canvas), composition.startFrame + i);
         final picture = recorder.endRecording();
         try {
           images.add(await picture.toImage(pixelWidth, pixelHeight));
@@ -510,7 +500,7 @@ class FastLottiePlayer extends ChangeNotifier {
   double _relativeSample(double progress, bool useFrameRate) {
     final span = composition.endFrame - composition.startFrame;
     final relative = (progress.clamp(0.0, 1.0) * span)
-        .clamp(0.0, math.max(0.0, span - 1.0))
+        .clamp(0.0, composition.lastRelativeFrame)
         .toDouble();
     final shared = rasterCache;
     if (shared != null && isPoster) return 0;
@@ -521,13 +511,11 @@ class FastLottiePlayer extends ChangeNotifier {
     }
     // Keep repaint keys in source time, even when prepareRaster or
     // clearCache changes the storage layout during playback.
-    final index = (relative + 1e-7).floor();
+    final index = composition.quantizeFrame(relative);
     if (index == 0 || (_rasterFrames == null && cache.maximumFrames == 0)) {
       return index.toDouble();
     }
-    return composition.sceneTemplate
-        .canonicalSourceFrame(index, composition.frameCount)
-        .toDouble();
+    return composition.canonicalFrame(index).toDouble();
   }
 
   /// Paint progress in `[0, 1]`. By default, quantize to the composition frame rate.
@@ -717,7 +705,7 @@ class FastLottiePlayer extends ChangeNotifier {
       );
       final loopFits =
           !sharedPictures.bypassOversizedLoops ||
-          c.frameCount <= capacity ||
+          c.quantizedFrameCount <= capacity ||
           (capacity > 0 && c.retainedFrameCount <= capacity);
       if (!loopFits) {
         _misses++;
