@@ -99,7 +99,13 @@ final class Fixtures {
 
   Workload prepare(String name) {
     // Use identical geometry for the downstream operations in both modes.
-    if (const {'stroke', 'boolean', 'scanline', 'coverage'}.contains(name)) {
+    if (const {
+      'stroke',
+      'boolean',
+      'scanline',
+      'coverage',
+      'smallMask',
+    }.contains(name)) {
       _flatten(shape, false);
     }
     return cases[name]!();
@@ -133,6 +139,16 @@ final class Fixtures {
   Workload _gradient(VectorGradient gradient) {
     final paint = VectorPaint()..shader = gradient;
     return _draw(() => canvas.drawRect(rect, paint));
+  }
+
+  Workload _intersect(PolyPath path) {
+    final raster = FtScanlineRasterizer(size);
+    raster.rasterizePolyPath(shape, false, mask, 0, 0, size, size);
+    raster.rasterizePolyPath(path, false, clip, 0, 0, size, size);
+    return (
+      run: () => RleSpans.intersect(mask, clip, spans),
+      checksum: () => _spanHash(spans),
+    );
   }
 
   Workload _blur(Rect2D? bounds) => _draw(() {
@@ -193,15 +209,8 @@ final class Fixtures {
           backend.workspace.rasterize(shape, false, spans, 0, 0, size, size),
       checksum: () => _spanHash(spans),
     ),
-    'coverage': () {
-      final raster = FtScanlineRasterizer(size);
-      raster.rasterizePolyPath(shape, false, mask, 0, 0, size, size);
-      raster.rasterizePolyPath(box, false, clip, 0, 0, size, size);
-      return (
-        run: () => RleSpans.intersect(mask, clip, spans),
-        checksum: () => _spanHash(spans),
-      );
-    },
+    'coverage': () => _intersect(box),
+    'smallMask': () => _intersect((DartVectorPath()..addRect(badge)).flatten()),
     'solid': () => _draw(() => canvas.drawRect(rect, solid)),
     'linear': () => _gradient(
       VectorGradient.linear(Offset2D.zero, Offset2D(n, n), colors, stops),
@@ -219,6 +228,10 @@ final class Fixtures {
     'blurBounds': () => _blur(badge),
     'allocate': _allocation,
     'direct': () => _draw(() => _grid(canvas)),
+    'clipped': () {
+      canvas.clipRect(Rect2D.fromLTWH(.125 * n, .125 * n, .75 * n, .75 * n));
+      return _draw(() => _grid(canvas));
+    },
     'record': () => (
       run: () {
         recorder.clear();

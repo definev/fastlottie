@@ -7,8 +7,11 @@ Bộ đo gọi trực tiếp `fastvector` bằng Dart AOT. Mỗi tổ hợp phé
 Cần Python 3, Dart SDK của workspace và trình biên dịch C cho Native Assets. Chạy `flutter pub get` nếu workspace chưa được thiết lập. Runner dùng thư viện chuẩn Python và giới hạn build hook ở `--root-package=fastvector`.
 
 ```sh
-# Đo đủ 16 phép × 3 kích thước × 2 chế độ
+# Đo đủ 18 phép × 3 kích thước × 2 chế độ
 python3 benchmark/fastvector/run.py
+
+# So sánh giao mask và chi phí clip khi vẽ lặp
+python3 benchmark/fastvector/run.py --cases coverage smallMask direct clipped
 
 # So sánh vẽ trực tiếp, qua layer và hai cách khai báo vùng blur
 python3 benchmark/fastvector/run.py --cases badge layer blur blurBounds
@@ -31,11 +34,13 @@ Mặc định kết quả nằm ở `build/bench/fastvector_cpu/results.json`. C
 | `boolean` | Lấy giao của contour với hình chữ nhật lệch tâm |
 | `scanline` | Raster contour thành các đoạn pixel chứa độ phủ (RLE spans) |
 | `coverage` | Giao hai mặt nạ RLE tạo sẵn từ contour và hình chữ nhật |
+| `smallMask` | Giao cùng contour với ô 24×24 ở tâm. Cả hai mặt nạ RLE được tạo trước khi đo |
 | `solid`, `linear`, `radial` | Tô kín surface bằng màu đặc hoặc gradient hai màu. Gradient tuyến tính theo đường chéo, gradient hướng tâm có bán kính bằng nửa chiều rộng |
 | `badge`, `layer`, `blur` | Vẽ ô 24×24 ở tâm lần lượt trực tiếp, qua layer có alpha 128 giới hạn theo ô, hoặc qua layer blur toàn surface với sigma 1 px |
 | `blurBounds` | Cùng nội dung và sigma như `blur`, truyền vùng ô 24×24 vào `saveBlurLayer`. Runner kiểm tra hai checksum trùng nhau khi đo cả hai cách trong cùng chế độ và kích thước |
 | `allocate` | Tạo `PixelBufferSurface`, ghi pixel đầu, đọc pixel đầu và cuối, rồi giải phóng. Hệ điều hành có thể trì hoãn cấp trang nhớ |
 | `direct`, `record`, `replay` | Cùng lưới 16 hình chữ nhật. Đo riêng vẽ trực tiếp, xóa và ghi lại recorder, hoặc phát lại lệnh đã ghi. Phát lại bao gồm raster |
+| `clipped` | Vẽ cùng lưới như `direct` với clip chữ nhật ở tâm, rộng và cao bằng 75% surface. Tạo clip một lần trước khi đo. Kích thước chia hết cho 8 cho biên clip nguyên pixel |
 
 ## Đọc số liệu
 

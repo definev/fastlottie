@@ -125,7 +125,7 @@ abstract final class SwarBlender {
     for (var i = 0; i < count; i += 2) {
       final w0 = data[i];
       final w1 = data[i + 1];
-      final y = (w0 >>> 16) - dstOriginY;
+      final y = ((w0 >>> 16) & 65535) - dstOriginY;
       final x = (w0 & 0xFFFF) - dstOriginX;
       final len = w1 >>> 8;
       final cov = (w1 & 0xFF) + 1;
@@ -438,7 +438,7 @@ abstract final class SwarBlender {
     for (var i = 0; i < count; i += 2) {
       final w0 = data[i];
       final w1 = data[i + 1];
-      final wy = w0 >>> 16;
+      final wy = (w0 >>> 16) & 65535;
       final wx = w0 & 0xFFFF;
       final len = w1 >>> 8;
       final cov = (w1 & 0xFF) + 1;
@@ -619,7 +619,7 @@ abstract final class SwarBlender {
     for (var i = 0; i < count; i += 2) {
       final w0 = data[i];
       final w1 = data[i + 1];
-      final wy = w0 >>> 16;
+      final wy = (w0 >>> 16) & 65535;
       final wx = w0 & 0xFFFF;
       final len = w1 >>> 8;
       final cov = (w1 & 0xFF) + 1;
@@ -999,7 +999,8 @@ abstract final class SwarBlender {
         final xy = data[i], run = data[i + 1];
         final src = scalePremul(color, (run & 255) + 1);
         if (src == 0) continue;
-        final start = ((xy >>> 16) - originY) * stride + (xy & 65535) - originX;
+        final start =
+            (((xy >>> 16) & 65535) - originY) * stride + (xy & 65535) - originX;
         final end = start + (run >>> 8);
         for (var p = start; p < end; p++) {
           final d = dst[p];
@@ -1017,7 +1018,8 @@ abstract final class SwarBlender {
       final xy = data[i], run = data[i + 1];
       final src = scalePremul(color, (run & 255) + 1);
       if (src == 0) continue;
-      final start = ((xy >>> 16) - originY) * stride + (xy & 65535) - originX;
+      final start =
+          (((xy >>> 16) & 65535) - originY) * stride + (xy & 65535) - originX;
       final end = start + (run >>> 8);
       for (var p = start; p < end; p++) {
         final d = dst[p];
