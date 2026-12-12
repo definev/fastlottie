@@ -42,6 +42,8 @@ class StickerRunnerTest(unittest.TestCase):
         resident, shared = report["playback"]
         self.assertFalse(resident["shared"])
         self.assertTrue(shared["shared"])
+        self.assertLessEqual(shared["strokeOutlineBytes"], 512 * 1024)
+        self.assertLessEqual(resident["strokeOutlineBytes"], 2 * 512 * 1024)
         self.assertEqual(resident["files"], shared["files"])
         self.assertEqual(resident["checksum"], shared["checksum"])
         original = checks(report)

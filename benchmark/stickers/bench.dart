@@ -148,6 +148,10 @@ void _play(List<File> files, int size, int ticks, bool shared) {
           0,
           (a, w) => a + w.retainedCoverageBytes,
         ),
+        'strokeOutlineBytes': workspaces.fold<int>(
+          0,
+          (a, w) => a + w.retainedStrokeOutlineBytes,
+        ),
         'scratchPixelBytes': workspaces.fold<int>(
           0,
           (a, w) => a + w.scratchPixelBytes,
