@@ -101,6 +101,29 @@ final _fixtures = <String, _Fixture>{
     pixel: (x, y) => x >= 3 && x < 13 && y >= 3 && y < 13 ? _red : 0,
     tolerance: 0,
   ),
+  'clip with a hole followed by a rectangular clip': (
+    draw: (c) {
+      c.save();
+      c.clipRect(const Rect2D.fromLTWH(1, 1, 14, 14));
+      c.save();
+      c.clipPath(
+        c.paths.create()
+          ..fillType = FillRule2D.evenOdd
+          ..addRect(_full)
+          ..addRect(const Rect2D.fromLTWH(5, 4, 6, 8)),
+      );
+      c.drawRect(_full, _paint);
+      c.restore();
+      c.drawRect(const Rect2D.fromLTWH(0, 7, 16, 2), _paint);
+      c.restore();
+    },
+    pixel: (x, y) {
+      if (x < 1 || y < 1 || x >= 15 || y >= 15) return 0;
+      if (x >= 5 && x < 11 && y >= 4 && y < 12 && y != 7 && y != 8) return 0;
+      return _red;
+    },
+    tolerance: 0,
+  ),
   'linear gradient': _gradient(false),
   'radial gradient': _gradient(true),
 };

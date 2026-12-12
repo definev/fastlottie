@@ -101,7 +101,7 @@ final class RleSpans {
     if (spanCount > 0) {
       final lastIdx = (spanCount - 1) * 2;
       final w0 = d[lastIdx];
-      final ly = w0 >>> 16;
+      final ly = _row(w0);
       if (ly == y) {
         final w1 = d[lastIdx + 1];
         if ((w1 & 0xFF) == packedCov) {
@@ -167,8 +167,8 @@ final class RleSpans {
     while (ia < na || ib < nb) {
       final wa = ia < na ? da[ia] : 0;
       final wb = ib < nb ? db[ib] : 0;
-      final ay = ia < na ? wa >>> 16 : 0x10000;
-      final by = ib < nb ? wb >>> 16 : 0x10000;
+      final ay = ia < na ? _row(wa) : 0x10000;
+      final by = ib < nb ? _row(wb) : 0x10000;
       final y = math.min(ay, by);
       var ax = ay == y ? wa & 65535 : 0x10000;
       var bx = by == y ? wb & 65535 : 0x10000;
@@ -203,12 +203,12 @@ final class RleSpans {
         if (ac != 0 && ax + (da[ia + 1] >>> 8) == end) {
           ia += 2;
           final w = ia < na ? da[ia] : 0;
-          ax = ia < na && w >>> 16 == y ? w & 65535 : 0x10000;
+          ax = ia < na && _row(w) == y ? w & 65535 : 0x10000;
         }
         if (bc != 0 && bx + (db[ib + 1] >>> 8) == end) {
           ib += 2;
           final w = ib < nb ? db[ib] : 0;
-          bx = ib < nb && w >>> 16 == y ? w & 65535 : 0x10000;
+          bx = ib < nb && _row(w) == y ? w & 65535 : 0x10000;
         }
         x = ac != 0 || bc != 0 ? end : math.min(ax, bx);
         if (ax == 0x10000 && bx == 0x10000) break;
@@ -216,20 +216,42 @@ final class RleSpans {
     }
   }
 
+  // Int32List sign-extends packed coordinates for rows >= 32768 on the VM.
+  static int _row(int xy) => (xy >>> 16) & 65535;
+
+  // Skip a long prefix when a small mask starts far down a tall path.
+  static int _firstRow(Int32List data, int count, int y) {
+    if (count < 32 || _row(data[0]) >= y) return 0;
+    var lo = 0, hi = count;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (_row(data[mid * 2]) < y) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo * 2;
+  }
+
   /// Intersects [a] and [clip] sorted RLE spans into [out], multiplying coverage.
   static void intersect(RleSpans a, RleSpans clip, RleSpans out) {
     out.clear();
     if (a.spanCount == 0 || clip.spanCount == 0) return;
     if (!a.overlaps(clip)) return;
-    var ia = 0;
-    var ic = 0;
     final na = a.spanCount * 2;
     final nc = clip.spanCount * 2;
     var da = a.data;
     var dc = clip.data;
+    var ia = _firstRow(da, a.spanCount, clip.minY);
+    var ic = _firstRow(dc, clip.spanCount, a.minY);
+    var dst = out.data;
+    var write = 0;
+    var minX = 0x7fffffff, maxX = 0;
+    var lastY = -1, lastEnd = -1, lastCov = 0;
     while (ia < na && ic < nc) {
       final a0 = da[ia], c0 = dc[ic];
-      final ay = a0 >>> 16, cy = c0 >>> 16;
+      final ay = _row(a0), cy = _row(c0);
       if (ay < cy) {
         ia += 2;
         continue;
@@ -247,14 +269,41 @@ final class RleSpans {
         final acov = (a1 & 0xFF) + 1;
         final ccov = (c1 & 0xFF) + 1;
         final cov = (acov * ccov + 128) >> 8;
-        if (cov > 0 && out.addSpan(ay, x0, x1 - x0, cov)) {
-          da = a.data;
-          dc = clip.data;
+        if (cov > 0) {
+          // Rounding can make adjacent products equal. Preserve the same
+          // canonical runs as addSpan, publishing bounds only once.
+          final length = (x1 - x0) << 8;
+          if (lastY == ay && lastEnd == x0 && lastCov == cov) {
+            dst[write - 1] += length;
+          } else {
+            if (write == dst.length) {
+              out.spanCount = write >> 1;
+              out._grow();
+              // Growing linear Wasm memory invalidates all three views.
+              da = a.data;
+              dc = clip.data;
+              dst = out.data;
+            }
+            dst[write++] = (ay << 16) | x0;
+            dst[write++] = length | (cov - 1);
+            if (x0 < minX) minX = x0;
+            lastY = ay;
+            lastCov = cov;
+          }
+          lastEnd = x1;
+          if (x1 > maxX) maxX = x1;
         }
       }
       if (axEnd <= cxEnd) ia += 2;
       if (cxEnd <= axEnd) ic += 2;
     }
+    if (write == 0) return;
+    out
+      ..spanCount = write >> 1
+      ..minX = minX
+      ..minY = _row(dst[0])
+      ..maxX = maxX
+      ..maxY = lastY + 1;
   }
 }
 
@@ -1331,9 +1380,7 @@ final class FtScanlineRasterizer {
     var capWords = d.length;
     var spanCount = 0;
     var minX = 0x7FFFFFFF;
-    var minY = 0x7FFFFFFF;
     var maxX = 0;
-    var maxY = 0;
     var lastY = -1;
     var lastXEnd = -1;
     var lastPackedCov = -1;
@@ -1383,8 +1430,6 @@ final class FtScanlineRasterizer {
                 lastPackedCov = packedCov;
                 if (col < minX) minX = col;
                 if (cx > maxX) maxX = cx;
-                if (cy < minY) minY = cy;
-                if (cy + 1 > maxY) maxY = cy + 1;
               }
             }
           }
@@ -1414,8 +1459,6 @@ final class FtScanlineRasterizer {
               lastPackedCov = packedCov;
               if (cx < minX) minX = cx;
               if (lastXEnd > maxX) maxX = lastXEnd;
-              if (cy < minY) minY = cy;
-              if (cy + 1 > maxY) maxY = cy + 1;
             }
           }
           col = cx + 1;
@@ -1447,18 +1490,17 @@ final class FtScanlineRasterizer {
             lastPackedCov = packedCov;
             if (col < minX) minX = col;
             if (x1 > maxX) maxX = x1;
-            if (cy < minY) minY = cy;
-            if (cy + 1 > maxY) maxY = cy + 1;
           }
         }
       }
     }
+    // Emitted rows are sorted, so the endpoints give the exact Y extent.
     out
       ..spanCount = spanCount
       ..minX = minX
-      ..minY = minY
+      ..minY = spanCount == 0 ? 0x7FFFFFFF : RleSpans._row(d[0])
       ..maxX = maxX
-      ..maxY = maxY;
+      ..maxY = lastY + 1;
   }
 
   @pragma('vm:prefer-inline')

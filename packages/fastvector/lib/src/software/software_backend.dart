@@ -24,6 +24,7 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
 
   final SoftwareVectorWorkspace workspace;
   final _spans = RleSpans();
+  final _clippedSpans = RleSpans(initialSpans: 0);
   final _binarySpans = RleSpans(initialSpans: 0);
   final _stroke = PolyPath();
   final _strokeScratch = StrokeScratch();
@@ -59,10 +60,11 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
     VectorPaint paint,
     FillRule2D fillRule,
     Affine2D transform,
-    RleSpans? clip, {
+    _SoftwareClip? clip, {
     bool pathInDeviceSpace = false,
   }) {
     _checkAlive();
+    if (clip?.spans.spanCount == 0) return;
     final pixels = surface.buffer;
     var outline = path;
     if (paint.style == VectorStyle.stroke) {
@@ -105,21 +107,18 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
     final stride = surface.rowStride;
     final evenOdd = fillRule == FillRule2D.evenOdd;
     final plainFill =
-        shader == null &&
-        filter == null &&
-        clip == null &&
-        paint.isAntiAlias &&
-        mode == BlendMode2D.srcOver;
-    if (plainFill) {
+        shader == null && filter == null && mode == BlendMode2D.srcOver;
+    if (plainFill && paint.isAntiAlias && (clip == null || clip.isOpaqueRect)) {
+      final rect = clip?.spans;
       final filled = workspace.preferNative
           ? workspace.rasterizeSolid(
               outline,
               evenOdd,
               null,
-              0,
-              0,
-              surface.width,
-              surface.height,
+              rect?.minX ?? 0,
+              rect?.minY ?? 0,
+              rect?.maxX ?? surface.width,
+              rect?.maxY ?? surface.height,
               pixels,
               0,
               0,
@@ -129,10 +128,10 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
           : workspace.rasterizeSolidDart(
               outline,
               evenOdd,
-              0,
-              0,
-              surface.width,
-              surface.height,
+              rect?.minX ?? 0,
+              rect?.minY ?? 0,
+              rect?.maxX ?? surface.width,
+              rect?.maxY ?? surface.height,
               pixels.typedList,
               0,
               0,
@@ -151,57 +150,61 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
       surface.height,
     );
     if (_spans.spanCount == 0) return;
-    if (plainFill) {
-      SwarBlender.fillSolidSpans(pixels.typedList, 0, 0, stride, _spans, color);
+    var spans = _spans;
+    if (clip != null) {
+      final geometry = paint.isAntiAlias ? _spans : _thresholdGeometry();
+      spans = _clippedSpans;
+      RleSpans.intersect(geometry, clip.spans, spans);
+      if (spans.spanCount == 0) return;
+    }
+    // A hard-edged shape is thresholded before intersection. Its clip
+    // coverage must still be applied, just like an antialiased shape.
+    final antialias = paint.isAntiAlias || clip != null;
+    if (plainFill && antialias) {
+      SwarBlender.fillSolidSpans(
+        pixels.typedList,
+        0,
+        0,
+        stride,
+        spans,
+        color,
+        workspace.preferNative ? pixels : null,
+      );
       return;
     }
-
-    final spans = clip == null ? _spans : RleSpans(initialSpans: 0);
-    try {
-      if (clip != null) {
-        var geometry = _spans;
-        if (!paint.isAntiAlias) geometry = _thresholdGeometry();
-        RleSpans.intersect(geometry, clip, spans);
-      }
-      final sampler = shader == null ? null : SoftwareGradientSampler(shader);
-      final opacity = paint.color.argb >>> 24;
-      if (sampler != null &&
-          filter == null &&
-          mode == BlendMode2D.srcOver &&
-          (paint.isAntiAlias || clip != null) &&
-          sampler.supportsSpans) {
-        _fillGradient(surface, spans, sampler, inverse!, opacity);
-        return;
-      }
-      final dst = pixels.typedList;
-      final solid = filterVectorPixel(color, filter);
-      final words = spans.data;
-      final antialias = paint.isAntiAlias || clip != null;
-      for (var i = 0; i < spans.spanCount * 2; i += 2) {
-        final xy = words[i], run = words[i + 1];
-        final y = xy >>> 16, x = xy & 65535;
-        final coverage = (run & 255) + 1;
-        if (!antialias && coverage < 128) continue;
-        final factor = antialias ? coverage : 256;
-        final end = x + (run >>> 8);
-        for (var column = x; column < end; column++) {
-          var source = solid;
-          if (sampler != null) {
-            final local = inverse!.transformPoint(
-              Offset2D(column + .5, y + .5),
-            );
-            final sample = sampler.sample(local.dx, local.dy);
-            source = filterVectorPixel(
-              SwarBlender.scalePremul255(sample, opacity),
-              filter,
-            );
-          }
-          final p = y * stride + column;
-          dst[p] = blendCovered(source, dst[p], mode, factor);
+    final sampler = shader == null ? null : SoftwareGradientSampler(shader);
+    final opacity = paint.color.argb >>> 24;
+    if (sampler != null &&
+        filter == null &&
+        mode == BlendMode2D.srcOver &&
+        antialias &&
+        sampler.supportsSpans) {
+      _fillGradient(surface, spans, sampler, inverse!, opacity);
+      return;
+    }
+    final dst = pixels.typedList;
+    final solid = filterVectorPixel(color, filter);
+    final words = spans.data;
+    for (var i = 0; i < spans.spanCount * 2; i += 2) {
+      final xy = words[i], run = words[i + 1];
+      final y = (xy >>> 16) & 65535, x = xy & 65535;
+      final coverage = (run & 255) + 1;
+      if (!antialias && coverage < 128) continue;
+      final factor = antialias ? coverage : 256;
+      final end = x + (run >>> 8);
+      for (var column = x; column < end; column++) {
+        var source = solid;
+        if (sampler != null) {
+          final local = inverse!.transformPoint(Offset2D(column + .5, y + .5));
+          final sample = sampler.sample(local.dx, local.dy);
+          source = filterVectorPixel(
+            SwarBlender.scalePremul255(sample, opacity),
+            filter,
+          );
         }
+        final p = y * stride + column;
+        dst[p] = blendCovered(source, dst[p], mode, factor);
       }
-    } finally {
-      if (clip != null) spans.dispose();
     }
   }
 
@@ -284,7 +287,12 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
     for (var i = 0; i < _spans.spanCount * 2; i += 2) {
       final xy = words[i], run = words[i + 1];
       if ((run & 255) >= 127 &&
-          _binarySpans.addSpan(xy >>> 16, xy & 65535, run >>> 8, 256)) {
+          _binarySpans.addSpan(
+            (xy >>> 16) & 65535,
+            xy & 65535,
+            run >>> 8,
+            256,
+          )) {
         words = _spans.data;
       }
     }
@@ -301,6 +309,7 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
     workspace.dispose();
     _spans.dispose();
     _binarySpans.dispose();
+    _clippedSpans.dispose();
   }
 }
 
@@ -329,7 +338,7 @@ final class SoftwareVectorCanvas
       if (_backend.workspace.preferNative) {
         simdClearPixels(idle.buffer, width * height);
       } else {
-        idle.buffer.typedList.fillRange(0, width * height, 0);
+        SwarBlender.clearPixels(idle.buffer.typedList, width * height);
       }
       return idle;
     }
@@ -552,7 +561,7 @@ final class SoftwareVectorCanvas
       paint,
       path.fillType,
       _transform,
-      _clip?.spans,
+      _clip,
       pathInDeviceSpace: true,
     );
   }
@@ -564,7 +573,7 @@ final class SoftwareVectorCanvas
     FillRule2D fillRule = FillRule2D.nonZero,
   }) {
     _checkAlive();
-    _backend._draw(_target, path, paint, fillRule, _transform, _clip?.spans);
+    _backend._draw(_target, path, paint, fillRule, _transform, _clip);
   }
 
   /// Discards pending layers and releases canvas-owned scratch.
@@ -664,7 +673,7 @@ final class SoftwareVectorCanvas
       final words = clip.data;
       for (var i = 0; i < clip.spanCount * 2; i += 2) {
         final xy = words[i], run = words[i + 1];
-        final y = xy >>> 16, x = xy & 65535;
+        final y = (xy >>> 16) & 65535, x = xy & 65535;
         if (y < y0) continue;
         if (y >= y1) break;
         drawRun(
@@ -690,6 +699,25 @@ DartVectorPath _asDartPath(VectorPath path) {
 final class _SoftwareClip {
   _SoftwareClip(this.spans);
   final RleSpans spans;
+  // A clip is immutable until released. Only a fully covered, contiguous
+  // rectangle is equivalent to the rasterizer's integer clip bounds.
+  late final bool isOpaqueRect = _checkRect();
+
+  bool _checkRect() {
+    if (spans.spanCount == 0 || spans.spanCount != spans.maxY - spans.minY) {
+      return false;
+    }
+    final words = spans.data;
+    final run = ((spans.maxX - spans.minX) << 8) | 255;
+    for (var i = 0; i < spans.spanCount; i++) {
+      final xy = ((spans.minY + i) << 16) | spans.minX;
+      if (words[i * 2] != xy.toSigned(32) || words[i * 2 + 1] != run) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   void release() => spans.dispose();
 }
 
