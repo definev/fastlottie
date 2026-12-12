@@ -8,7 +8,7 @@ export 'src/core/primitives.dart';
 export 'src/geometry/path_geometry.dart';
 export 'src/geometry/polygon_boolean.dart';
 export 'src/geometry/raster_geometry.dart';
-export 'src/geometry/vector_path.dart';
+export 'src/geometry/vector_path.dart' hide PolylineSink;
 export 'src/platform/simd_stub.dart'
     if (dart.library.ffi) 'src/platform/simd_io.dart'
     if (dart.library.js_interop) 'src/platform/simd_wasm.dart'

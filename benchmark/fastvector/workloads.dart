@@ -231,6 +231,15 @@ final class Fixtures {
       ], stops),
     ),
     'badge': () => _draw(() => canvas.drawRect(badge, solid)),
+    'bezierBadge': () {
+      final x = badge.left, y = badge.top;
+      final path = DartVectorPath()
+        ..moveTo(x, y + 12)
+        ..cubicTo(x, y, x + 24, y, x + 24, y + 12)
+        ..cubicTo(x + 24, y + 24, x, y + 24, x, y + 12)
+        ..close();
+      return _draw(() => canvas.drawBezierPath(path, solid));
+    },
     'layer': () => _draw(() {
       canvas.saveLayer(badge, opacity);
       canvas.drawRect(badge, solid);
