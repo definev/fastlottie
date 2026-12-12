@@ -58,6 +58,11 @@ void _renderSceneSoftware(
       final sameTarget =
           identical(outBgra8888, ws._lastTileDst) &&
           stride == ws._lastTileStride;
+      // On a scene switch, a shared worker would hash every command and
+      // copy the frame only to discard both on the next switch. Resume
+      // tracking on consecutive draws. Keep the first frame warm as usual.
+      final trackTiles =
+          ws.temporalReuseDst || sameScene || ws._lastTileScene == null;
       if (!sameScene || (ws.temporalReuseDst && !sameTarget)) {
         tile.invalidateTemporal();
       }
@@ -69,7 +74,7 @@ void _renderSceneSoftware(
       if (tile.beginFrame(
         pixelWidth,
         pixelHeight,
-        temporalMode: true,
+        temporalMode: trackTiles,
         dstHasPrev: ws.temporalReuseDst,
       )) {
         tileStarted = true;
@@ -278,74 +283,172 @@ void _renderCompilerInto(
   final pcClipStack = ws._precompClipStack;
   final tmp6 = ws._flatTmp6;
 
-  void runRange(int pcStart, int pcEnd) {
-    var curFrame = frame;
-    var compAlpha = alpha;
-    var curAlpha = alpha;
-    var cx0 = clipX0, cy0 = clipY0, cx1 = clipX1, cy1 = clipY1;
-    var pc = pcStart;
+  // Walk visible ranges directly so the interpreter does not capture the
+  // render arguments and scratch tables in a closure on every frame.
+  try {
+    final interval = flat.hasIntervalIndex ? flat.findInterval(frame) : -1;
+    // A missing interval visits the whole stream once. An indexed
+    // interval with no visible layers must skip the stream entirely.
+    final ranges = flat.activeRanges;
+    final start = interval < 0 ? 0 : flat.intervalRangeOffset[interval];
+    final end = interval < 0 ? 2 : flat.intervalRangeOffset[interval + 1];
+    for (var r = start; r < end; r += 2) {
+      final pcStart = interval < 0 ? 0 : ranges[r];
+      final pcEnd = interval < 0 ? nOps : ranges[r + 1];
+      var curFrame = frame;
+      var compAlpha = alpha;
+      var curAlpha = alpha;
+      var cx0 = clipX0, cy0 = clipY0, cx1 = clipX1, cy1 = clipY1;
+      var pc = pcStart;
 
-    while (pc < pcEnd) {
-      final op = opcodes[pc];
-      final aBase = pc * 4;
-      switch (op) {
-        case _opLayerSimple:
-          final metaIdx = args[aBase];
-          if (curFrame < layerIp[metaIdx] || curFrame >= layerOp[metaIdx]) {
-            pc = args[aBase + 1];
-            continue;
-          }
-          final flags = args[aBase + 3];
-          if ((flags & _layerFlagDynamicOpacity) != 0) {
+      while (pc < pcEnd) {
+        final op = opcodes[pc];
+        final aBase = pc * 4;
+        switch (op) {
+          case _opLayerSimple:
+            final metaIdx = args[aBase];
+            if (curFrame < layerIp[metaIdx] || curFrame >= layerOp[metaIdx]) {
+              pc = args[aBase + 1];
+              continue;
+            }
+            final flags = args[aBase + 3];
+            if ((flags & _layerFlagDynamicOpacity) != 0) {
+              final pct = _clampOpacityPercent(
+                layerOpacityTracks[metaIdx]!.scalar(curFrame),
+              );
+              curAlpha = (compAlpha * pct / 100).toInt().clamp(0, 255);
+            } else {
+              final staticAlpha = args[aBase + 2];
+              curAlpha = staticAlpha == 255
+                  ? compAlpha
+                  : (compAlpha * staticAlpha / 255).toInt().clamp(0, 255);
+            }
+            if (curAlpha == 0) {
+              pc = args[aBase + 1];
+              continue;
+            }
+            pc++;
+
+          case _opGroupOpacity:
+            final stackDepth = args[aBase + 2];
+            alphaStack[stackDepth] = curAlpha;
             final pct = _clampOpacityPercent(
-              layerOpacityTracks[metaIdx]!.scalar(curFrame),
+              groupOpacityTracks[args[aBase]].scalar(curFrame),
             );
-            curAlpha = (compAlpha * pct / 100).toInt().clamp(0, 255);
-          } else {
+            curAlpha = (curAlpha * pct / 100).round().clamp(0, 255);
+            if (curAlpha == 0) {
+              curAlpha = alphaStack[stackDepth];
+              pc = args[aBase + 1];
+              continue;
+            }
+            pc++;
+
+          case _opGroupOpacityPop:
+            curAlpha = alphaStack[args[aBase]];
+            pc++;
+
+          case _opDrawStyle:
             final staticAlpha = args[aBase + 2];
-            curAlpha = staticAlpha == 255
-                ? compAlpha
-                : (compAlpha * staticAlpha / 255).toInt().clamp(0, 255);
-          }
-          if (curAlpha == 0) {
-            pc = args[aBase + 1];
-            continue;
-          }
-          pc++;
+            final drawAlpha = staticAlpha == 255
+                ? curAlpha
+                : SwarBlender.div255(curAlpha * staticAlpha);
+            if (drawAlpha != 0) {
+              final xfIdx = args[aBase + 1];
+              final double sa, sb, sc, sd, stx, sty;
+              if (xfIdx < 0) {
+                sa = ma;
+                sb = mb;
+                sc = mc;
+                sd = md;
+                stx = mtx;
+                sty = mty;
+              } else {
+                final base = flat._ensureWorldMatrix(
+                  xfIdx,
+                  frame,
+                  ma,
+                  mb,
+                  mc,
+                  md,
+                  mtx,
+                  mty,
+                  flatSlab!,
+                  tmp6,
+                );
+                final mats = flatSlab.mats;
+                sa = mats[base];
+                sb = mats[base + 1];
+                sc = mats[base + 2];
+                sd = mats[base + 3];
+                stx = mats[base + 4];
+                sty = mats[base + 5];
+              }
+              final styleStable =
+                  stableTransform &&
+                  (args[aBase + 3] & _styleFlagStableTransform) != 0;
+              _renderStyleInto(
+                styles[args[aBase]],
+                curFrame,
+                drawAlpha,
+                dst,
+                dstOriginX,
+                dstOriginY,
+                dstStride,
+                cx0,
+                cy0,
+                cx1,
+                cy1,
+                sa,
+                sb,
+                sc,
+                sd,
+                stx,
+                sty,
+                clipMask,
+                ws,
+                styleStable,
+                useNative,
+              );
+            }
+            pc++;
 
-        case _opGroupOpacity:
-          final stackDepth = args[aBase + 2];
-          alphaStack[stackDepth] = curAlpha;
-          final pct = _clampOpacityPercent(
-            groupOpacityTracks[args[aBase]].scalar(curFrame),
-          );
-          curAlpha = (curAlpha * pct / 100).round().clamp(0, 255);
-          if (curAlpha == 0) {
-            curAlpha = alphaStack[stackDepth];
-            pc = args[aBase + 1];
-            continue;
-          }
-          pc++;
-
-        case _opGroupOpacityPop:
-          curAlpha = alphaStack[args[aBase]];
-          pc++;
-
-        case _opDrawStyle:
-          final staticAlpha = args[aBase + 2];
-          final drawAlpha = staticAlpha == 255
-              ? curAlpha
-              : SwarBlender.div255(curAlpha * staticAlpha);
-          if (drawAlpha != 0) {
-            final xfIdx = args[aBase + 1];
-            final double sa, sb, sc, sd, stx, sty;
+          case _opPushPrecomp:
+            final metaIdx = args[aBase];
+            final mBase = metaIdx * _precompMetaStride;
+            final ip = precompMeta[mBase];
+            final opEnd = precompMeta[mBase + 1];
+            if (curFrame < ip || curFrame >= opEnd) {
+              pc = args[aBase + 1];
+              continue;
+            }
+            final packed = args[aBase + 3];
+            final hasDyn = (packed & 1) != 0;
+            final pDepth = (packed >>> 1) & 0x7F;
+            final staticAlpha = packed >>> 8;
+            final int nextCompAlpha;
+            if (hasDyn) {
+              final pct = _clampOpacityPercent(
+                precompOpacityTracks[metaIdx]!.scalar(curFrame),
+              );
+              nextCompAlpha = (compAlpha * pct / 100).toInt().clamp(0, 255);
+            } else {
+              nextCompAlpha = staticAlpha == 255
+                  ? compAlpha
+                  : (compAlpha * staticAlpha / 255).toInt().clamp(0, 255);
+            }
+            if (nextCompAlpha == 0) {
+              pc = args[aBase + 1];
+              continue;
+            }
+            final cw = precompMeta[mBase + 4];
+            final ch = precompMeta[mBase + 5];
+            final xfIdx = args[aBase + 2];
+            final double pa, pd, ptx, pty;
             if (xfIdx < 0) {
-              sa = ma;
-              sb = mb;
-              sc = mc;
-              sd = md;
-              stx = mtx;
-              sty = mty;
+              pa = ma;
+              pd = md;
+              ptx = mtx;
+              pty = mty;
             } else {
               final base = flat._ensureWorldMatrix(
                 xfIdx,
@@ -360,159 +463,101 @@ void _renderCompilerInto(
                 tmp6,
               );
               final mats = flatSlab.mats;
-              sa = mats[base];
-              sb = mats[base + 1];
-              sc = mats[base + 2];
-              sd = mats[base + 3];
-              stx = mats[base + 4];
-              sty = mats[base + 5];
+              pa = mats[base];
+              pd = mats[base + 3];
+              ptx = mats[base + 4];
+              pty = mats[base + 5];
             }
-            final styleStable =
-                stableTransform &&
-                (args[aBase + 3] & _styleFlagStableTransform) != 0;
-            _renderStyleInto(
-              styles[args[aBase]],
-              curFrame,
-              drawAlpha,
-              dst,
-              dstOriginX,
-              dstOriginY,
-              dstStride,
-              cx0,
-              cy0,
-              cx1,
-              cy1,
-              sa,
-              sb,
-              sc,
-              sd,
-              stx,
-              sty,
-              clipMask,
-              ws,
-              styleStable,
-              useNative,
-            );
-          }
-          pc++;
+            final x0f = pa >= 0 ? ptx : pa * cw + ptx;
+            final x1f = pa >= 0 ? pa * cw + ptx : ptx;
+            final y0f = pd >= 0 ? pty : pd * ch + pty;
+            final y1f = pd >= 0 ? pd * ch + pty : pty;
+            final nx0 = _clampFloor(x0f, cx0, cx1);
+            final nx1 = _clampCeil(x1f, cx0, cx1);
+            final ny0 = _clampFloor(y0f, cy0, cy1);
+            final ny1 = _clampCeil(y1f, cy0, cy1);
+            if (nx0 >= nx1 || ny0 >= ny1) {
+              pc = args[aBase + 1];
+              continue;
+            }
+            pcFrameStack[pDepth] = curFrame;
+            pcAlphaStack[pDepth] = compAlpha;
+            final cBase = pDepth * 4;
+            pcClipStack[cBase] = cx0;
+            pcClipStack[cBase + 1] = cy0;
+            pcClipStack[cBase + 2] = cx1;
+            pcClipStack[cBase + 3] = cy1;
+            cx0 = nx0;
+            cy0 = ny0;
+            cx1 = nx1;
+            cy1 = ny1;
+            curFrame =
+                (curFrame - precompMeta[mBase + 2]) * precompMeta[mBase + 3];
+            compAlpha = nextCompAlpha;
+            curAlpha = nextCompAlpha;
+            pc++;
 
-        case _opPushPrecomp:
-          final metaIdx = args[aBase];
-          final mBase = metaIdx * _precompMetaStride;
-          final ip = precompMeta[mBase];
-          final opEnd = precompMeta[mBase + 1];
-          if (curFrame < ip || curFrame >= opEnd) {
-            pc = args[aBase + 1];
-            continue;
-          }
-          final packed = args[aBase + 3];
-          final hasDyn = (packed & 1) != 0;
-          final pDepth = (packed >>> 1) & 0x7F;
-          final staticAlpha = packed >>> 8;
-          final int nextCompAlpha;
-          if (hasDyn) {
-            final pct = _clampOpacityPercent(
-              precompOpacityTracks[metaIdx]!.scalar(curFrame),
-            );
-            nextCompAlpha = (compAlpha * pct / 100).toInt().clamp(0, 255);
-          } else {
-            nextCompAlpha = staticAlpha == 255
-                ? compAlpha
-                : (compAlpha * staticAlpha / 255).toInt().clamp(0, 255);
-          }
-          if (nextCompAlpha == 0) {
-            pc = args[aBase + 1];
-            continue;
-          }
-          final cw = precompMeta[mBase + 4];
-          final ch = precompMeta[mBase + 5];
-          final xfIdx = args[aBase + 2];
-          final double pa, pd, ptx, pty;
-          if (xfIdx < 0) {
-            pa = ma;
-            pd = md;
-            ptx = mtx;
-            pty = mty;
-          } else {
-            final base = flat._ensureWorldMatrix(
-              xfIdx,
-              frame,
-              ma,
-              mb,
-              mc,
-              md,
-              mtx,
-              mty,
-              flatSlab!,
-              tmp6,
-            );
-            final mats = flatSlab.mats;
-            pa = mats[base];
-            pd = mats[base + 3];
-            ptx = mats[base + 4];
-            pty = mats[base + 5];
-          }
-          final x0f = pa >= 0 ? ptx : pa * cw + ptx;
-          final x1f = pa >= 0 ? pa * cw + ptx : ptx;
-          final y0f = pd >= 0 ? pty : pd * ch + pty;
-          final y1f = pd >= 0 ? pd * ch + pty : pty;
-          final nx0 = _clampFloor(x0f, cx0, cx1);
-          final nx1 = _clampCeil(x1f, cx0, cx1);
-          final ny0 = _clampFloor(y0f, cy0, cy1);
-          final ny1 = _clampCeil(y1f, cy0, cy1);
-          if (nx0 >= nx1 || ny0 >= ny1) {
-            pc = args[aBase + 1];
-            continue;
-          }
-          pcFrameStack[pDepth] = curFrame;
-          pcAlphaStack[pDepth] = compAlpha;
-          final cBase = pDepth * 4;
-          pcClipStack[cBase] = cx0;
-          pcClipStack[cBase + 1] = cy0;
-          pcClipStack[cBase + 2] = cx1;
-          pcClipStack[cBase + 3] = cy1;
-          cx0 = nx0;
-          cy0 = ny0;
-          cx1 = nx1;
-          cy1 = ny1;
-          curFrame =
-              (curFrame - precompMeta[mBase + 2]) * precompMeta[mBase + 3];
-          compAlpha = nextCompAlpha;
-          curAlpha = nextCompAlpha;
-          pc++;
+          case _opPopPrecomp:
+            final pDepth = args[aBase];
+            curFrame = pcFrameStack[pDepth];
+            compAlpha = pcAlphaStack[pDepth];
+            curAlpha = compAlpha;
+            final cBase = pDepth * 4;
+            cx0 = pcClipStack[cBase];
+            cy0 = pcClipStack[cBase + 1];
+            cx1 = pcClipStack[cBase + 2];
+            cy1 = pcClipStack[cBase + 3];
+            pc++;
 
-        case _opPopPrecomp:
-          final pDepth = args[aBase];
-          curFrame = pcFrameStack[pDepth];
-          compAlpha = pcAlphaStack[pDepth];
-          curAlpha = compAlpha;
-          final cBase = pDepth * 4;
-          cx0 = pcClipStack[cBase];
-          cy0 = pcClipStack[cBase + 1];
-          cx1 = pcClipStack[cBase + 2];
-          cy1 = pcClipStack[cBase + 3];
-          pc++;
-
-        case _opLayerComplex:
-          final cIdx = args[aBase];
-          final pXf = complexParentXf[cIdx];
-          if (pXf >= 0) {
-            final base = flat._ensureWorldMatrix(
-              pXf,
-              frame,
-              ma,
-              mb,
-              mc,
-              md,
-              mtx,
-              mty,
-              flatSlab!,
-              tmp6,
-            );
-            final mats = flatSlab.mats;
-            final savedParentMats = ws._activeParentMats;
-            ws._activeParentMats = null;
-            try {
+          case _opLayerComplex:
+            final cIdx = args[aBase];
+            final pXf = complexParentXf[cIdx];
+            if (pXf >= 0) {
+              final base = flat._ensureWorldMatrix(
+                pXf,
+                frame,
+                ma,
+                mb,
+                mc,
+                md,
+                mtx,
+                mty,
+                flatSlab!,
+                tmp6,
+              );
+              final mats = flatSlab.mats;
+              final savedParentMats = ws._activeParentMats;
+              ws._activeParentMats = null;
+              try {
+                _renderComplexLayerInto(
+                  complexLayers[cIdx],
+                  curFrame,
+                  compAlpha,
+                  dst,
+                  nativeDst,
+                  dstOriginX,
+                  dstOriginY,
+                  dstStride,
+                  cx0,
+                  cy0,
+                  cx1,
+                  cy1,
+                  mats[base],
+                  mats[base + 1],
+                  mats[base + 2],
+                  mats[base + 3],
+                  mats[base + 4],
+                  mats[base + 5],
+                  clipMask,
+                  ws,
+                  depth + 1,
+                  stableTransform && (flat.xfFlags[pXf] & _xfStaticChain) != 0,
+                  useNative,
+                );
+              } finally {
+                ws._activeParentMats = savedParentMats;
+              }
+            } else {
               _renderComplexLayerInto(
                 complexLayers[cIdx],
                 curFrame,
@@ -526,70 +571,26 @@ void _renderCompilerInto(
                 cy0,
                 cx1,
                 cy1,
-                mats[base],
-                mats[base + 1],
-                mats[base + 2],
-                mats[base + 3],
-                mats[base + 4],
-                mats[base + 5],
+                ma,
+                mb,
+                mc,
+                md,
+                mtx,
+                mty,
                 clipMask,
                 ws,
-                depth + 1,
-                stableTransform && (flat.xfFlags[pXf] & _xfStaticChain) != 0,
+                depth,
+                stableTransform,
                 useNative,
               );
-            } finally {
-              ws._activeParentMats = savedParentMats;
             }
-          } else {
-            _renderComplexLayerInto(
-              complexLayers[cIdx],
-              curFrame,
-              compAlpha,
-              dst,
-              nativeDst,
-              dstOriginX,
-              dstOriginY,
-              dstStride,
-              cx0,
-              cy0,
-              cx1,
-              cy1,
-              ma,
-              mb,
-              mc,
-              md,
-              mtx,
-              mty,
-              clipMask,
-              ws,
-              depth,
-              stableTransform,
-              useNative,
-            );
-          }
-          pc++;
+            pc++;
 
-        default:
-          pc++;
-      }
-    }
-  }
-
-  try {
-    if (flat.hasIntervalIndex) {
-      final k = flat.findInterval(frame);
-      if (k >= 0) {
-        final rStart = flat.intervalRangeOffset[k];
-        final rEnd = flat.intervalRangeOffset[k + 1];
-        final ranges = flat.activeRanges;
-        for (var r = rStart; r < rEnd; r += 2) {
-          runRange(ranges[r], ranges[r + 1]);
+          default:
+            pc++;
         }
-        return;
       }
     }
-    runRange(0, nOps);
   } finally {
     if (useParentCache) ws._popMatSlab();
     if (hasTransforms) ws._popMatSlab();
@@ -2835,56 +2836,101 @@ void _renderStyleInto(
             }
           }
         }
-        final flatnessSq = localFlatness * localFlatness;
-        final tStrokePrep0 =
-            fastlottieProfileEnabled && prof != null && prof.measureTiming
-            ? prof.nowTicks()
-            : 0;
-        final targetPoly = ws._polyPath..clear();
-        for (var i = style.sourceCount - 1; i >= 0; i--) {
-          _appendSourceLocal(
-            style.sourceAt(i),
-            frame,
-            1.0,
-            0.0,
-            0.0,
-            1.0,
-            0.0,
-            0.0,
-            flatnessSq,
-            targetPoly,
-            ws,
-          );
-        }
-        if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
-          final dt = prof.nowTicks() - tStrokePrep0;
-          prof.geoFlattenTicks += dt;
-          prof.geoPrepTicks += dt;
-        }
-        if (targetPoly.contourCount == 0) return;
-        PolyPath finalLocalPoly = targetPoly;
-        final dash = style.dash;
-        if (dash != null) {
-          final tDash0 =
+        // Paint and placement can change independently of the local outline.
+        final candidate =
+            useTile && ws.retainCoverage && style.hasStaticCoverage
+            ? ws._strokeCandidate(style, localFlatness)
+            : null;
+        var outline = candidate?.path;
+        PolyPath finalLocalPoly = ws._polyPath;
+        if (outline == null) {
+          final flatnessSq = localFlatness * localFlatness;
+          final tStrokePrep0 =
               fastlottieProfileEnabled && prof != null && prof.measureTiming
               ? prof.nowTicks()
               : 0;
-          final dashed = ws._workPolyA..clear();
-          _applyDash(targetPoly, dash, frame, dashed, ws._cumLengths);
+          finalLocalPoly.clear();
+          for (var i = style.sourceCount - 1; i >= 0; i--) {
+            _appendSourceLocal(
+              style.sourceAt(i),
+              frame,
+              1.0,
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              flatnessSq,
+              finalLocalPoly,
+              ws,
+            );
+          }
           if (fastlottieProfileEnabled && prof != null && prof.measureTiming) {
-            final dt = prof.nowTicks() - tDash0;
-            prof.geoDashTicks += dt;
+            final dt = prof.nowTicks() - tStrokePrep0;
+            prof.geoFlattenTicks += dt;
             prof.geoPrepTicks += dt;
           }
-          finalLocalPoly = dashed;
           if (finalLocalPoly.contourCount == 0) return;
+          final dash = style.dash;
+          if (dash != null) {
+            final tDash0 =
+                fastlottieProfileEnabled && prof != null && prof.measureTiming
+                ? prof.nowTicks()
+                : 0;
+            final dashed = ws._workPolyA..clear();
+            _applyDash(finalLocalPoly, dash, frame, dashed, ws._cumLengths);
+            if (fastlottieProfileEnabled &&
+                prof != null &&
+                prof.measureTiming) {
+              final dt = prof.nowTicks() - tDash0;
+              prof.geoDashTicks += dt;
+              prof.geoPrepTicks += dt;
+            }
+            finalLocalPoly = dashed;
+            if (finalLocalPoly.contourCount == 0) return;
+          }
+          if (candidate != null) {
+            final tExpand =
+                fastlottieProfileEnabled && prof != null && prof.measureTiming
+                ? prof.nowTicks()
+                : 0;
+            outline = ws._expandOutline(
+              candidate,
+              style,
+              finalLocalPoly,
+              strokeWidth * 0.5,
+            );
+            if (fastlottieProfileEnabled &&
+                prof != null &&
+                prof.measureTiming) {
+              final dt = prof.nowTicks() - tExpand;
+              prof.geoStrokeTicks += dt;
+              prof.geoPrepTicks += dt;
+            }
+          }
         }
         final color = _stylePremul(style, frame, a);
         final tStrokeFfi0 =
             fastlottieProfileEnabled && prof != null && prof.measureTiming
             ? prof.nowTicks()
             : 0;
-        final okStroke = useTile
+        final okStroke = outline != null
+            ? ws._tilePushPolyXform(
+                outline,
+                ma,
+                mb,
+                mc,
+                md,
+                mtx,
+                mty,
+                false,
+                x0,
+                y0,
+                x1,
+                y1,
+                color,
+              )
+            : useTile
             ? ws._tilePushStroke(
                 finalLocalPoly,
                 strokeWidth * 0.5,

@@ -767,16 +767,80 @@ final class RasterWorkspace {
     _coverageBytes += bytes;
   }
 
+  static const _maxStrokeOutlines = 256;
+  static const _maxStrokeOutlineBytes = 512 * 1024;
+  final _strokeOutlines = Map<_Style, _StrokeOutline>.identity();
+  int _strokeOutlineBytes = 0;
+
+  /// Estimated Dart storage for stroke candidates and their local outlines.
+  /// Excludes the native tile engine's separately managed geometry arena.
+  int get retainedStrokeOutlineBytes => _strokeOutlineBytes;
+
+  // Wait for the same tolerance twice before expanding a local outline.
+  // This keeps one-off posters and continuously zooming strokes cheap.
+  // Once admitted, keep at most one immutable path per style. A different
+  // tolerance uses the ordinary stroke kernel without churning native IDs.
+  _StrokeOutline? _strokeCandidate(_Style style, double flatness) {
+    final entry = _strokeOutlines[style];
+    if (entry != null) {
+      if (entry.flatness == flatness) {
+        return entry.rejected ? null : entry;
+      }
+      if (entry.path == null) {
+        entry.flatness = flatness;
+        entry.rejected = false;
+      }
+    } else if (_strokeOutlines.length < _maxStrokeOutlines &&
+        _strokeOutlineBytes + _StrokeOutline.overhead <=
+            _maxStrokeOutlineBytes) {
+      _strokeOutlines[style] = _StrokeOutline(_renderingScene!, flatness);
+      _strokeOutlineBytes += _StrokeOutline.overhead;
+    }
+    return null;
+  }
+
+  PolyPath? _expandOutline(
+    _StrokeOutline entry,
+    _Style style,
+    PolyPath path,
+    double halfWidth,
+  ) {
+    // If the kernel or cache budget rejects this outline, do not expand it
+    // twice on each subsequent draw at the same tolerance.
+    entry.rejected = true;
+    final expanded = _strokePoly..clear();
+    if (!_strokeScratch.expandNative(
+          path,
+          halfWidth,
+          style.cap,
+          style.join,
+          style.miter,
+          entry.flatness,
+          expanded,
+        ) ||
+        expanded.vertexCount < 2) {
+      return null;
+    }
+    final bytes = expanded.vertexCount * 8 + expanded.contourCount * 9;
+    if (_strokeOutlineBytes + bytes > _maxStrokeOutlineBytes) return null;
+    _strokeOutlineBytes += bytes;
+    entry.rejected = false;
+    entry.bytes += bytes;
+    return entry.path = expanded.cloneImmutable();
+  }
+
+  // Callers consume or submit the vertices before the next flatten. When a
+  // shared workspace is full, borrow scratch instead of cycling the entire
+  // cache on each pass through a large pack. releaseScene frees slots.
   PolyPath _staticPolyline(_PathSource source, double frame) {
     final cached = _staticPaths[source];
     if (cached != null) {
       return cached.value;
     }
-    if (_staticPaths.length >= maxStaticPaths) {
-      _staticPaths.remove(_staticPaths.keys.first);
-    }
+
     final local = _flattenLeafPoly..clear();
     _flattenLeaf(source, frame, 0.01, local);
+    if (_staticPaths.length >= maxStaticPaths) return local;
     final path = local.cloneImmutable();
     _staticPaths[source] = _SceneCacheEntry(_renderingScene!, path);
     return path;
@@ -792,7 +856,7 @@ final class RasterWorkspace {
     if (cached != null) {
       return cached.value;
     }
-    final local = PolyPath();
+    final local = _acquireMergeAccPoly(groupDepth);
     _appendMergeBoolean(
       source,
       frame,
@@ -802,10 +866,8 @@ final class RasterWorkspace {
       trimDepth,
       groupDepth,
     );
+    if (_staticPaths.length >= maxStaticPaths) return local;
     final path = local.cloneImmutable();
-    while (_staticPaths.length >= maxStaticPaths) {
-      _staticPaths.remove(_staticPaths.keys.first);
-    }
     _staticPaths[source] = _SceneCacheEntry(_renderingScene!, path);
     return path;
   }
@@ -1011,7 +1073,7 @@ final class RasterWorkspace {
   int _smallFrameStreak = 0;
 
   // Cached static geometry / gradient tables owned by this single-threaded
-  // worker workspace so repeated frames never re-flatten static paths.
+  // worker workspace. Static paths beyond the entry cap use scratch.
   final _staticPaths = Map<Object, _SceneCacheEntry<PolyPath>>.identity();
   final _staticTrimMetrics = Map<Object, _SceneCacheEntry<double>>.identity();
   final _staticGradientLuts =
@@ -1135,6 +1197,11 @@ final class RasterWorkspace {
         _loopCoverageCount < _loopCoverageEntryLimit) {
       _loopCoverageFrozen = false;
     }
+    _strokeOutlines.removeWhere((_, entry) {
+      if (!identical(entry.scene, compiler)) return false;
+      _strokeOutlineBytes -= entry.bytes;
+      return true;
+    });
     _staticPaths.removeWhere((_, entry) => identical(entry.scene, compiler));
     _staticTrimMetrics.removeWhere(
       (_, entry) => identical(entry.scene, compiler),
@@ -1179,6 +1246,8 @@ final class RasterWorkspace {
     _loopCoverageBytes = 0;
     _loopCoverageCount = 0;
     _loopCoverageFrozen = false;
+    _strokeOutlines.clear();
+    _strokeOutlineBytes = 0;
     _staticPaths.clear();
     _staticTrimMetrics.clear();
     _releaseGradientLuts();
@@ -1394,6 +1463,16 @@ final class _MatCacheSlab {
       stamp = Int32List(cap);
     }
   }
+}
+
+final class _StrokeOutline {
+  _StrokeOutline(this.scene, this.flatness);
+  static const overhead = 256;
+  final _Compiler scene;
+  double flatness;
+  PolyPath? path;
+  int bytes = overhead;
+  bool rejected = false;
 }
 
 final class _SceneCacheEntry<T> {
