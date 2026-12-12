@@ -435,6 +435,11 @@ abstract final class SwarBlender {
       _fillSolidRun(dst, dst4, dst64, row, len, eff);
     }
 
+    // An equal starting t gives the exact same series of LUT indices.
+    // Check the LUT lazily, only when a second run could reuse the first.
+    bool? opaque;
+    var previousRow = 0, previousLength = 0;
+    var previousT = double.nan;
     for (var i = 0; i < count; i += 2) {
       final w0 = data[i];
       final w1 = data[i + 1];
@@ -446,8 +451,36 @@ abstract final class SwarBlender {
       final px = wx + 0.5;
       final lx = ia * px + ic * py + itx;
       final ly = ib * px + id * py + ity;
-      var t = ((lx - sx) * gx + (ly - sy) * gy) * invLenSq;
+      final t = ((lx - sx) * gx + (ly - sy) * gy) * invLenSq;
       final row = (wy - dstOriginY) * stride + (wx - dstOriginX);
+      final end = row + len;
+      if (row < 0 || end > dst.length || lut1024.length < 1024) continue;
+
+      if (dtx == 0.0) {
+        final index = !(t > 0.0)
+            ? 0
+            : (t >= 1.0 ? 1023 : (t * 1023 + .5).toInt());
+        final color = fullOpacity
+            ? lut1024[index]
+            : scalePremul255(lut1024[index], opacity255);
+        fillClamped(cov == 256 ? color : scalePremul(color, cov), row, len);
+        continue;
+      }
+
+      if (len >= 16 && cov == 256 && fullOpacity) {
+        if (len == previousLength &&
+            t == previousT &&
+            (opaque ??= _opaqueGradient(lut1024))) {
+          dst.setRange(row, end, dst, previousRow);
+          previousRow = row;
+          continue;
+        }
+        previousT = t;
+        previousLength = len;
+        previousRow = row;
+      } else {
+        previousLength = 0;
+      }
 
       // Entire span stays clamped at an endpoint: fill as a solid run.
       if (t <= 0.0 && dtx <= 0.0) {
@@ -459,8 +492,6 @@ abstract final class SwarBlender {
         continue;
       }
 
-      final end = row + len;
-      if (row < 0 || end > dst.length || lut1024.length < 1024) continue;
       _fillLinearGradientSpanUnchecked(
         dst,
         lut1024,
@@ -473,6 +504,13 @@ abstract final class SwarBlender {
         fullOpacity,
       );
     }
+  }
+
+  static bool _opaqueGradient(Uint32List lut) {
+    for (var i = 0; i < 1024; i++) {
+      if (lut[i] < 0xff000000) return false;
+    }
+    return true;
   }
 
   @pragma('vm:unsafe:no-bounds-checks')
@@ -626,11 +664,29 @@ abstract final class SwarBlender {
       final py = wy + 0.5;
       final px = wx + 0.5;
       // Step normalized (dx, dy) linearly to avoid 2nd-order cancellation near center.
-      var dx = nia * px + nic * py + nitx;
-      var dy = nib * px + nid * py + nity;
+      final dx = nia * px + nic * py + nitx;
+      final dy = nib * px + nid * py + nity;
       final row = (wy - dstOriginY) * stride + (wx - dstOriginX);
       final end = row + len;
       if (row < 0 || end > dst.length || lut1024.length < 1024) continue;
+      // If one component stays outside the unit circle the entire run
+      // samples the last stop. Never skip steps in a partially covered run.
+      if (len >= 8 &&
+          ((dy.abs() >= 1 && dy * nib >= 0) ||
+              (dx.abs() >= 1 && dx * nia >= 0))) {
+        final color = modulateAlpha
+            ? scalePremul255(cEndRaw, opacity255)
+            : cEndRaw;
+        _fillSolidRun(
+          dst,
+          null,
+          null,
+          row,
+          len,
+          cov == 256 ? color : scalePremul(color, cov),
+        );
+        continue;
+      }
       _fillRadialGradientSpanUnchecked(
         dst,
         lut1024,

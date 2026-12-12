@@ -215,8 +215,20 @@ final class Fixtures {
     'linear': () => _gradient(
       VectorGradient.linear(Offset2D.zero, Offset2D(n, n), colors, stops),
     ),
+    'vertical': () => _gradient(
+      VectorGradient.linear(Offset2D.zero, Offset2D(0, n), colors, stops),
+    ),
+    'horizontal': () => _gradient(
+      VectorGradient.linear(Offset2D.zero, Offset2D(n, 0), colors, stops),
+    ),
     'radial': () => _gradient(
       VectorGradient.radial(Offset2D(n / 2, n / 2), n / 2, colors, stops),
+    ),
+    'radialFade': () => _gradient(
+      VectorGradient.radial(Offset2D(n / 2, n / 2), n / 3, const [
+        Color32(0xff0088ff),
+        Color32(0x00ff8800),
+      ], stops),
     ),
     'badge': () => _draw(() => canvas.drawRect(badge, solid)),
     'layer': () => _draw(() {

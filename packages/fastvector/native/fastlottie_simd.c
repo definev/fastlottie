@@ -1409,6 +1409,9 @@ static FL_ALWAYS_INLINE void gradient_linear_src_over_impl(
     const int opaque_lut = full_opacity && (opaque_hint >= 0 ? opaque_hint : fl_lut_is_opaque(lut));
     const uint32_t c_lo_base = full_opacity ? lut[0] : scale_premul_255(lut[0], opacity);
     const uint32_t c_hi_base = full_opacity ? lut[1023] : scale_premul_255(lut[1023], opacity);
+    double previous_t = 0.0;
+    int previous_len = 0;
+    uint32_t* previous_row = NULL;
 
     for (int i = 0; i < count * 2; i += 2) {
         const uint32_t xy = (uint32_t)spans[i], run = (uint32_t)spans[i + 1];
@@ -1436,6 +1439,23 @@ static FL_ALWAYS_INLINE void gradient_linear_src_over_impl(
         const double lx = ia * px + ic * py + itx;
         const double ly = ib * px + id * py + ity;
         double t = ((lx - sx) * gx + (ly - sy) * gy) * inv_len_sq;
+
+        // Equal starting t and step produce identical samples. Only reuse
+        // an immediately preceding, fully written, destination-independent run.
+        if (!masked && opaque_lut && dtx != 0.0) {
+            if (cov == 256 && len >= 16) {
+                if (len == previous_len && t == previous_t) {
+                    memmove(row, previous_row, (size_t)len * sizeof(uint32_t));
+                    previous_row = row;
+                    continue;
+                }
+                previous_t = t;
+                previous_len = len;
+                previous_row = row;
+            } else {
+                previous_len = 0;
+            }
+        }
 
         // Vertical/constant linear gradient: entire span shares exact same t!
         if (dtx == 0.0) {
@@ -1663,7 +1683,12 @@ static FL_ALWAYS_INLINE void gradient_radial_src_over_impl(
         const int vector_end = len & ~3;
         int j = 0;
 
-        if (opaque_lut && cov == 256) {
+        if (len >= 8 && ((fabs(dy) >= 1.0 && dy * nib >= 0.0) ||
+                         (fabs(dx) >= 1.0 && dx * nia >= 0.0))) {
+            // At least one component stays outside the unit circle.
+            uint32_t c = full_opacity ? c_end_raw : scale_premul_255(c_end_raw, opacity);
+            gradient_fill_solid_run(row, len, cov == 256 ? c : scale_premul(c, cov));
+        } else if (opaque_lut && cov == 256) {
 #if defined(__aarch64__) && (defined(__ARM_NEON) || defined(__ARM_NEON__))
             const float32x4_t v1f = vdupq_n_f32(1.0f);
             const float64x2_t v1023 = vdupq_n_f64(1023.0);

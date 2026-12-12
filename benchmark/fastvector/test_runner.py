@@ -32,7 +32,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual((config["sizes"], config["rounds"], config["warmup"]), ([64], 3, 1))
         self.assertTrue(run["host"]["telemetry"])
         cases = json.loads(BASELINE.read_text())["config"]["cases"] + [
-            "blurBounds", "smallMask", "clipped",
+            "blurBounds", "smallMask", "clipped", "horizontal", "vertical", "radialFade",
         ]
         self.assertCountEqual(
             [(r["case"], r["mode"]) for r in run["results"]],
