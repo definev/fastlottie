@@ -92,25 +92,71 @@ int filterVectorPixel(int pixel, VectorColorFilter? filter) {
   }
 }
 
-// Separable Gaussian convolution in premultiplied color space.
-void blurSurface(PixelBufferSurface surface, double sigmaX, double sigmaY) {
+int blurRadius(double sigma, int limit) => (sigma * 3).clamp(0, limit).ceil();
+
+// Separable Gaussian convolution in premultiplied color space. Locate the
+// nontransparent support first, even when saveBlurLayer had no bounds.
+// Only blur layers (source-over with no filter) may skip transparent output.
+(int, int, int, int)? blurSurface(
+  PixelBufferSurface surface,
+  double sigmaX,
+  double sigmaY,
+  int rootWidth,
+  int rootHeight,
+  Uint32List Function(int) acquire,
+) {
   final width = surface.width, height = surface.height;
-  if (width == 0 || height == 0 || sigmaX == 0 && sigmaY == 0) return;
+  if (sigmaX == 0 && sigmaY == 0) return (0, 0, width, height);
   final pixels = surface.buffer.typedList;
-  final scratch = Uint32List(pixels.length);
+  var left = width, right = 0, top = height, bottom = 0;
+  for (var y = 0; y < height; y++) {
+    final row = y * surface.rowStride;
+    var x = 0;
+    while (x < width && pixels[row + x] == 0) {
+      x++;
+    }
+    if (x == width) continue;
+    left = math.min(left, x);
+    top = math.min(top, y);
+    bottom = y + 1;
+    var end = width;
+    while (end > right && pixels[row + end - 1] == 0) {
+      end--;
+    }
+    right = end;
+  }
+  if (right == 0) return null;
+  // Keep the same normalization as a full-surface blur at cropped edges.
+  final rx = blurRadius(sigmaX, rootWidth), ry = blurRadius(sigmaY, rootHeight);
+  final x0 = math.max(0, left - rx), x1 = math.min(width, right + rx);
+  final y0 = math.max(0, top - ry), y1 = math.min(height, bottom + ry);
+  final scratchWidth = x1 - x0;
+  final scratch = acquire(scratchWidth * (bottom - top));
+
   void pass(
     Uint32List source,
     Uint32List target,
     double sigma,
     bool horizontal,
   ) {
+    // A zero sigma is an identity pass. Copy only the active rows between
+    // the compact scratch and the (possibly padded) surface.
     if (sigma == 0) {
-      target.setAll(0, source);
+      for (var y = top; y < bottom; y++) {
+        final i = y * surface.rowStride + x0;
+        final j = (y - top) * scratchWidth;
+        final start = horizontal ? j : i;
+        target.setRange(
+          start,
+          start + scratchWidth,
+          source,
+          horizontal ? i : j,
+        );
+      }
       return;
     }
-    final dimension = horizontal ? width : height;
-    final stride = horizontal ? 1 : surface.rowStride;
-    final radius = (sigma * 3).clamp(0, dimension).ceil();
+    final stride = horizontal ? 1 : scratchWidth;
+    final radius = horizontal ? rx : ry;
     final weights = Float64List(radius + 1);
     weights[0] = 1.0;
     var sum = 1.0;
@@ -120,21 +166,27 @@ void blurSurface(PixelBufferSurface surface, double sigmaX, double sigmaY) {
       weights[i] = weight;
       sum += 2 * weight;
     }
-    for (var y = 0; y < height; y++) {
-      for (var x = 0; x < width; x++) {
-        final i = y * surface.rowStride + x, pos = horizontal ? x : y;
+    final endY = horizontal ? bottom : y1;
+    for (var y = horizontal ? top : y0; y < endY; y++) {
+      for (var x = x0; x < x1; x++) {
+        final i = y * surface.rowStride + x;
+        final j = (y - top) * scratchWidth + x - x0;
+        final origin = horizontal ? i : j;
         var a = 0.0, r = 0.0, g = 0.0, b = 0.0;
-        final lo = math.max(-radius, -pos),
-            hi = math.min(radius, dimension - pos - 1);
+        final lo = math.max(-radius, horizontal ? left - x : top - y);
+        final hi = math.min(
+          radius,
+          horizontal ? right - x - 1 : bottom - y - 1,
+        );
         for (var offset = lo; offset <= hi; offset++) {
-          final pixel = source[i + offset * stride],
+          final pixel = source[origin + offset * stride],
               weight = weights[offset.abs()];
           a += (pixel >>> 24) * weight;
           r += ((pixel >>> 16) & 255) * weight;
           g += ((pixel >>> 8) & 255) * weight;
           b += (pixel & 255) * weight;
         }
-        target[i] =
+        target[horizontal ? j : i] =
             ((a / sum).round() << 24) |
             ((r / sum).round() << 16) |
             ((g / sum).round() << 8) |
@@ -145,4 +197,5 @@ void blurSurface(PixelBufferSurface surface, double sigmaX, double sigmaY) {
 
   pass(pixels, scratch, sigmaX, true);
   pass(scratch, pixels, sigmaY, false);
+  return (x0, y0, x1, y1);
 }

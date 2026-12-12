@@ -65,12 +65,16 @@ def engine_revision():
 def verify(rows):
     """Detect accidental changes in the workload, outside the measured code."""
     grids = {}
+    blurs = {}
     outputs = {}
     for row in rows:
         key = row["mode"], row["size"]
         if row["case"] in ("direct", "record", "replay"):
             if grids.setdefault(key, row["checksum"]) != row["checksum"]:
                 raise ValueError(f"direct, record and replay disagree for {key}")
+        if row["case"] in ("blur", "blurBounds"):
+            if blurs.setdefault(key, row["checksum"]) != row["checksum"]:
+                raise ValueError(f"bounded and unbounded blur disagree for {key}")
         pair = row["case"], row["size"]
         if outputs.setdefault(pair, row["checksum"]) != row["checksum"]:
             print(f"Warning: Dart and native checksums differ for {pair}")
