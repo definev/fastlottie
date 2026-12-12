@@ -61,7 +61,7 @@ flowchart TB
     end
 
     subgraph Tiers["4. Three Rendering Tiers"]
-        TIER1["Tier A: Prewarmed GPU Frames (prepareRaster)\nPre-renders all source frames to List<ui.Image> (32 MiB default cap)"]
+        TIER1["Tier A: Prewarmed GPU Frames (prepareRaster)\nPre-renders unchanged runs to List<ui.Image> (32 MiB default cap)"]
         TIER2["Tier B (Default): Shared Mini-Strip Ping-Pong\n(raster_cache.dart + raster_coordinator.dart)\nDouble-buffered K-frame strips, 32 MiB VRAM budget, batched disposal"]
         TIER3["Tier C (Fallback / Subframe): Direct Canvas + LRU ui.Picture\nDirect vector draw or up to 120 ui.Pictures / 100k commands"]
         PLAYER -->|"1. prepareRaster called"| TIER1
@@ -88,7 +88,7 @@ When [`FastLottiePlayer.draw`](../packages/fastlottie/lib/src/flutter/player.dar
 
 | Tier | When Selected | How It Works | Trade-offs |
 | :--- | :--- | :--- | :--- |
-| **Tier A: Prewarmed GPU Frames** | `await player.prepareRaster(...)` has completed and `useFrameRate: true` | Pre-renders all source frames into `List<ui.Image>` on the GPU (1 frame if `isStatic`); each draw calls `canvas.drawImageRect`. | Lowest possible per-frame UI cost, at the expense of startup preparation time and VRAM (`32 MiB` default per player). |
+| **Tier A: Prewarmed GPU Frames** | `await player.prepareRaster(...)` has completed and `useFrameRate: true` | Stores one `ui.Image` per run of unchanged source samples. Playback maps the source frame to its image slot and calls `canvas.drawImageRect`. | Lowest possible per-frame UI cost, at the expense of startup preparation time and VRAM (`32 MiB` default per player). |
 | **Tier B: Shared Mini-Strip Ping-Pong (Default)** | `FastLottieRenderMode.raster()` (via shared `DefaultRasterCacheScope`) or a custom `cache` | Background workers software-rasterize $K$-frame vertical strips (**Mini-Strips**), store them in LZ4 RAM/disk caches, and maintain double-buffered `ui.Image` handles shared across identical widgets. | Best balance for lists, sticker grids, and chat feeds: very light UI thread, no scroll jank, hard VRAM cap (`32 MiB` default across the whole cache). |
 | **Tier C: Direct Vector Canvas & `ui.Picture` LRU** | `FastLottieRenderMode.vector(...)` (including `useFrameRate: false` for subframes), or cold miss with `allowUiVectorFallback: true` | Draws vectors directly onto `ui.Canvas`; when `rasterCache` is null and `useFrameRate: true`, caches up to `120` `ui.Picture` frames / `100,000` commands (or shares a `FastLottiePictureCache`). | Resolution-independent vector sharpness and subframe support, but heavier UI/GPU load when many complex animations run simultaneously. |
 

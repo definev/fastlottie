@@ -51,7 +51,7 @@ class FastLottieCache {
   /// Disables retention of vector pictures.
   static const none = FastLottieCache(maximumFrames: 0, maximumCommands: 0);
 
-  /// Retains every drawn source frame as a resolution-independent [ui.Picture]
+  /// Retains each distinct source sample as a resolution-independent [ui.Picture]
   /// display list without frame or command-count eviction.
   static const unbounded = FastLottieCache(
     maximumFrames: 1 << 20,
@@ -365,7 +365,8 @@ class FastLottiePlayer extends ChangeNotifier {
     return 0;
   }
 
-  /// Pre-render every source frame for a [width] × [height] logical viewport.
+  /// Pre-render a full loop for a [width] × [height] logical viewport.
+  /// Consecutive samples proven unchanged share one image and budget slot.
   /// Physical dimensions are ceil(logical dimensions × [devicePixelRatio]).
   /// Pass the current view's DPR and prepare again if it or the viewport changes.
   /// The default DPR of 1 preserves calls specifying physical pixels directly.
@@ -400,7 +401,7 @@ class FastLottiePlayer extends ChangeNotifier {
     }
     var pixelWidth = contentSize.width.ceil();
     var pixelHeight = contentSize.height.ceil();
-    final count = composition.isStatic ? 1 : composition.frameCount;
+    final count = composition.retainedFrameCount;
     // Divide before multiplying so an oversized request cannot wrap an int.
     if (pixelWidth > maximumBytes ~/ 4 ~/ count ~/ pixelHeight) {
       if (!fitBudget || maximumBytes < 4 * count) {
@@ -432,7 +433,9 @@ class FastLottiePlayer extends ChangeNotifier {
     final images = <ui.Image>[];
     final scene = composition.sceneTemplate.fork();
     try {
-      for (var i = 0; i < count; i++) {
+      final frames = composition.frameCount;
+      for (var i = 0; i < frames && images.length < count; i++) {
+        if (composition.frameSlot(i) < images.length) continue;
         if (_disposed || generation != _rasterGeneration) {
           throw StateError('Raster preparation cancelled');
         }
@@ -506,7 +509,7 @@ class FastLottiePlayer extends ChangeNotifier {
   // 30 FPS raster cache cannot repaint the same image twice per sample.
   double _relativeSample(double progress, bool useFrameRate) {
     final span = composition.endFrame - composition.startFrame;
-    var relative = (progress.clamp(0.0, 1.0) * span)
+    final relative = (progress.clamp(0.0, 1.0) * span)
         .clamp(0.0, math.max(0.0, span - 1.0))
         .toDouble();
     final shared = rasterCache;
@@ -514,11 +517,17 @@ class FastLottiePlayer extends ChangeNotifier {
     if (!useFrameRate) return relative;
     if (shared != null && _rasterFrames == null) {
       final step = shared._step(composition, maximumFrameRate);
-      relative = (relative / step + 1e-7).floor() * step;
-    } else {
-      relative = (relative + 1e-7).floorToDouble();
+      return (relative / step + 1e-7).floor() * step;
     }
-    return relative;
+    // Keep repaint keys in source time, even when prepareRaster or
+    // clearCache changes the storage layout during playback.
+    final index = (relative + 1e-7).floor();
+    if (index == 0 || (_rasterFrames == null && cache.maximumFrames == 0)) {
+      return index.toDouble();
+    }
+    return composition.sceneTemplate
+        .canonicalSourceFrame(index, composition.frameCount)
+        .toDouble();
   }
 
   /// Paint progress in `[0, 1]`. By default, quantize to the composition frame rate.
@@ -577,7 +586,8 @@ class FastLottiePlayer extends ChangeNotifier {
         : targetLocal.shift(destination.topLeft);
     final raster = _rasterFrames;
     if (raster != null && useFrameRate) {
-      final index = c.isStatic ? 0 : relative.toInt();
+      // Prepared images use compact slots, independent of source indices.
+      final index = c.frameSlot(relative.toInt());
       final sx = _rasterSize!.width / c.width,
           sy = _rasterSize!.height / c.height;
       canvas.drawImageRect(
@@ -701,11 +711,14 @@ class FastLottiePlayer extends ChangeNotifier {
         !sharedPictures.isDisposed &&
         cache.maximumFrames > 0) {
       final commandsPerFrame = c.sceneTemplate.commands;
+      final capacity = math.min(
+        cache.maximumFrames,
+        cache.maximumCommands ~/ commandsPerFrame,
+      );
       final loopFits =
-          c.isStatic ||
           !sharedPictures.bypassOversizedLoops ||
-          (c.frameCount <= cache.maximumFrames &&
-              commandsPerFrame <= cache.maximumCommands ~/ c.frameCount);
+          c.frameCount <= capacity ||
+          (capacity > 0 && c.retainedFrameCount <= capacity);
       if (!loopFits) {
         _misses++;
         _scene.draw(FlutterVectorCanvas(canvas), frame);
