@@ -10,6 +10,13 @@ final class EasingTable {
   EasingTable(this.data);
   static final EasingTable empty = EasingTable(Float64List(0));
   Float64List data;
+
+  // Adjacent tracks often use the same interned curve at the same progress.
+  // The controls are immutable after compilation. Forks can share this one
+  // exact result without sharing a cursor or a track output buffer.
+  int _index = -1;
+  double _x = 0;
+  double _result = 0;
 }
 
 /// Shared per-scene keyframe data arena.
@@ -283,7 +290,16 @@ class Keyframes {
   double ease(int index, double x) {
     if (x <= 0.0) return 0.0;
     if (x >= 1.0) return 1.0;
-    final controls = _slab.easingTable.data;
+    final table = _slab.easingTable;
+    if (table._index == index && table._x == x) return table._result;
+    final result = _solve(table.data, index, x);
+    table._index = index;
+    table._x = x;
+    table._result = result;
+    return result;
+  }
+
+  static double _solve(Float64List controls, int index, double x) {
     final x1 = controls[index], y1 = controls[index + 1];
     final x2 = controls[index + 2], y2 = controls[index + 3];
     if (x1 == y1 && x2 == y2) return x;
@@ -437,9 +453,27 @@ class Track {
   /// Segment selected by the most recent call to [at].
   int get segmentIndex => _cursor;
 
+  /// Identifies the current sample within this track after [at]. Finite
+  /// keyframe times increase strictly, so a hold can use its start time.
+  /// The two tails have distinct keys even when a seek leaves a stale cursor.
+  double get sampleKey {
+    final data = keyframes;
+    if (data == null) return 0;
+    if (_last < data.firstTime) return double.negativeInfinity;
+    if (_last >= data.lastTime) return double.infinity;
+    return data.isHold(_cursor) ? data.timeAt(_cursor) : _last;
+  }
+
+  /// Returns a borrowed, read-only sample, valid until the next evaluation.
+  @pragma('vm:prefer-inline')
   Float32List at(double frame) {
     if (constant != null) return constant!;
     if (frame == _last) return _output!;
+    return _evaluate(frame);
+  }
+
+  Float32List _evaluate(double frame) {
+    final previous = _last;
     _last = frame;
     final data = keyframes!;
     final times = data.times;
@@ -451,10 +485,12 @@ class Track {
     final len = data.width;
     final output = _output ??= Float32List(len);
     if (frame < times[tOff]) {
+      if (previous < times[tOff]) return output;
       output.setRange(0, len, values, vOff);
       return output;
     }
     if (frame >= times[tOff + cnt - 1]) {
+      if (previous >= times[tOff + cnt - 1]) return output;
       output.setRange(0, len, values, vOff + (cnt - 1) * stride);
       return output;
     }
@@ -476,6 +512,11 @@ class Track {
     final a = vOff + key * stride;
     final flags = data.metadata[data.metaOffset + key];
     if (flags & Keyframes.holdFlag != 0) {
+      // The cursor can survive a seek past either end of the track.
+      // Check the previous time against both boundaries before reusing it.
+      if (previous >= times[tOff + key] && previous < times[tOff + key + 1]) {
+        return output;
+      }
       output.setRange(0, len, values, a);
       return output;
     }

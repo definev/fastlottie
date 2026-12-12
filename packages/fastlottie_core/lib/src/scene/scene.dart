@@ -395,8 +395,7 @@ class _Layer {
   bool hasChildren = false;
   int index = 0;
   _LayerCanvasState? _canvas;
-  _LayerCanvasState _ensureCanvas() =>
-      _canvas ??= _LayerCanvasState(blendMode);
+  _LayerCanvasState _ensureCanvas() => _canvas ??= _LayerCanvasState(blendMode);
   VectorPaint get contentPaint => _ensureCanvas().contentPaint;
   VectorPaint? get blendPaint => _ensureCanvas().blendPaint;
   VectorPaint get _maskAlphaPaint => _ensureCanvas().maskAlphaPaint;
@@ -1340,6 +1339,11 @@ VectorPath _contour(
   return path;
 }
 
+final class _BezierBounds {
+  double key = double.nan;
+  double left = 0, top = 0, right = 0, bottom = 0;
+}
+
 class _BezierGeometry extends _Geometry {
   _BezierGeometry(
     this.track,
@@ -1347,6 +1351,9 @@ class _BezierGeometry extends _Geometry {
     this.closures = const [],
     this.reverse = false,
   ]);
+  // A fill and stroke may reference the same morph. Keep only its local
+  // control hull. Stroke padding and transforms are applied by each caller.
+  _BezierBounds? _lastBounds;
   final Track track;
   final bool closed;
   final List<(bool, bool)> closures;
@@ -1382,6 +1389,15 @@ class _BezierGeometry extends _Geometry {
   @override
   bool computeBoundsInto(double frame, Float64List out4) {
     final pts = track.at(frame);
+    final key = track.sampleKey;
+    final bounds = _lastBounds ??= _BezierBounds();
+    if (bounds.key == key) {
+      out4[0] = bounds.left;
+      out4[1] = bounds.top;
+      out4[2] = bounds.right;
+      out4[3] = bounds.bottom;
+      return true;
+    }
     if (pts.isEmpty) {
       out4[0] = out4[1] = out4[2] = out4[3] = 0.0;
       return true;
@@ -1404,10 +1420,11 @@ class _BezierGeometry extends _Geometry {
       if (oy < minY) minY = oy;
       if (oy > maxY) maxY = oy;
     }
-    out4[0] = minX;
-    out4[1] = minY;
-    out4[2] = maxX;
-    out4[3] = maxY;
+    bounds.left = out4[0] = minX;
+    bounds.top = out4[1] = minY;
+    bounds.right = out4[2] = maxX;
+    bounds.bottom = out4[3] = maxY;
+    bounds.key = key;
     return true;
   }
 

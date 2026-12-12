@@ -38,6 +38,23 @@ gamma correction, and SIMD scalar tails are all preserved. Tests lock the
 content keys of three fixtures from before the layout change to catch accidental
 disk-cache invalidation.
 
+### Reusing samples during playback
+
+Each easing table remembers one result, keyed by the exact curve offset and
+Float64 progress. Tracks in a fork share the compiled controls and this result.
+Each player keeps its own output. A track can reuse that output across a hold,
+before the first key, or from the last key onward. A seek must stay inside the
+same interval for reuse, even if the segment cursor has not moved.
+
+The software renderer stores one set of local bounds per Bézier geometry on
+first use. Fill and stroke can share the bounds of the same sample. Interpolated
+samples use their exact frame, holds use the segment start, and the two ends of
+the timeline have distinct keys. The renderer still applies stroke padding,
+placement and clipping on each draw.
+
+Use [the sticker benchmark](../benchmark/stickers/README.md) with `--walk` to
+time the flat scene traversal separately from full CPU playback.
+
 ## Benchmarks and Verification
 
 `tool/benchmark_data_layout.py` extracts the exact track, polygon, and stroke

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from run import ROOT, checks, select
+from run import ROOT, checks, select, walk_checks
 
 
 class StickerRunnerTest(unittest.TestCase):
@@ -27,7 +27,7 @@ class StickerRunnerTest(unittest.TestCase):
             subprocess.run([
                 sys.executable, Path(__file__).with_name("run.py"),
                 ROOT / "benchmark/fixtures/tgs", "--sizes", "64", "--counts", "2",
-                "--ticks", "5", "--output", output,
+                "--ticks", "5", "--walk", "--output", output,
             ], check=True)
             report = json.loads(output.read_text())
 
@@ -46,6 +46,15 @@ class StickerRunnerTest(unittest.TestCase):
         self.assertLessEqual(resident["strokeOutlineBytes"], 2 * 512 * 1024)
         self.assertEqual(resident["files"], shared["files"])
         self.assertEqual(resident["checksum"], shared["checksum"])
+        walk, = report["walk"]
+        self.assertEqual(walk["files"], shared["files"])
+        self.assertEqual(walk["ticks"], shared["ticks"])
+        self.assertLessEqual(walk["p50Us"], walk["p95Us"])
+        original_walk = walk_checks(report)
+        walk["p50Us"] += 100
+        self.assertEqual(walk_checks(report), original_walk)
+        walk["checksum"] ^= 1
+        self.assertNotEqual(walk_checks(report), original_walk)
         original = checks(report)
         resident["p50Us"] += 100
         self.assertEqual(checks(report), original)
