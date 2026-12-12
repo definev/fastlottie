@@ -6,6 +6,9 @@ import '../core/primitives.dart';
 import '../geometry/path_geometry.dart';
 import '../geometry/raster_geometry.dart';
 import '../geometry/vector_path.dart';
+import '../platform/simd_stub.dart'
+    if (dart.library.ffi) '../platform/simd_io.dart'
+    if (dart.library.js_interop) '../platform/simd_wasm.dart';
 import 'gradient_lut.dart';
 import 'pixel_buffer_surface.dart';
 import 'scanline_rasterizer.dart';
@@ -23,6 +26,8 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
   final _binarySpans = RleSpans(initialSpans: 0);
   final _stroke = PolyPath();
   final _strokeScratch = StrokeScratch();
+  NativePixelBuffer? _nativeLut;
+  VectorGradient? _lastGradient;
   bool _disposed = false;
 
   @override
@@ -98,26 +103,42 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
     final filter = paint.colorFilter;
     final stride = surface.rowStride;
     final evenOdd = fillRule == FillRule2D.evenOdd;
-    if (shader == null &&
+    final plainFill =
+        shader == null &&
         filter == null &&
         clip == null &&
         paint.isAntiAlias &&
-        mode == BlendMode2D.srcOver &&
-        workspace.rasterizeSolid(
-          outline,
-          evenOdd,
-          null,
-          0,
-          0,
-          surface.width,
-          surface.height,
-          pixels,
-          0,
-          0,
-          stride,
-          color,
-        )) {
-      return;
+        mode == BlendMode2D.srcOver;
+    if (plainFill) {
+      final filled = workspace.preferNative
+          ? workspace.rasterizeSolid(
+              outline,
+              evenOdd,
+              null,
+              0,
+              0,
+              surface.width,
+              surface.height,
+              pixels,
+              0,
+              0,
+              stride,
+              color,
+            )
+          : workspace.rasterizeSolidDart(
+              outline,
+              evenOdd,
+              0,
+              0,
+              surface.width,
+              surface.height,
+              pixels.typedList,
+              0,
+              0,
+              stride,
+              color,
+            );
+      if (filled) return;
     }
     workspace.rasterize(
       outline,
@@ -129,11 +150,7 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
       surface.height,
     );
     if (_spans.spanCount == 0) return;
-    if (shader == null &&
-        filter == null &&
-        clip == null &&
-        paint.isAntiAlias &&
-        mode == BlendMode2D.srcOver) {
+    if (plainFill) {
       SwarBlender.fillSolidSpans(pixels.typedList, 0, 0, stride, _spans, color);
       return;
     }
@@ -145,9 +162,17 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
         if (!paint.isAntiAlias) geometry = _thresholdGeometry();
         RleSpans.intersect(geometry, clip, spans);
       }
-      final dst = pixels.typedList;
       final sampler = shader == null ? null : SoftwareGradientSampler(shader);
       final opacity = paint.color.argb >>> 24;
+      if (sampler != null &&
+          filter == null &&
+          mode == BlendMode2D.srcOver &&
+          (paint.isAntiAlias || clip != null) &&
+          sampler.supportsSpans) {
+        _fillGradient(surface, spans, sampler, inverse!, opacity);
+        return;
+      }
+      final dst = pixels.typedList;
       final solid = filterVectorPixel(color, filter);
       final words = spans.data;
       final antialias = paint.isAntiAlias || clip != null;
@@ -179,6 +204,79 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
     }
   }
 
+  void _fillGradient(
+    PixelBufferSurface target,
+    RleSpans spans,
+    SoftwareGradientSampler sampler,
+    Affine2D m,
+    int opacity,
+  ) {
+    if (opacity == 0 || spans.spanCount == 0) return;
+    final g = sampler.gradient;
+    final start = g.start;
+    // Span kernels encode a centered radial gradient as two endpoints.
+    final ex = g.end?.dx ?? start.dx + g.radius!;
+    final ey = g.end?.dy ?? start.dy;
+    final radial = g.radius != null;
+    final dst = target.buffer;
+    final stride = target.rowStride;
+    if (workspace.preferNative && isNativeGradientSupported) {
+      // Keep a single upload buffer per backend. A Wasm allocation may grow
+      // memory, so fetch typed views only after allocating it.
+      final lut = _nativeLut ??= NativePixelBuffer(1024);
+      if (!identical(g, _lastGradient)) {
+        lut.typedList.setAll(0, sampler.lut);
+        _lastGradient = g;
+      }
+      if (nativeGradientSpans(
+        dst,
+        0,
+        0,
+        stride,
+        spans.buffer,
+        spans.spanCount,
+        lut,
+        opacity,
+        0,
+        radial,
+        m.a,
+        m.b,
+        m.c,
+        m.d,
+        m.tx,
+        m.ty,
+        start.dx,
+        start.dy,
+        ex,
+        ey,
+      )) {
+        return;
+      }
+    }
+    final fill = radial
+        ? SwarBlender.fillRadialGradientSpans
+        : SwarBlender.fillLinearGradientSpans;
+    fill(
+      dst.typedList,
+      0,
+      0,
+      stride,
+      spans,
+      sampler.lut,
+      opacity,
+      m.a,
+      m.b,
+      m.c,
+      m.d,
+      m.tx,
+      m.ty,
+      start.dx,
+      start.dy,
+      ex,
+      ey,
+    );
+  }
+
   RleSpans _thresholdGeometry() {
     _binarySpans.clear();
     var words = _spans.data;
@@ -196,6 +294,9 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _nativeLut?.dispose();
+    _nativeLut = null;
+    _lastGradient = null;
     workspace.dispose();
     _spans.dispose();
     _binarySpans.dispose();
