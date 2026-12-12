@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -10,6 +11,19 @@ abstract final class FlutterPixelBridge {
     final width = surface.width, height = surface.height;
     if (width == 0 || height == 0) {
       throw ArgumentError('An image requires a nonempty pixel surface');
+    }
+    if (const bool.fromEnvironment('dart.library.js_interop')) {
+      // Web ImageDescriptor.raw routes through a BMP codec that indexes
+      // Uint32 pixels by byte stride. Decode premultiplied rows directly.
+      final image = Completer<ui.Image>();
+      decodeBgra(
+        surface.copyBgraBytes(),
+        width,
+        height,
+        image.complete,
+        rowBytes: surface.rowStride * 4,
+      );
+      return image.future;
     }
     final buffer = await ui.ImmutableBuffer.fromUint8List(
       surface.copyBgraBytes(),

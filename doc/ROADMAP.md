@@ -63,7 +63,7 @@ Ba tháng đầu dự kiến dành 50% thời gian cho FastLottie, 30% cho FastV
 Thứ tự dưới đây là đề xuất. Nếu đo đạc cho thấy một tối ưu đã có hoặc ít tác dụng, ưu tiên điểm nghẽn tiếp theo có bằng chứng.
 
 - [x] **01 · FastVector** — Tạo [benchmark CPU độc lập](../benchmark/fastvector/README.md) cho các phép vẽ, lưu [cấu hình và số đo ban đầu](../benchmark/results/fastvector_baseline.json).
-- [ ] **02 · FastVector** — So ảnh chuẩn khi vẽ trực tiếp và khi phát lại lệnh trên CPU, Flutter và web.
+- [x] **02 · FastVector** — So ảnh chuẩn khi vẽ trực tiếp và khi phát lại lệnh trên CPU, Flutter và web.
 - [ ] **03 · FastVector** — Tăng tốc gradient tuyến tính và hướng tâm theo từng đoạn pixel, kiểm tra opacity, transform, stride và đường dự phòng.
 - [ ] **04 · FastVector** — Thử cấp phát layer theo vùng cần vẽ và dùng lại bộ nhớ tạm. Kiểm tra clip lồng nhau và phần blur lan ra ngoài biên.
 - [ ] **05 · FastLottie** — Mở rộng bộ mẫu tương thích và lưu ảnh tham chiếu cho các lỗi đã xác nhận.
