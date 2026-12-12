@@ -7,7 +7,7 @@ Bộ đo gọi trực tiếp `fastvector` bằng Dart AOT. Mỗi tổ hợp phé
 Cần Python 3, Dart SDK của workspace và trình biên dịch C cho Native Assets. Chạy `flutter pub get` nếu workspace chưa được thiết lập. Runner dùng thư viện chuẩn Python và giới hạn build hook ở `--root-package=fastvector`.
 
 ```sh
-# Đo đủ 18 phép × 3 kích thước × 2 chế độ
+# Đo đủ 21 phép × 3 kích thước × 2 chế độ
 python3 benchmark/fastvector/run.py
 
 # So sánh giao mask và chi phí clip khi vẽ lặp
@@ -17,7 +17,7 @@ python3 benchmark/fastvector/run.py --cases coverage smallMask direct clipped
 python3 benchmark/fastvector/run.py --cases badge layer blur blurBounds
 
 # Đo nhanh các phép liên quan đến gradient
-python3 benchmark/fastvector/run.py --cases solid linear radial --sizes 256 512 --modes native
+python3 benchmark/fastvector/run.py --cases solid linear horizontal vertical radial radialFade --sizes 256 512
 
 # Kiểm tra toàn bộ phép đo ở 64 px và các tham số không hợp lệ
 python3 benchmark/fastvector/test_runner.py
@@ -36,6 +36,8 @@ Mặc định kết quả nằm ở `build/bench/fastvector_cpu/results.json`. C
 | `coverage` | Giao hai mặt nạ RLE tạo sẵn từ contour và hình chữ nhật |
 | `smallMask` | Giao cùng contour với ô 24×24 ở tâm. Cả hai mặt nạ RLE được tạo trước khi đo |
 | `solid`, `linear`, `radial` | Tô kín surface bằng màu đặc hoặc gradient hai màu. Gradient tuyến tính theo đường chéo, gradient hướng tâm có bán kính bằng nửa chiều rộng |
+| `horizontal`, `vertical` | Cùng hai màu đục như `linear`. Gradient ngang lặp lại cùng dãy màu trên mỗi hàng. Gradient dọc có một màu duy nhất trên mỗi hàng |
+| `radialFade` | Gradient ở tâm với bán kính bằng một phần ba chiều rộng, chuyển từ màu đục sang trong suốt. Các hàng nằm hoàn toàn ngoài bán kính giữ nguyên nền |
 | `badge`, `layer`, `blur` | Vẽ ô 24×24 ở tâm lần lượt trực tiếp, qua layer có alpha 128 giới hạn theo ô, hoặc qua layer blur toàn surface với sigma 1 px |
 | `blurBounds` | Cùng nội dung và sigma như `blur`, truyền vùng ô 24×24 vào `saveBlurLayer`. Runner kiểm tra hai checksum trùng nhau khi đo cả hai cách trong cùng chế độ và kích thước |
 | `allocate` | Tạo `PixelBufferSurface`, ghi pixel đầu, đọc pixel đầu và cuối, rồi giải phóng. Hệ điều hành có thể trì hoãn cấp trang nhớ |
