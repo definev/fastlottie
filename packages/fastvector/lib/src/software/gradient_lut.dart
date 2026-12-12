@@ -54,6 +54,32 @@ final class SoftwareGradientSampler {
 
   final VectorGradient gradient;
   final Uint32List _lut;
+  // Shared with the backend only. Public buildGradientLut returns a copy.
+  Uint32List get lut => _lut;
+
+  bool get supportsSpans {
+    if (gradient.tileMode != TileMode2D.clamp || gradient.focal != null) {
+      return false;
+    }
+    // Incremental span evaluation and SIMD square roots can round a sample
+    // to an adjacent LUT entry. Require at least 255 LUT intervals per
+    // transition so a straight 8-bit channel changes by at most one step.
+    final stops = gradient.stops;
+    for (var i = 1; i < stops.length; i++) {
+      if (stops[i] - stops[i - 1] < 255 / 1023) return false;
+    }
+    final radius = gradient.radius;
+    if (radius == null) {
+      final lengthSq = _dx * _dx + _dy * _dy;
+      return lengthSq > 1e-12 && lengthSq.isFinite;
+    }
+    // Avoid kernel radius clamping or loss of precision in the endpoint.
+    final x = gradient.start.dx;
+    return radius >= .001 &&
+        (radius * radius).isFinite &&
+        ((x + radius) - x - radius).abs() <= radius * 1e-12;
+  }
+
   final double _dx, _dy;
 
   @pragma('vm:prefer-inline')
