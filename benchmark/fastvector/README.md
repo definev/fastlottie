@@ -7,8 +7,11 @@ Bộ đo gọi trực tiếp `fastvector` bằng Dart AOT. Mỗi tổ hợp phé
 Cần Python 3, Dart SDK của workspace và trình biên dịch C cho Native Assets. Chạy `flutter pub get` nếu workspace chưa được thiết lập. Runner dùng thư viện chuẩn Python và giới hạn build hook ở `--root-package=fastvector`.
 
 ```sh
-# Đo đủ 15 phép × 3 kích thước × 2 chế độ
+# Đo đủ 16 phép × 3 kích thước × 2 chế độ
 python3 benchmark/fastvector/run.py
+
+# So sánh vẽ trực tiếp, qua layer và hai cách khai báo vùng blur
+python3 benchmark/fastvector/run.py --cases badge layer blur blurBounds
 
 # Đo nhanh các phép liên quan đến gradient
 python3 benchmark/fastvector/run.py --cases solid linear radial --sizes 256 512 --modes native
@@ -30,6 +33,7 @@ Mặc định kết quả nằm ở `build/bench/fastvector_cpu/results.json`. C
 | `coverage` | Giao hai mặt nạ RLE tạo sẵn từ contour và hình chữ nhật |
 | `solid`, `linear`, `radial` | Tô kín surface bằng màu đặc hoặc gradient hai màu. Gradient tuyến tính theo đường chéo, gradient hướng tâm có bán kính bằng nửa chiều rộng |
 | `badge`, `layer`, `blur` | Vẽ ô 24×24 ở tâm lần lượt trực tiếp, qua layer có alpha 128 giới hạn theo ô, hoặc qua layer blur toàn surface với sigma 1 px |
+| `blurBounds` | Cùng nội dung và sigma như `blur`, truyền vùng ô 24×24 vào `saveBlurLayer`. Runner kiểm tra hai checksum trùng nhau khi đo cả hai cách trong cùng chế độ và kích thước |
 | `allocate` | Tạo `PixelBufferSurface`, ghi pixel đầu, đọc pixel đầu và cuối, rồi giải phóng. Hệ điều hành có thể trì hoãn cấp trang nhớ |
 | `direct`, `record`, `replay` | Cùng lưới 16 hình chữ nhật. Đo riêng vẽ trực tiếp, xóa và ghi lại recorder, hoặc phát lại lệnh đã ghi. Phát lại bao gồm raster |
 
@@ -57,3 +61,9 @@ Apple M5, macOS ARM64, Dart 3.15.0-219.0.dev AOT, engine `327f26b`. Bảng tríc
 | Ô với blur toàn surface | 8.039,375 | 8.239,333 |
 
 Ở kích thước này, scanline mất ít thời gian hơn rõ rệt khi bật native. Hai gradient vẫn mất khoảng 3,6 ms mỗi lần tô. Khi đánh giá PR 03, đối chiếu cả ba kích thước với `solid`. Với PR 04, giữ nguyên ô 24×24, thay đổi kích thước surface và so `badge`, `layer`, `blur` cùng RSS đỉnh.
+
+### Bộ nhớ layer từ PR 04
+
+Mốc PR 01 có 15 phép đo. So `blurBounds` với `blur` trong cùng lần chạy để đánh giá tác động của việc truyền vùng vẽ. Ở 512×512, `blur` vẫn cần layer 1 MiB và quét toàn bộ layer để tìm nội dung. Với `blurBounds`, vùng đệm 3 px mỗi phía đưa kích thước layer lên 30×30. Cả hai dùng vùng tạm 30×24 cho lượt lọc ngang. Tổng dung lượng pixel của layer và vùng tạm trong trường hợp có bounds là 6.480 byte, chưa tính surface đích và chi phí quản lý.
+
+Mỗi canvas giữ lại tối đa một layer rảnh và một mảng tạm cho blur, mỗi phần tối đa 1 MiB. Các layer lồng nhau đang dùng được cấp riêng. Gọi `dispose()` trên canvas để giải phóng bộ nhớ giữ lại.

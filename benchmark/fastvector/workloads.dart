@@ -135,6 +135,12 @@ final class Fixtures {
     return _draw(() => canvas.drawRect(rect, paint));
   }
 
+  Workload _blur(Rect2D? bounds) => _draw(() {
+    canvas.saveBlurLayer(bounds, 1, 1);
+    canvas.drawRect(badge, solid);
+    canvas.restore();
+  });
+
   Workload _allocation() {
     var value = 0;
     return (
@@ -209,11 +215,8 @@ final class Fixtures {
       canvas.drawRect(badge, solid);
       canvas.restore();
     }),
-    'blur': () => _draw(() {
-      canvas.saveBlurLayer(null, 1, 1);
-      canvas.drawRect(badge, solid);
-      canvas.restore();
-    }),
+    'blur': () => _blur(null),
+    'blurBounds': () => _blur(badge),
     'allocate': _allocation,
     'direct': () => _draw(() => _grid(canvas)),
     'record': () => (

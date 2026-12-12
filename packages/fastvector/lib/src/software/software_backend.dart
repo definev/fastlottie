@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import '../backend/vector_canvas.dart';
 import '../core/paint.dart';
@@ -308,7 +309,47 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
 final class SoftwareVectorCanvas
     with VectorCanvasEffects
     implements VectorCanvas {
-  SoftwareVectorCanvas._(this._backend, this._target);
+  SoftwareVectorCanvas._(this._backend, this._target)
+    : _rootWidth = _target.width,
+      _rootHeight = _target.height;
+
+  final int _rootWidth, _rootHeight;
+
+  // Only idle buffers count toward the cap. Never lend an active layer to
+  // a nested saveLayer or retain an unusually large surface between draws.
+  static const _maxCachedPixels = 512 * 512;
+  PixelBufferSurface? _idleLayer;
+  Uint32List? _blurScratch;
+
+  PixelBufferSurface _acquireLayer(int width, int height) {
+    final idle = _idleLayer;
+    if (idle != null && idle.width == width && idle.height == height) {
+      _idleLayer = null;
+      if (_backend.workspace.preferNative) {
+        simdClearPixels(idle.buffer, width * height);
+      } else {
+        idle.buffer.typedList.fillRange(0, width * height, 0);
+      }
+      return idle;
+    }
+    return PixelBufferSurface(width, height);
+  }
+
+  void _releaseLayer(PixelBufferSurface surface) {
+    if (surface.width * surface.height > _maxCachedPixels) {
+      surface.dispose();
+      return;
+    }
+    _idleLayer?.dispose();
+    _idleLayer = surface;
+  }
+
+  Uint32List _scratch(int count) {
+    if (count > _maxCachedPixels) return Uint32List(count);
+    final cached = _blurScratch;
+    if (cached != null && cached.length >= count) return cached;
+    return _blurScratch = Uint32List(count);
+  }
 
   final SoftwareVectorBackend _backend;
   PixelBufferSurface _target;
@@ -352,15 +393,36 @@ final class SoftwareVectorCanvas
 
   void _saveLayer(Rect2D? bounds, VectorPaint paint, [(double, double)? blur]) {
     _checkAlive();
-    final layer = _SoftwareLayer(
-      _target,
-      _layerRegion(bounds),
-      paint.copy(),
-      blur,
+    var (left, top, right, bottom) = _layerRegion(bounds);
+    // An inherited clip applies once on restore. It may exclude pixels
+    // needed by a blur nested inside an otherwise ordinary layer.
+    final empty = left >= right || top >= bottom || _clip?.spans.spanCount == 0;
+    if (empty) {
+      left = top = right = bottom = 0;
+    } else if (blur != null && bounds != null) {
+      // Blur bounds describe the content. Keep a three-sigma halo on each
+      // axis to match the finite support of the separable convolution.
+      final rx = blurRadius(blur.$1, _rootWidth);
+      final ry = blurRadius(blur.$2, _rootHeight);
+      left = math.max(0, left - rx);
+      top = math.max(0, top - ry);
+      right = math.min(_target.width, right + rx);
+      bottom = math.min(_target.height, bottom + ry);
+    }
+    final layer = _SoftwareLayer(_target, left, top, paint.copy(), blur, empty);
+    // Avoid zero-length native allocations on empty clips.
+    final buffer = _acquireLayer(
+      empty ? 1 : right - left,
+      empty ? 1 : bottom - top,
     );
-    final buffer = PixelBufferSurface(_target.width, _target.height);
     _stack.add(_SavedCanvas(_transform, _clip, layer));
     _target = buffer;
+    // Keep subsequent geometry, gradients and local clips in layer pixels.
+    if (left != 0 || top != 0) {
+      _transform = _transform.translateAfter(
+        Offset2D(-left.toDouble(), -top.toDouble()),
+      );
+    }
     // Apply the inherited coverage once, when the isolated layer is restored.
     _clip = null;
   }
@@ -379,7 +441,7 @@ final class SoftwareVectorCanvas
     try {
       _compositeLayer(source, layer);
     } finally {
-      source.dispose();
+      _releaseLayer(source);
     }
   }
 
@@ -525,6 +587,9 @@ final class SoftwareVectorCanvas
     }
     _clip?.release();
     _clip = null;
+    _idleLayer?.dispose();
+    _idleLayer = null;
+    _blurScratch = null;
   }
 
   (int, int, int, int) _layerRegion(Rect2D? bounds) {
@@ -557,16 +622,24 @@ final class SoftwareVectorCanvas
   }
 
   void _compositeLayer(PixelBufferSurface source, _SoftwareLayer layer) {
-    final (x0, y0, x1, y1) = layer.region;
-    if (x1 <= x0 || y1 <= y0) return;
-    if (layer.blur case (final x, final y)) blurSurface(source, x, y);
+    if (layer.empty) return;
+    var x0 = layer.left, y0 = layer.top;
+    var x1 = x0 + source.width, y1 = y0 + source.height;
+    if (layer.blur case (final x, final y)) {
+      final area = blurSurface(source, x, y, _rootWidth, _rootHeight, _scratch);
+      if (area == null) return;
+      x0 = layer.left + area.$1;
+      y0 = layer.top + area.$2;
+      x1 = layer.left + area.$3;
+      y1 = layer.top + area.$4;
+    }
     final src = source.buffer.typedList;
     final dst = _target.buffer.typedList;
     final mode = layer.paint.blendMode;
     final filter = layer.paint.colorFilter;
     final opacity = layer.paint.color.argb >>> 24;
     void drawRun(int y, int left, int right, int coverage) {
-      final sourceRow = y * source.rowStride,
+      final sourceRow = (y - layer.top) * source.rowStride - layer.left,
           destinationRow = y * _target.rowStride;
       for (var x = left; x < right; x++) {
         final i = destinationRow + x;
@@ -622,9 +695,17 @@ final class _SavedCanvas {
 }
 
 final class _SoftwareLayer {
-  _SoftwareLayer(this.parent, this.region, this.paint, this.blur);
+  _SoftwareLayer(
+    this.parent,
+    this.left,
+    this.top,
+    this.paint,
+    this.blur,
+    this.empty,
+  );
   final PixelBufferSurface parent;
-  final (int, int, int, int) region;
+  final int left, top;
   final VectorPaint paint;
   final (double, double)? blur;
+  final bool empty;
 }

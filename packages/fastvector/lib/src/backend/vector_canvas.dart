@@ -118,6 +118,8 @@ abstract interface class VectorCanvas {
   });
 
   /// Draws [content] into an isolated Gaussian-blurred layer.
+  /// Supply local content [bounds] before blurring, or null if unknown.
+  /// The result may extend beyond those bounds. Use a clip to limit output.
   void applyBlur(
     Rect2D? bounds,
     double sigmaX,
@@ -126,6 +128,7 @@ abstract interface class VectorCanvas {
   );
 
   /// Saves a layer whose contents are Gaussian-blurred on restore.
+  /// As in [applyBlur], [bounds] enclose the input, including stroke extents.
   void saveBlurLayer(Rect2D? bounds, double sigmaX, double sigmaY);
 
   /// Releases canvas-owned resources. Balance save and restore before calling

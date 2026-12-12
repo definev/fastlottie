@@ -150,7 +150,31 @@ void _check(_Fixture scene, Uint32List pixels, String target) {
   }
 }
 
+// A unit-sigma discrete Gaussian on the software backends. Flutter's image
+// filter uses a different approximation, so it has no byte-exact reference.
+final _boundedBlur = (
+  draw: (VectorCanvas c) {
+    for (final x in [4.0, 11.0]) {
+      final point = Rect2D.fromLTWH(x, 6, 1, 1);
+      c.applyBlur(point, 1, 0, (layer) => layer.drawRect(point, _paint));
+    }
+  },
+  pixel: (int x, int y) {
+    if (y != 6 || x < 1 || x > 14) return 0;
+    return const [1, 14, 62, 102, 62, 14, 1][(x - 1) % 7] * 0x1010000;
+  },
+  tolerance: 0,
+);
+
 void conformanceTests({required bool native, bool flutter = false}) {
+  test('bounded blur', () {
+    final commands = VectorCommandRecorder.portable();
+    addTearDown(commands.dispose);
+    _boundedBlur.draw(commands);
+    final direct = _software(_boundedBlur.draw, native);
+    _check(_boundedBlur, direct, 'software');
+    expect(_software(commands.replay, native), orderedEquals(direct));
+  });
   for (final entry in _fixtures.entries) {
     test(entry.key, () async {
       final scene = entry.value;

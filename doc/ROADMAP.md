@@ -65,7 +65,7 @@ Thứ tự dưới đây là đề xuất. Nếu đo đạc cho thấy một t�
 - [x] **01 · FastVector** — Tạo [benchmark CPU độc lập](../benchmark/fastvector/README.md) cho các phép vẽ, lưu [cấu hình và số đo ban đầu](../benchmark/results/fastvector_baseline.json).
 - [x] **02 · FastVector** — So ảnh chuẩn khi vẽ trực tiếp và khi phát lại lệnh trên CPU, Flutter và web.
 - [x] **03 · FastVector** — Tăng tốc gradient tuyến tính và hướng tâm theo từng đoạn pixel, kiểm tra opacity, transform, stride và đường dự phòng.
-- [ ] **04 · FastVector** — Thử cấp phát layer theo vùng cần vẽ và dùng lại bộ nhớ tạm. Kiểm tra clip lồng nhau và phần blur lan ra ngoài biên.
+- [x] **04 · FastVector** — [Cấp phát layer theo vùng vẽ và dùng lại bộ nhớ tạm](../benchmark/fastvector/README.md#bộ-nhớ-layer-từ-pr-04). Kiểm tra clip lồng nhau và phần blur lan ra ngoài biên.
 - [ ] **05 · FastLottie** — Mở rộng bộ mẫu tương thích và lưu ảnh tham chiếu cho các lỗi đã xác nhận.
 - [ ] **06 · FastLottie** — Xác định khi biên dịch thuộc tính nào bất biến, thuộc tính nào thay đổi theo frame.
 - [ ] **07 · FastLottie** — Đánh giá frame theo nhóm layer, so với đường render đầy đủ khi phát, tua và lặp.
