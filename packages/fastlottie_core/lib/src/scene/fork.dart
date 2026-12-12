@@ -192,6 +192,8 @@ class _Fork {
                   ),
           )
           ..parent = v.parent == null ? null : layer(v.parent!)
+          ..index = v.index
+          ..hasChildren = v.hasChildren
           ..isMatteSource = v.isMatteSource,
   );
   _Compiler scene(_Compiler v) => _copy(v, () {
@@ -203,6 +205,7 @@ class _Fork {
       ..fps = v.fps
       ..commands = v.commands
       ..hasStroke = v.hasStroke
+      ..hasSharedParents = v.hasSharedParents
       ..layers.addAll(v.layers.map(layer));
     for (var i = 0; i < v.layers.length; i++) {
       final matte = v.layers[i].matte;

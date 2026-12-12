@@ -17,7 +17,46 @@ int _hash(Uint32List pixels, int hash) {
 
 const _seed = 0x811c9dc5;
 
-void _audit(Directory root, int size) {
+// Render each proposed alias independently of both temporal optimizations.
+// Check the player's fork too, since worker and session lifetimes differ.
+int _verifyReuse(LottieScene scene, int count, int size) {
+  final fork = scene.fork();
+  final ws = RasterWorkspace(temporalTiles: false, retainCoverage: false);
+  final expected = NativePixelBuffer(size * size);
+  final actual = NativePixelBuffer(size * size);
+  var checked = 0;
+  var last = -1;
+  try {
+    for (var i = 1; i < count; i++) {
+      final key = scene.canonicalSourceFrame(i, count);
+      if (key != fork.canonicalSourceFrame(i, count)) {
+        throw FormatException('Fork disagrees at frame $i');
+      }
+      if (key == i) continue;
+      if (last != key) {
+        renderSceneSoftware(scene, scene.start + key, expected, size, size, ws);
+        last = key;
+      }
+      renderSceneSoftware(fork, scene.start + i, actual, size, size, ws);
+      final a = expected.typedList;
+      final b = actual.typedList;
+      for (var j = 0; j < a.length; j++) {
+        if (a[j] != b[j]) {
+          throw FormatException('Frame $i differs from $key at pixel $j');
+        }
+      }
+      checked++;
+    }
+    return checked;
+  } finally {
+    ws.dispose();
+    expected.dispose();
+    actual.dispose();
+    fork.dispose();
+  }
+}
+
+void _audit(Directory root, int size, {required bool verifyReuse}) {
   final paths =
       root
           .listSync(recursive: true, followLinks: false)
@@ -28,6 +67,7 @@ void _audit(Directory root, int size) {
   if (paths.isEmpty) throw StateError('No TGS files in ${root.path}');
   final rows = <Map<String, Object>>[];
   var errors = 0;
+  var checked = 0;
   for (final file in paths) {
     final row = <String, Object>{
       'path': file.path
@@ -42,6 +82,7 @@ void _audit(Directory root, int size) {
     try {
       scene = LottieScene.fromBytes(file.readAsBytesSync());
       final n = math.max(1, (scene.end - scene.start).ceil());
+      if (verifyReuse) checked += _verifyReuse(scene, n, size);
       final offsets = [0, n ~/ 2, n - 1, n ~/ 4, 0];
       session = LottieSoftwareSession(
         scene,
@@ -75,7 +116,12 @@ void _audit(Directory root, int size) {
     }
   }
   stdout.writeln(
-    jsonEncode({'size': size, 'native': isSimdSupported, 'assets': rows}),
+    jsonEncode({
+      'size': size,
+      'native': isSimdSupported,
+      'assets': rows,
+      if (verifyReuse) 'verifiedFrames': checked,
+    }),
   );
   if (errors > 0) exitCode = 1;
 }
@@ -180,6 +226,8 @@ void _play(List<File> files, int size, int ticks, bool shared) {
     for (var t = 1; t <= 16; t++) {
       draw(t);
     }
+    int reused() => workspaces.fold<int>(0, (n, w) => n + w.reusedFrames);
+    final warmupReused = reused();
     final samples = <double>[];
     var hash = _seed;
     for (var t = 0; t < ticks; t++) {
@@ -200,6 +248,7 @@ void _play(List<File> files, int size, int ticks, bool shared) {
         'ticks': ticks,
         'checksum': hash,
         'firstUs': first,
+        'reusedFrames': reused() - warmupReused,
         'p50Us': percentile(.5),
         'p95Us': percentile(.95),
         'outputBytes': files.length * size * size * 4,
@@ -235,14 +284,15 @@ void _play(List<File> files, int size, int ticks, bool shared) {
 void main(List<String> args) {
   if (args.length < 3) {
     throw ArgumentError(
-      'audit SIZE DIR or resident|shared|walk SIZE TICKS FILE...',
+      'audit|verify SIZE DIR or resident|shared|walk SIZE TICKS FILE...',
     );
   }
   final size = int.parse(args[1]);
   RangeError.checkValueInInterval(size, 1, 2048);
   switch (args.first) {
     case 'audit':
-      _audit(Directory(args[2]), size);
+    case 'verify':
+      _audit(Directory(args[2]), size, verifyReuse: args.first == 'verify');
     case 'resident':
     case 'shared':
     case 'walk':

@@ -57,6 +57,9 @@ final class RasterWorkspace {
   final bool fuseFillTransforms;
   @pragma('vm:prefer-inline')
   bool get temporalTiles => _backend.temporalTiles;
+
+  /// The caller keeps the previous output intact between renders. This
+  /// permits reusing an entire unchanged source frame on either backend.
   final bool temporalReuseDst;
   RasterProfiler? get profiler => _backend.profiler;
   set profiler(RasterProfiler? value) => _backend.profiler = value;
@@ -73,7 +76,12 @@ final class RasterWorkspace {
   int _tileW = 0;
   int _tileH = 0;
   _Compiler? _lastTileScene;
-  NativePixelBuffer? _lastTileDst;
+  Uint32List? _lastTileDst;
+  double _lastFrame = double.nan;
+  int _reusedFrames = 0;
+
+  /// Successful whole-frame skips since this workspace was created.
+  int get reusedFrames => _reusedFrames;
   int _lastTileStride = 0;
   int _lastTileW = 0;
   int _lastTileH = 0;
@@ -288,6 +296,7 @@ final class RasterWorkspace {
 
   void _invalidateTileTemporal() {
     _tileEngine?.invalidateTemporal();
+    _lastFrame = double.nan;
     _lastTileScene = null;
     _lastTileDst = null;
     _lastTileStride = 0;
