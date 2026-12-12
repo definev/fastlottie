@@ -969,6 +969,8 @@ void debugRenderSceneSoftwareLegacyTree(
   int pixelHeight,
   RasterWorkspace ws,
 ) {
+  // This reference path overwrites the target outside the flat renderer.
+  ws._invalidateTileTemporal();
   final comp = scene._compiler;
   final total = pixelWidth * pixelHeight;
   if (ws.preferNative) {

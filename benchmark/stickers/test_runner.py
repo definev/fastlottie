@@ -27,7 +27,7 @@ class StickerRunnerTest(unittest.TestCase):
             subprocess.run([
                 sys.executable, Path(__file__).with_name("run.py"),
                 ROOT / "benchmark/fixtures/tgs", "--sizes", "64", "--counts", "2",
-                "--ticks", "5", "--walk", "--output", output,
+                "--ticks", "5", "--walk", "--verify-reuse", "--output", output,
             ], check=True)
             report = json.loads(output.read_text())
 
@@ -40,6 +40,10 @@ class StickerRunnerTest(unittest.TestCase):
                 self.assertEqual(len(row["hashes"]), 5)
                 self.assertEqual(row["hashes"][0], row["hashes"][-1])
         resident, shared = report["playback"]
+        self.assertEqual(report["reuse"][0]["size"], 64)
+        self.assertGreaterEqual(report["reuse"][0]["verifiedFrames"], 0)
+        self.assertEqual(shared["reusedFrames"], 0)
+        self.assertLessEqual(resident["reusedFrames"], 2 * 5)
         self.assertFalse(resident["shared"])
         self.assertTrue(shared["shared"])
         self.assertLessEqual(shared["strokeOutlineBytes"], 512 * 1024)

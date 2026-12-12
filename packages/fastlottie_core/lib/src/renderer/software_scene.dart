@@ -40,6 +40,35 @@ void _renderSceneSoftware(
   if (fastlottieProfileEnabled && prof != null) {
     prof.beginFrame(ws._backend, outBgra8888, pixelWidth, pixelHeight, stride);
   }
+  final sameScene =
+      identical(scene, ws._lastTileScene) &&
+      pixelWidth == ws._lastTileW &&
+      pixelHeight == ws._lastTileH;
+  // A NativePixelBuffer can be reallocated without changing its identity.
+  final sameTarget =
+      ws.temporalReuseDst &&
+      sameScene &&
+      identical(outBgra8888.typedList, ws._lastTileDst) &&
+      stride == ws._lastTileStride;
+  if (sameTarget &&
+      prof == null &&
+      scene.sameSourceSample(ws._lastFrame, frame)) {
+    ws._reusedFrames++;
+    return;
+  }
+  // Commit the frame only after a successful flush. Never keep a view of
+  // worker-owned strip storage when the caller did not opt into reuse.
+  ws._lastFrame = double.nan;
+  final trackTiles =
+      ws.temporalReuseDst || sameScene || ws._lastTileScene == null;
+  if (!sameScene || (ws.temporalReuseDst && !sameTarget)) {
+    ws._tileEngine?.invalidateTemporal();
+  }
+  ws._lastTileScene = scene;
+  ws._lastTileW = pixelWidth;
+  ws._lastTileH = pixelHeight;
+  ws._lastTileDst = ws.temporalReuseDst ? outBgra8888.typedList : null;
+  ws._lastTileStride = stride;
   var tileStarted = false;
   if (ws.temporalTiles &&
       ws.preferNative &&
@@ -51,26 +80,6 @@ void _renderSceneSoftware(
       scene.height > 0) {
     final tile = ws._tile;
     if (tile != null) {
-      final sameScene =
-          identical(scene, ws._lastTileScene) &&
-          pixelWidth == ws._lastTileW &&
-          pixelHeight == ws._lastTileH;
-      final sameTarget =
-          identical(outBgra8888, ws._lastTileDst) &&
-          stride == ws._lastTileStride;
-      // On a scene switch, a shared worker would hash every command and
-      // copy the frame only to discard both on the next switch. Resume
-      // tracking on consecutive draws. Keep the first frame warm as usual.
-      final trackTiles =
-          ws.temporalReuseDst || sameScene || ws._lastTileScene == null;
-      if (!sameScene || (ws.temporalReuseDst && !sameTarget)) {
-        tile.invalidateTemporal();
-      }
-      ws._lastTileScene = scene;
-      ws._lastTileW = pixelWidth;
-      ws._lastTileH = pixelHeight;
-      ws._lastTileDst = outBgra8888;
-      ws._lastTileStride = stride;
       if (tile.beginFrame(
         pixelWidth,
         pixelHeight,
@@ -162,6 +171,10 @@ void _renderSceneSoftware(
       );
     }
     ws.maybeTrimAfterFrame(total);
+    if (ws.temporalReuseDst) ws._lastFrame = frame;
+  } catch (_) {
+    ws._invalidateTileTemporal();
+    rethrow;
   } finally {
     if (ws._tileActive) {
       ws._tileActive = false;
@@ -260,11 +273,9 @@ void _renderCompilerInto(
   final flatSlab = hasTransforms ? ws._pushMatSlab(flat.transformCount) : null;
   final prevMats = ws._activeParentMats;
   final useParentCache = flat.hasComplexLayers && comp.hasSharedParents;
-  if (useParentCache) {
-    ws._activeParentMats = ws._pushMatSlab(comp.layers.length);
-  } else {
-    ws._activeParentMats = null;
-  }
+  final parentMats = useParentCache
+      ? ws._pushMatSlab(comp.layers.length)
+      : null;
 
   final opcodes = flat.opcodes;
   final args = flat.args;
@@ -526,38 +537,40 @@ void _renderCompilerInto(
                 tmp6,
               );
               final mats = flatSlab.mats;
-              final savedParentMats = ws._activeParentMats;
               ws._activeParentMats = null;
-              try {
-                _renderComplexLayerInto(
-                  complexLayers[cIdx],
-                  curFrame,
-                  compAlpha,
-                  dst,
-                  nativeDst,
-                  dstOriginX,
-                  dstOriginY,
-                  dstStride,
-                  cx0,
-                  cy0,
-                  cx1,
-                  cy1,
-                  mats[base],
-                  mats[base + 1],
-                  mats[base + 2],
-                  mats[base + 3],
-                  mats[base + 4],
-                  mats[base + 5],
-                  clipMask,
-                  ws,
-                  depth + 1,
-                  stableTransform && (flat.xfFlags[pXf] & _xfStaticChain) != 0,
-                  useNative,
-                );
-              } finally {
-                ws._activeParentMats = savedParentMats;
-              }
+              _renderComplexLayerInto(
+                complexLayers[cIdx],
+                curFrame,
+                compAlpha,
+                dst,
+                nativeDst,
+                dstOriginX,
+                dstOriginY,
+                dstStride,
+                cx0,
+                cy0,
+                cx1,
+                cy1,
+                mats[base],
+                mats[base + 1],
+                mats[base + 2],
+                mats[base + 3],
+                mats[base + 4],
+                mats[base + 5],
+                clipMask,
+                ws,
+                depth + 1,
+                stableTransform && (flat.xfFlags[pXf] & _xfStaticChain) != 0,
+                useNative,
+              );
             } else {
+              // Inlined children with an identity transform still have
+              // their own layer indices. Only root layers share this slab.
+              ws._activeParentMats =
+                  parentMats != null &&
+                      identical(flat.complexOwners[cIdx], comp)
+                  ? parentMats
+                  : null;
               _renderComplexLayerInto(
                 complexLayers[cIdx],
                 curFrame,

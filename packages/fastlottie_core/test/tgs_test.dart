@@ -7,6 +7,30 @@ import 'package:test/test.dart';
 import '../../../test/fixture_support.dart' show bytes, fixture, repositoryFile;
 
 void main() {
+  test('repeated Noto precomps retain the animated parent on every fork', () {
+    for (final (name, indices) in [
+      ('1f3ce_fe0f', [1, 2]),
+      ('1f608', [1]),
+      ('1f972', [13]),
+    ]) {
+      final scene = LottieScene.fromBytes(
+        repositoryFile('test/fixtures/tgs/NotoEmoji/emoji_u$name.tgs')
+            .readAsBytesSync(),
+      );
+      final fork = scene.fork();
+      addTearDown(scene.dispose);
+      addTearDown(fork.dispose);
+      final count = (scene.end - scene.start).ceil();
+      for (final i in indices) {
+        expect(scene.canonicalSourceFrame(i, count), isNot(0), reason: name);
+        expect(
+          fork.canonicalSourceFrame(i, count),
+          scene.canonicalSourceFrame(i, count),
+        );
+      }
+    }
+  });
+
   test('animated gradient colors and cache key match across Map and bytes', () {
     final tgs = repositoryFile('benchmark/fixtures/tgs/tg_topics_1.tgs')
         .readAsBytesSync();

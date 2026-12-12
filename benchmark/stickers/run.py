@@ -57,6 +57,8 @@ def main():
     parser.add_argument("--sizes", type=int, nargs="+", default=[64, 128])
     parser.add_argument("--counts", type=int, nargs="+", default=[16, 30])
     parser.add_argument("--ticks", type=int, default=120)
+    parser.add_argument("--verify-reuse", action="store_true",
+                        help="Render every proposed source frame alias and compare all pixels")
     parser.add_argument("--walk", action="store_true",
                         help="Also time a flat scene walk without rasterization")
     parser.add_argument("--output", type=Path, default=BUILD / "results.json")
@@ -82,11 +84,17 @@ def main():
         return json.loads(proc.stdout)
 
     report = {"audit": [], "playback": []}
+    if args.verify_reuse:
+        report["reuse"] = []
     if args.walk:
         report["walk"] = []
     failures = []
     for size in args.sizes:
-        audit = run("audit", size, ".", audit=True)
+        audit = run("verify" if args.verify_reuse else "audit", size, ".", audit=True)
+        if args.verify_reuse:
+            checked = audit.pop("verifiedFrames")
+            report["reuse"].append({"size": size, "verifiedFrames": checked})
+            print(size, "px,", checked, "source frame aliases verified")
         rows = audit["assets"]
         for row in rows:
             row["sha256"] = hashlib.sha256((directory / row["path"]).read_bytes()).hexdigest()
@@ -106,7 +114,8 @@ def main():
                 row = run(mode, size, args.ticks, *files)
                 report["playback"].append(row)
                 print(f'{size:4} {count:3} {mode:8} p50 {row["p50Us"]:8.1f} µs '
-                      f'p95 {row["p95Us"]:8.1f} µs peak RSS {row["maxRssBytes"]/2**20:5.1f} MiB')
+                      f'p95 {row["p95Us"]:8.1f} µs reused {row["reusedFrames"]}/{args.ticks * count} '
+                      f'peak RSS {row["maxRssBytes"]/2**20:5.1f} MiB')
             if report["playback"][-1]["checksum"] != report["playback"][-2]["checksum"]:
                 failures.append(f"Playback mismatch at {size}px with {count} stickers")
             if args.walk:

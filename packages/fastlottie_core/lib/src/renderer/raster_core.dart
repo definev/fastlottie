@@ -26,6 +26,7 @@ part '../scene/content_key.dart';
 part '../scene/expressions.dart';
 part '../scene/flat_scene.dart';
 part '../scene/fork.dart';
+part '../scene/frame_changes.dart';
 part '../scene/gradient.dart';
 part '../scene/path_ops.dart';
 part '../scene/scene.dart';
@@ -63,7 +64,8 @@ const _useNativeBezier =
 ///      precomp blend backdrops.
 /// - 3: Native tiled morph stroke closure and visibility interval fixes.
 /// - 4: Consistent gradient color quantization and single-point tiled strokes.
-const int rasterSemanticsVersion = 4;
+/// - 5: Preserve animated parent dependencies in cloned precompositions.
+const int rasterSemanticsVersion = 5;
 
 final class LottieScene {
   LottieScene._(this._compiler, [this.warnings = const []]);
