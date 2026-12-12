@@ -7,7 +7,7 @@ Bộ đo gọi trực tiếp `fastvector` bằng Dart AOT. Mỗi tổ hợp phé
 Cần Python 3, Dart SDK của workspace và trình biên dịch C cho Native Assets. Chạy `flutter pub get` nếu workspace chưa được thiết lập. Runner dùng thư viện chuẩn Python và giới hạn build hook ở `--root-package=fastvector`.
 
 ```sh
-# Đo đủ 21 phép × 3 kích thước × 2 chế độ
+# Đo đủ 22 phép × 3 kích thước × 2 chế độ
 python3 benchmark/fastvector/run.py
 
 # So sánh giao mask và chi phí clip khi vẽ lặp
@@ -39,6 +39,7 @@ Mặc định kết quả nằm ở `build/bench/fastvector_cpu/results.json`. C
 | `horizontal`, `vertical` | Cùng hai màu đục như `linear`. Gradient ngang lặp lại cùng dãy màu trên mỗi hàng. Gradient dọc có một màu duy nhất trên mỗi hàng |
 | `radialFade` | Gradient ở tâm với bán kính bằng một phần ba chiều rộng, chuyển từ màu đục sang trong suốt. Các hàng nằm hoàn toàn ngoài bán kính giữ nguyên nền |
 | `badge`, `layer`, `blur` | Vẽ ô 24×24 ở tâm lần lượt trực tiếp, qua layer có alpha 128 giới hạn theo ô, hoặc qua layer blur toàn surface với sigma 1 px |
+| `bezierBadge` | Vẽ lại một path khép kín gồm hai đường Bézier bậc ba trong ô 24×24. Tạo path trước khi đo, tính cả chia nhỏ đường cong và raster mỗi lần vẽ |
 | `blurBounds` | Cùng nội dung và sigma như `blur`, truyền vùng ô 24×24 vào `saveBlurLayer`. Runner kiểm tra hai checksum trùng nhau khi đo cả hai cách trong cùng chế độ và kích thước |
 | `allocate` | Tạo `PixelBufferSurface`, ghi pixel đầu, đọc pixel đầu và cuối, rồi giải phóng. Hệ điều hành có thể trì hoãn cấp trang nhớ |
 | `direct`, `record`, `replay` | Cùng lưới 16 hình chữ nhật. Đo riêng vẽ trực tiếp, xóa và ghi lại recorder, hoặc phát lại lệnh đã ghi. Phát lại bao gồm raster |

@@ -65,12 +65,7 @@ final class DartVectorPath implements VectorPath {
   PolyPath flatten({
     Affine2D transform = Affine2D.identity,
     double tolerance = .15,
-  }) {
-    final sink = _PolylineSink(tolerance * tolerance);
-    appendTo(sink, transform: transform);
-    sink.output.endContour();
-    return sink.output;
-  }
+  }) => PolylineSink().flatten(this, transform, tolerance: tolerance);
 
   void appendPolyPath(PolyPath path) {
     for (var contour = 0; contour < path.contourCount; contour++) {
@@ -216,16 +211,42 @@ final class _PolylineMetric implements VectorPathMetric {
   }
 }
 
-final class _PolylineSink implements VectorPath {
-  _PolylineSink(this.flatnessSq);
-
-  final double flatnessSq;
+/// Internal flattening destination. The result is borrowed until the next
+/// synchronous draw. Public DartVectorPath.flatten uses a fresh sink.
+final class PolylineSink implements VectorPath {
+  double _flatnessSq = 0;
   final output = PolyPath();
   double _x = 0, _y = 0, _startX = 0, _startY = 0;
   bool _active = false;
 
   @override
   FillRule2D fillType = FillRule2D.nonZero;
+
+  PolyPath flatten(
+    DartVectorPath path,
+    Affine2D transform, {
+    double tolerance = .15,
+  }) {
+    reset();
+    _flatnessSq = tolerance * tolerance;
+    path.appendTo(this, transform: transform);
+    output.endContour();
+    return output;
+  }
+
+  PolyPath rectangle(Rect2D rect, Affine2D m) {
+    reset();
+    if (rect.isEmpty) return output;
+    void corner(double x, double y) =>
+        output.addVertex(m.a * x + m.c * y + m.tx, m.b * x + m.d * y + m.ty);
+    output.beginContour(true);
+    corner(rect.left, rect.top);
+    corner(rect.right, rect.top);
+    corner(rect.right, rect.bottom);
+    corner(rect.left, rect.bottom);
+    output.endContour();
+    return output;
+  }
 
   @override
   void moveTo(double x, double y) {
@@ -255,7 +276,7 @@ final class _PolylineSink implements VectorPath {
     double y3,
   ) {
     if (!_active) moveTo(_x, _y);
-    output.addCubic(_x, _y, x1, y1, x2, y2, x3, y3, flatnessSq);
+    output.addCubic(_x, _y, x1, y1, x2, y2, x3, y3, _flatnessSq);
     _x = x3;
     _y = y3;
   }

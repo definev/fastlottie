@@ -26,6 +26,9 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
   final _spans = RleSpans();
   final _clippedSpans = RleSpans(initialSpans: 0);
   final _binarySpans = RleSpans(initialSpans: 0);
+  PolylineSink? _pathSink;
+  PolylineSink get _sink => _pathSink ??= PolylineSink();
+  PolyPath? _transformed;
   final _stroke = PolyPath();
   final _strokeScratch = StrokeScratch();
   NativePixelBuffer? _nativeLut;
@@ -44,6 +47,22 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
 
   void _checkAlive() {
     if (_disposed) throw StateError('SoftwareVectorBackend has been disposed');
+  }
+
+  // The rasterizer consumes geometry synchronously. Leave large one-off
+  // outlines to the caller of this draw instead of retaining their buffers.
+  static bool _oversized(PolyPath path) =>
+      path.vx.length > PolyPath.softMaxVertices ||
+      path.contourStart.length > PolyPath.softMaxContours;
+
+  PolyPath _flatten(
+    DartVectorPath path,
+    Affine2D transform, {
+    double tolerance = .15,
+  }) {
+    final outline = _sink.flatten(path, transform, tolerance: tolerance);
+    if (_oversized(outline)) _pathSink = null;
+    return outline;
   }
 
   /// Draws an evaluated polygon in device coordinates.
@@ -84,19 +103,19 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
       fillRule = FillRule2D.nonZero;
     }
     if (!pathInDeviceSpace && !identical(transform, Affine2D.identity)) {
-      outline =
-          PolyPath(
-            initialVertices: outline.vertexCount,
-            initialContours: outline.contourCount,
-          )..appendTransformed(
-            outline,
-            transform.a,
-            transform.b,
-            transform.c,
-            transform.d,
-            transform.tx,
-            transform.ty,
-          );
+      final local = outline;
+      outline = (_transformed ??= PolyPath())
+        ..clear()
+        ..appendTransformed(
+          local,
+          transform.a,
+          transform.b,
+          transform.c,
+          transform.d,
+          transform.tx,
+          transform.ty,
+        );
+      if (_oversized(outline)) _transformed = null;
     }
     final shader = paint.shader;
     final inverse = shader == null ? null : transform.inverse;
@@ -306,6 +325,8 @@ final class SoftwareVectorBackend implements VectorBackend<PixelBufferSurface> {
     _nativeLut?.dispose();
     _nativeLut = null;
     _lastGradient = null;
+    _pathSink = null;
+    _transformed = null;
     workspace.dispose();
     _spans.dispose();
     _binarySpans.dispose();
@@ -464,20 +485,23 @@ final class SoftwareVectorCanvas
 
   @override
   void clipRect(Rect2D rect) {
-    final path = DartVectorPath();
-    if (!rect.isEmpty) path.addRect(rect);
-    clipPath(path);
+    _checkAlive();
+    _clipOutline(_backend._sink.rectangle(rect, _transform), false);
   }
 
   @override
   void clipPath(VectorPath path) {
     _checkAlive();
-    final outline = _asDartPath(path).flatten(transform: _transform);
+    final outline = _backend._flatten(_asDartPath(path), _transform);
+    _clipOutline(outline, path.fillType == FillRule2D.evenOdd);
+  }
+
+  void _clipOutline(PolyPath outline, bool evenOdd) {
     // Native coverage retries by doubling the buffer on overflow.
     final spans = RleSpans(initialSpans: 16);
     _backend.workspace.rasterize(
       outline,
-      path.fillType == FillRule2D.evenOdd,
+      evenOdd,
       spans,
       0,
       0,
@@ -503,7 +527,21 @@ final class SoftwareVectorCanvas
   @override
   void drawRect(Rect2D rect, VectorPaint paint) {
     if (rect.isEmpty) return;
-    drawBezierPath(DartVectorPath()..addRect(rect), paint);
+    _checkAlive();
+    final fill = paint.style != VectorStyle.stroke;
+    final outline = _backend._sink.rectangle(
+      rect,
+      fill ? _transform : Affine2D.identity,
+    );
+    _backend._draw(
+      _target,
+      outline,
+      paint,
+      FillRule2D.nonZero,
+      _transform,
+      _clip,
+      pathInDeviceSpace: fill,
+    );
   }
 
   @override
@@ -550,11 +588,15 @@ final class SoftwareVectorCanvas
       final a = _transform.a, b = _transform.b;
       final c = _transform.c, d = _transform.d;
       final scale = math.sqrt(a * a + b * b + c * c + d * d);
-      final outline = dartPath.flatten(tolerance: .15 / math.max(1.0, scale));
+      final outline = _backend._flatten(
+        dartPath,
+        Affine2D.identity,
+        tolerance: .15 / math.max(1.0, scale),
+      );
       drawPolyPath(outline, paint, fillRule: path.fillType);
       return;
     }
-    final outline = dartPath.flatten(transform: _transform);
+    final outline = _backend._flatten(dartPath, _transform);
     _backend._draw(
       _target,
       outline,
