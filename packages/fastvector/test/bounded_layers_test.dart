@@ -182,16 +182,24 @@ void main() {
         expect(warm[25 * _stride + 33], isNonZero);
       });
 
-      test('inherited clip preserves input for a nested blur', () {
-        final pixels = _render(native, (c) {
-          c.clipRect(const Rect2D.fromLTWH(12, 6, 9, 9));
-          c.saveLayer(null, VectorPaint());
-          const box = Rect2D.fromLTWH(11, 10, 1, 1);
-          c.applyBlur(box, 1, 0, (l) => l.drawRect(box, _red));
-          c.restore();
-        });
-        expect(pixels[10 * _stride + 11], 0);
-        expect(pixels[10 * _stride + 12], isNonZero);
+      test('nested blur reads beyond a parent layer and its clip', () {
+        const window = Rect2D.fromLTWH(12, 6, 9, 9);
+        for (final box in const [
+          Rect2D.fromLTWH(11, 10, 1, 1),
+          Rect2D.fromLTWH(21, 15, 1, 1),
+        ]) {
+          Uint32List render(Rect2D? parent, Rect2D? blur) =>
+              _render(native, (c) {
+                c.clipRect(window);
+                c.saveLayer(parent, VectorPaint());
+                c.applyBlur(blur, 1, 1, (l) => l.drawRect(box, _red));
+                c.restore();
+              });
+          final expected = render(null, null);
+          expect(expected.where((p) => p != _guard && p != 0), isNotEmpty);
+          expect(render(window, null), orderedEquals(expected));
+          expect(render(window, box), orderedEquals(expected));
+        }
       });
     });
   }
