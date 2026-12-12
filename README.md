@@ -358,6 +358,7 @@ for the renderer's supported subset.
 
 ## Documentation
 
+- [Roadmap (Tiếng Việt)](doc/ROADMAP.md) — Six-month plan for FastLottie, FastSVG, and the shared FastVector engine
 - [User Guide](doc/user-guide.md) — Loading techniques, scroll & visibility tuning, error handling, and Web builds
 - [Choosing a Rendering Mode](doc/choosing-a-mode.md) — Decision guide for Shared Raster, Poster, Vector, Prewarm, and Direct Canvas modes
 - [Supported Features & Designer Checklist](doc/supported-features.md) — Supported 2D subset, After Effects export checklist, and `UnsupportedLottieException` guide
@@ -370,6 +371,7 @@ for the renderer's supported subset.
 - [Native Raster Playback](doc/native-playback.md) — Native C/SIMD kernels and worker playback
 - [Data Layout & SIMD](doc/data-layout.md) — Columnar `TypedData` tracks and `Float32x4` interpolation
 - [Software Renderer Benchmarks](benchmark/results/report.md) — Standardized 16-fixture comparison vs `ThorVG 1.2`, `rlottie (TG)`, and `tlottie (Rust)`
+- [FastVector CPU Benchmarks](benchmark/fastvector/README.md) — Isolated geometry, raster, compositing, and command timings in Dart and native modes
 - [Minimal Example](example/README.md) — Smallest runnable Flutter integration
 
 ## Development
