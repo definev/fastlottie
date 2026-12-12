@@ -235,6 +235,7 @@ void _clearU32Fast(Uint32List dst, int count) {
 }
 
 _WasmExports? _kernels;
+Future<void>? _wasmInitFuture;
 int _wasmKernelCalls = 0;
 int _wasmCopiedBytes = 0;
 
@@ -245,8 +246,16 @@ bool get isNativeGradientSupported => isSimdSupported;
     ? (calls: _wasmKernelCalls, copiedBytes: _wasmCopiedBytes)
     : const (calls: 0, copiedBytes: 0);
 
-Future<void> initializeWasmKernels(Uint8List bytes) async {
-  if (!_allowWasmKernels) return;
+/// Initializes one C-Wasm instance per isolate. Concurrent callers share the
+/// same attempt, and a failed attempt can be retried.
+Future<void> initializeWasmKernels(Uint8List bytes) {
+  if (!_allowWasmKernels || _kernels != null) return Future<void>.value();
+  return _wasmInitFuture ??= _loadWasmKernels(bytes).whenComplete(() {
+    _wasmInitFuture = null;
+  });
+}
+
+Future<void> _loadWasmKernels(Uint8List bytes) async {
   final result = await _instantiate(bytes.toJS).toDart;
   final exports = result.instance.exports;
   for (final name in const [

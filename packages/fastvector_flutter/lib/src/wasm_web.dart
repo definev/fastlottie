@@ -15,19 +15,18 @@ Future<void> ensureFastVectorWasmReady({bool enableOnDartWasm = false}) async {
   if (const bool.fromEnvironment('dart.tool.dart2wasm') && !enableOnDartWasm) {
     return;
   }
-  return _wasmInitFuture ??= _initWasm();
-}
-
-Future<void> _initWasm() async {
-  try {
-    final asset = await rootBundle.load(bundledFastVectorWasmAsset);
-    await initializeWasmKernels(Uint8List.sublistView(asset));
-  } catch (error, stackTrace) {
+  return _wasmInitFuture ??= _initWasm().onError((error, stackTrace) {
+    _wasmInitFuture = null;
     developer.log(
       'Could not initialize FastVector Wasm; using the Dart renderer.',
       name: 'fastvector',
       error: error,
       stackTrace: stackTrace,
     );
-  }
+  });
+}
+
+Future<void> _initWasm() async {
+  final asset = await rootBundle.load(bundledFastVectorWasmAsset);
+  await initializeWasmKernels(Uint8List.sublistView(asset));
 }

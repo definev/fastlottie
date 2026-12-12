@@ -1,5 +1,16 @@
 part of '../renderer/raster_core.dart';
 
+// Both compilers round the samples to Float32 before quantizing their RGB
+// channels. Stop positions and the optional alpha pairs stay in source space.
+void _linearizeGradientColors(Float32List values, int offset, int stopCount) {
+  final end = offset + stopCount * 4;
+  for (var i = offset; i < end; i += 4) {
+    values[i + 1] = Track.srgbToLinear(values[i + 1]);
+    values[i + 2] = Track.srgbToLinear(values[i + 2]);
+    values[i + 3] = Track.srgbToLinear(values[i + 3]);
+  }
+}
+
 class _GradientSpec {
   _GradientSpec(
     this.count,

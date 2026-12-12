@@ -1776,7 +1776,8 @@ static int32_t fl_tile_submit_batch_impl(void *tile_state, uint32_t bytes,
       memcpy(&contours, p + 28, 4);
       memcpy(m, p + 32, 72);
       const uint8_t *pay = p + 104;
-      if (FL_TILE_UNLIKELY(vertices < 2 || contours < 1)) return -2;
+      // A one-vertex contour can still draw a round or square cap.
+      if (FL_TILE_UNLIKELY(vertices < 1 || contours < 1)) return -2;
       const size_t total_bytes = (size_t)vertices * 8u + (size_t)contours * 9u;
       const size_t rec_bytes = 104u + ((total_bytes + 7u) & ~(size_t)7u);
       if (FL_TILE_UNLIKELY(p + rec_bytes > end)) return -2;

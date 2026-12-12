@@ -409,7 +409,7 @@ class Track {
   }
 
   static double srgbToLinear(double v) =>
-      _srgbToLinear[(v * 255).round().clamp(0, 255)];
+      _srgbToLinear[(v.clamp(0.0, 1.0) * 255).round()];
 
   static double linearToSrgb(double v) {
     if (v <= 0) return 0;

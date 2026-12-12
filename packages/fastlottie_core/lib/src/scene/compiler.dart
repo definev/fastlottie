@@ -2076,15 +2076,9 @@ class _Compiler {
         }
         final values = _trackValues(at, output, raw.length, width);
         for (var i = 0; i < raw.length; i++) {
-          var value = float32Number(raw[i], at, i);
-          if (i < count * 4 && i % 4 != 0) {
-            final v = _clampUnitByte(value) / 255;
-            value = v <= .04045
-                ? v / 12.92
-                : math.pow((v + .055) / 1.055, 2.4).toDouble();
-          }
-          values[offset + i] = value;
+          values[offset + i] = float32Number(raw[i], at, i);
         }
+        _linearizeGradientColors(values, offset, count);
         return values;
       },
     );
