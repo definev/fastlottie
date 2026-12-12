@@ -62,14 +62,18 @@ void main() {
                 composition,
                 pixelWidth: 96,
                 pixelHeight: 96,
+                nativeStroke: false,
               );
               try {
                 for (final frame in [0.0, 29.5, 59.0, 0.0]) {
+                  final actual = candidate.renderFrame(frame);
+                  final beforeControl = geometry.nativeStrokeCalls;
                   expect(
-                    candidate.renderFrame(frame),
+                    actual,
                     orderedEquals(control.renderFrame(frame)),
                     reason: 'cap=$cap join=$join closed=$closed frame=$frame',
                   );
+                  expect(geometry.nativeStrokeCalls, beforeControl);
                 }
               } finally {
                 candidate.dispose();
@@ -80,6 +84,7 @@ void main() {
         }
       }
     },
+    skip: !isSimdSupported,
   );
 
   test(
@@ -105,14 +110,18 @@ void main() {
             composition,
             pixelWidth: size,
             pixelHeight: size,
+            nativeStroke: false,
           );
           try {
             for (final frame in [0.0, 28.5, 14.0, 59.0, 0.0]) {
+              final actual = candidate.renderFrame(frame);
+              final beforeControl = geometry.nativeStrokeCalls;
               expect(
-                candidate.renderFrame(frame),
+                actual,
                 orderedEquals(control.renderFrame(frame)),
                 reason: '$name at $size frame $frame',
               );
+              expect(geometry.nativeStrokeCalls, beforeControl);
             }
           } finally {
             candidate.dispose();
@@ -122,6 +131,7 @@ void main() {
       }
       expect(geometry.nativeStrokeCalls, greaterThan(before));
     },
+    skip: !isSimdSupported,
   );
 
   test(
@@ -146,6 +156,7 @@ void main() {
             composition,
             pixelWidth: size,
             pixelHeight: size,
+            preferNative: false,
           );
           try {
             for (final frame in [0.0, 28.5, 14.0, 59.0, 0.0]) {
@@ -159,6 +170,8 @@ void main() {
             }
             borrowed += candidate.borrowedCoverageDraws;
             copied += candidate.copiedCoverageDraws;
+            expect(control.borrowedCoverageDraws, 0);
+            expect(control.copiedCoverageDraws, 0);
           } finally {
             candidate.dispose();
             control.dispose();
@@ -168,6 +181,7 @@ void main() {
       expect(borrowed, greaterThan(0));
       expect(copied, greaterThan(0));
     },
+    skip: !isSimdSupported,
   );
 
   test(

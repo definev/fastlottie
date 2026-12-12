@@ -62,7 +62,8 @@ const _useNativeBezier =
 /// - 2: Unbounded cubic-bezier anticipation/overshoot easing and isolated
 ///      precomp blend backdrops.
 /// - 3: Native tiled morph stroke closure and visibility interval fixes.
-const int rasterSemanticsVersion = 3;
+/// - 4: Consistent gradient color quantization and single-point tiled strokes.
+const int rasterSemanticsVersion = 4;
 
 final class LottieScene {
   LottieScene._(this._compiler, [this.warnings = const []]);

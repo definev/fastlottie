@@ -2197,18 +2197,8 @@ final class _StreamingLottieCompiler {
     if (count < stopCount * 4 || (count - stopCount * 4).isOdd) {
       throw _streamBail;
     }
-    final out = dst ?? _f32Scratch;
-    final colorLimit = stopCount * 4;
-    for (var i = 0; i < count; i++) {
-      var value = _f32Scratch[i];
-      if (i < colorLimit && i % 4 != 0) {
-        final v = _clampUnitByte(value) / 255;
-        value = v <= .04045
-            ? v / 12.92
-            : math.pow((v + .055) / 1.055, 2.4).toDouble();
-      }
-      out[offset + i] = value;
-    }
+    _linearizeGradientColors(_f32Scratch, 0, stopCount);
+    dst?.setRange(offset, offset + count, _f32Scratch);
     return count;
   }
 

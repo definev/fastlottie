@@ -1,10 +1,56 @@
+import 'dart:convert';
+
 import 'package:archive/archive.dart';
 import 'package:fastlottie_core/fastlottie_core.dart';
 import 'package:test/test.dart';
 
-import '../../../test/fixture_support.dart' show bytes, fixture;
+import '../../../test/fixture_support.dart' show bytes, fixture, repositoryFile;
 
 void main() {
+  test('animated gradient colors and cache key match across Map and bytes', () {
+    final tgs = repositoryFile('benchmark/fixtures/tgs/tg_topics_1.tgs')
+        .readAsBytesSync();
+    final json = utf8.decode(decodeLottieBytes(tgs));
+    final fromMap = LottieScene.compile(
+      jsonDecode(json) as Map<String, dynamic>,
+      const FastLottieOptions(),
+    );
+    final fromTgs = LottieScene.fromBytes(tgs);
+    // An escaped key routes compilation through the packed JSON reader.
+    final fromEscapedJson = LottieScene.fromBytes(
+      utf8.encode(json.replaceFirst('"fr":', r'"\u0066r":')),
+    );
+    addTearDown(fromMap.dispose);
+    addTearDown(fromTgs.dispose);
+    addTearDown(fromEscapedJson.dispose);
+
+    final reference = LottieSoftwareSession(
+      fromMap,
+      pixelWidth: 128,
+      pixelHeight: 128,
+      preferNative: false,
+    );
+    addTearDown(reference.dispose);
+    for (final scene in [fromTgs, fromEscapedJson]) {
+      expect(scene.contentKey, fromMap.contentKey);
+      final candidate = LottieSoftwareSession(
+        scene,
+        pixelWidth: 128,
+        pixelHeight: 128,
+        preferNative: false,
+      );
+      addTearDown(candidate.dispose);
+      for (final frame in [0.0, 20.0, 36.0, 90.5, 125.0, 142.0, 179.0, 0.0]) {
+        final expected = reference.renderFrame(frame);
+        expect(
+          candidate.renderFrame(frame),
+          orderedEquals(expected),
+          reason: 'frame $frame',
+        );
+      }
+    }
+  });
+
   test(
     'gzip is detected by magic, verified, and bounded before JSON parsing',
     () {
