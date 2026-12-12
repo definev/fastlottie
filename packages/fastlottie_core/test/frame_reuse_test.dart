@@ -59,6 +59,75 @@ List<int> _keys(LottieScene scene, [int n = 10]) => [
 ];
 
 void main() {
+  test('nested shared trims preserve changes in inputs and modifiers', () {
+    // Each of the 32 parts refers to the same trim at each level. A walk
+    // that revisits every input per part would visit 32^7 leaf paths.
+    final doc = _document([
+      {
+        'ty': 4,
+        'ind': 1,
+        'ks': <String, dynamic>{},
+        'shapes': [
+          for (var i = 0; i < 32; i++)
+            {
+              'ty': 'rc',
+              'p': i == 31
+                  ? _hold(2, [28, 20], [28, 28])
+                  : {
+                      'k': [2 + i % 8 * 4, 2 + i ~/ 8 * 4],
+                    },
+              's': {
+                'k': [2, 2],
+              },
+              'r': {'k': 0},
+            },
+          for (var i = 0; i < 7; i++)
+            {
+              'ty': 'tm',
+              'm': i == 0 ? 2 : 1,
+              's': {'k': 0},
+              'e': _hold(i == 0 ? 4 : 7, [100], [80]),
+              'o': {'k': 0},
+            },
+          {
+            'ty': 'st',
+            'c': {
+              'k': [1, 0, 0, 1],
+            },
+            'w': {'k': 1},
+            'o': {'k': 100},
+            'lc': 1,
+            'lj': 1,
+          },
+        ],
+      },
+    ]);
+    final streamed = LottieScene.fromBytes(utf8.encode(jsonEncode(doc)));
+    addTearDown(streamed.dispose);
+    for (final scene in [_compile(doc), streamed]) {
+      expect(_keys(scene), [0, 0, 2, 2, 4, 4, 4, 7, 7, 7]);
+      final session = LottieSoftwareSession(
+        scene,
+        pixelWidth: 32,
+        pixelHeight: 32,
+      );
+      final full = RasterWorkspace(temporalTiles: false, retainCoverage: false);
+      final expected = NativePixelBuffer(1024);
+      addTearDown(session.dispose);
+      addTearDown(full.dispose);
+      addTearDown(expected.dispose);
+      for (final i in [0, 1, 2, 3, 4, 6, 7, 9, 3, 0]) {
+        final frame = i.toDouble();
+        renderSceneSoftware(scene, frame, expected, 32, 32, full);
+        expect(
+          session.renderFrame(frame),
+          orderedEquals(expected.typedList),
+          reason: 'frame $i',
+        );
+      }
+    }
+  });
+
   test('hidden parent motion survives repeated precomps and player forks', () {
     final doc = _nested(_child()..['ip'] = 6, [
       {
